@@ -45,6 +45,7 @@ Eine Treiber-Station bekommt auf ihrer Kamera eine eigene Klingel und ein Schlos
 ## Datenschutz und Recht
 
 - Sprache wird auf Ihrem Server erkannt. Der Ton wird nicht gespeichert, außer den Sprachnachrichten „nach dem Signal“, die so lange bleiben wie ihr Besuch.
+- Der Assistent sagt einem Besucher nie, wie der Haushalt jemanden eingetragen hat: einen an Gesicht oder Kennzeichen erkannten Besucher begrüßt er ohne Namen, und das Modell des Assistenten bekommt keine Namen aus dem Verzeichnis. Den Namen sehen nur die Bewohner.
 - Die Begrüßung sagt, dass das Gespräch aufgezeichnet wird (abschaltbar). Bringen Sie an der Station ein Schild „Video- und Audioaufzeichnung“ an.
 - Besuche werden standardmäßig 90 Tage aufbewahrt (Einstellung); das Löschen eines Besuchs löscht seine Standbilder, das Gespräch und die Sprachnachricht. Das Video bleibt so lange, wie die Aufzeichnung es behält.
 - Für ein Zuhause ist das persönliche Nutzung. Bevor Sie Gesichtserkennung und aufgezeichnete Gespräche in einer Organisation nutzen (Hausverwaltung, Büro, Geschäft), prüfen Sie Einwilligungs- und Hinweispflichten Ihres Landes mit einem Juristen.

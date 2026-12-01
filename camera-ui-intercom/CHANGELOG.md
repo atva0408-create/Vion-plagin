@@ -1,3 +1,9 @@
+## [0.2.3]
+
+- The door agent never tells a visitor how the household wrote them down: a face or plate known from the directory gets a polite greeting with no name, the model of the agent is told only that the visitor is known, and opening says «Opening.». The name goes only to the owners, in the call and the notice
+- A visitor standing close at the panel is no longer taken for «rang and ran»: besides a person detected, any face (an unknown one too) and an event of the panel's camera still going on count as someone there. An RV-3430 showed one face-on at its button while its person detector found nobody, and the agent hung up on them
+- A call and its notice name a face VION knows (Faces) when the intercom's people directory has nobody for it
+
 ## [0.2.2]
 
 - A speech model of the door agent is no longer unloaded while a phrase is being said or recognized with it, and the objects of a recognition are kept until it ends

@@ -22,6 +22,7 @@ import { HttpPanel } from './panels/engine.js';
 import { validHost } from './panels/profile.js';
 import { SipPanel } from './panels/sip.js';
 import { placeOf } from './place.js';
+import { segmentShowsSomeone, someoneAtPanel, trackEvent } from './presence.js';
 import { nativeRequire, pluginVersion, shippedDir } from './runtime.js';
 import { SipServer } from './sip/server.js';
 import { PhraseCache, panelSound, saveOpus, sipSound } from './sound.js';
@@ -71,8 +72,14 @@ interface CameraEntry {
   device: CameraDevice;
   speaker: CameraSpeaker;
   disposers: { unsubscribe(): void }[];
-  /** the last time the camera's events showed a person */
+  /** the last time the camera's events showed a person or a face */
   personAt?: number;
+  /**
+   * Events of the camera still going on (motion, a person). A visitor at a panel's own camera stands close and still:
+   * the RV-3430 showed one face-on at its button for minutes while no person was detected, only its motion event went
+   * on. Someone pressing and running away ends it (the motion's timeout), so «rang and ran» still holds.
+   */
+  activeEvents: Set<string>;
 }
 
 /** The plugin's own lock of a panel door: "unlocked" opens the door through the panel's engine. */
@@ -311,12 +318,11 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
 
   private personSeen(entry: CameraEntry, withinMs: number): boolean | undefined {
     const objects = [...this.sensors.values()].map((s) => s.sensor).filter((s) => s.type === SensorType.Object && s.assignedCameraIds.includes(entry.device.id));
-    for (const sensor of objects) {
+    const personNow = objects.some((sensor) => {
       const detections = sensor.getValue('detections');
-      if (Array.isArray(detections) && detections.some((d: { label?: string }) => d?.label === 'person')) return true;
-    }
-    if (entry.personAt !== undefined && Date.now() - entry.personAt < withinMs) return true;
-    return objects.length || entry.personAt !== undefined ? false : undefined;
+      return Array.isArray(detections) && detections.some((d: { label?: string }) => d?.label === 'person');
+    });
+    return someoneAtPanel({ personNow, personAt: entry.personAt, activeEvents: entry.activeEvents.size, canSee: objects.length > 0 }, Date.now(), withinMs);
   }
 
   /** Opens by the door's way and waits for the door to say it opened. */
@@ -462,7 +468,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
 
   async onCameraAdded(device: CameraDevice): Promise<void> {
     if (this.cameras.has(device.id)) await this.onCameraReleased(device.id);
-    const entry: CameraEntry = { device, speaker: new CameraSpeaker(device, systemClock, (m) => this.logger.log(m)), disposers: [] };
+    const entry: CameraEntry = { device, speaker: new CameraSpeaker(device, systemClock, (m) => this.logger.log(m)), disposers: [], activeEvents: new Set() };
     this.cameras.set(device.id, entry);
     entry.disposers.push(device.onDetectionEvent.subscribe(({ type, event }) => this.onDetection(entry, type, event)));
     await this.syncOwnSensors();
@@ -478,6 +484,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   }
 
   private onDetection(entry: CameraEntry, type: string, event: DetectionEvent): void {
+    trackEvent(entry.activeEvents, type, event);
     const faces: { name: string; score: number }[] = [];
     const plates: { plate: string; score: number }[] = [];
     let person = false;
@@ -489,11 +496,8 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
         .map((p) => p.presenceZone!),
     );
     for (const segment of event.segments ?? []) {
-      const people = (segment.detections ?? []).some((d) => d.label === 'person');
-      if (people) {
-        person = true;
-        if (segment.zones?.some((zone) => zones.has(zone))) inZone = true;
-      }
+      if ((segment.detections ?? []).some((d) => d.label === 'person') && segment.zones?.some((zone) => zones.has(zone))) inZone = true;
+      if (segmentShowsSomeone(segment)) person = true;
       for (const attribute of segment.attributes ?? []) {
         if (attribute.type === 'face' && attribute.label && attribute.label !== 'unknown') faces.push({ name: attribute.label, score: attribute.confidence ?? 0 });
         else if (attribute.type === 'license_plate' && attribute.label) plates.push({ plate: attribute.label, score: attribute.confidence ?? 0 });

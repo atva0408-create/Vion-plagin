@@ -21,7 +21,7 @@ import { ownerText, ownerTexts, summarizeVisit } from './agent/summary.js';
 import { agentTexts } from './agent/texts.js';
 import { ALL_USERS, newCall, step } from './call.js';
 import { CodeGuard, codeUsable, findCode, hashSecret, newCode, secretMatches, tokenHash, tokenMatches } from './codes.js';
-import { faceIdentifications, knownPerson, plateIdentifications } from './identify.js';
+import { STRONG_FACE_SCORE, faceIdentifications, knownPerson, plateIdentifications } from './identify.js';
 import { checkCodeRequest, checkInstruction, checkPanel, checkPerson } from './inputs.js';
 import { activeInstructions, matchInstruction } from './instructions.js';
 import { currentMode, expiredMode } from './modes.js';
@@ -337,6 +337,10 @@ export class Intercom {
   private who(live: Live): string | undefined {
     const known = knownPerson(this.identifications(live), this.store.people());
     if (known?.strength === 'strong') return known.person.name;
+    // a face VION knows by name (Faces) though the directory has no person for it: the owners see that name; who()
+    // goes only to the owners (the call's view, their push, the house's speakers), never through the panel
+    const face = live.faces.filter((f) => f.score >= STRONG_FACE_SCORE).sort((x, y) => y.score - x.score)[0];
+    if (face) return face.name;
     const matched = live.agent?.matched?.instruction.expect.label;
     if (matched && matched !== '*') return matched;
     const v = live.agent?.visitor;
@@ -509,7 +513,8 @@ export class Intercom {
       const known = knownPerson(this.identifications(live), this.store.people());
       if (door && known) {
         const identification = this.identifications(live).find((id) => id.personId === known.person.id && id.strength === 'strong');
-        await this.sayOnce(panel, agentTexts(this.language()).openName.replace('{name}', known.person.name));
+        // the door opens for a known person without their name said through the panel: it is the household's own
+        await this.sayOnce(panel, agentTexts(this.language()).open);
         await this.openDoor(live.panel, door, `rule:${known.person.id}`, live, identification);
         this.event(live, { type: 'auto_open' });
         return;

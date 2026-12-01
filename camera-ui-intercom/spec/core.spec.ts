@@ -10,6 +10,7 @@ import { faceIdentifications, normalizePlate, plateIdentifications } from '../sr
 import { activeInstructions, enough, expectedKinds, matchInstruction } from '../src/instructions.js';
 import { DEFAULT_MODE_SETTINGS, DEFAULT_NIGHT, currentMode, expiredMode } from '../src/modes.js';
 import { route } from '../src/route.js';
+import { segmentShowsSomeone, someoneAtPanel, trackEvent } from '../src/presence.js';
 import { mayOpen } from '../src/rules.js';
 import { activeSpan, instructionActive, nextStart } from '../src/schedule.js';
 
@@ -396,6 +397,36 @@ test('plates: either alphabet, spaces and dashes; read twice is strong', () => {
   );
   assert.equal(ids[0].strength, 'strong');
   assert.equal(ids[0].personId, 'p1');
+});
+
+// ---- who is at the door when the agent would answer («rang and ran») ----
+
+// An RV-3430, 2026-12-01: a visitor face-on at the panel's button for minutes, no person detected, only the camera's
+// motion event going on — the agent hung up on them as «nobody there».
+test('at the panel: an event still going on is someone there, though no person is detected', () => {
+  const active = new Set<string>();
+  trackEvent(active, 'start', { id: 'e1', state: 'active' });
+  assert.equal(someoneAtPanel({ personNow: false, activeEvents: active.size, canSee: true }, 100_000, 5_000), true);
+  trackEvent(active, 'segment-update', { id: 'e1', state: 'active' });
+  assert.equal(active.size, 1, 'an update of the same event is the same event');
+  // pressed and ran: the motion's timeout ends the event, nobody is seen any more
+  trackEvent(active, 'end', { id: 'e1', state: 'ended' });
+  assert.equal(someoneAtPanel({ personNow: false, activeEvents: active.size, canSee: true }, 100_000, 5_000), false);
+});
+
+test('at the panel: a person now or a moment ago; an old sighting is nobody; no detection at all says nothing', () => {
+  const now = 100_000;
+  assert.equal(someoneAtPanel({ personNow: true, activeEvents: 0, canSee: true }, now, 5_000), true);
+  assert.equal(someoneAtPanel({ personNow: false, personAt: now - 4_000, activeEvents: 0, canSee: true }, now, 5_000), true);
+  assert.equal(someoneAtPanel({ personNow: false, personAt: now - 6_000, activeEvents: 0, canSee: true }, now, 5_000), false);
+  assert.equal(someoneAtPanel({ personNow: false, activeEvents: 0, canSee: false }, now, 5_000), undefined);
+});
+
+test('at the panel: any face is someone, an unknown one too; a car is not', () => {
+  assert.equal(segmentShowsSomeone({ detections: [], attributes: [{ type: 'face' }] }), true);
+  assert.equal(segmentShowsSomeone({ detections: [{ label: 'person' }] }), true);
+  assert.equal(segmentShowsSomeone({ detections: [{ label: 'vehicle' }], attributes: [{ type: 'license_plate' }] }), false);
+  assert.equal(segmentShowsSomeone({}), false);
 });
 
 void runTests();

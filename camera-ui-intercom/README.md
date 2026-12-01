@@ -45,6 +45,7 @@ A driver panel gets its own doorbell and a lock per door on its camera: automati
 ## Privacy and law
 
 - Speech is recognized on your server. The sound is not kept, except the voice messages "after the signal", which live as long as their visit.
+- The agent never tells a visitor how the household wrote anyone down: a visitor known by face or plate is greeted without a name, and the model of the agent never gets names from the directory. The name goes only to the owners.
 - The greeting says that the conversation is recorded (it can be turned off). Hang a sign "Video and audio recording" at the panel.
 - Visits are kept 90 days by default (setting); deleting a visit deletes its snapshots, conversation and voice message. The video lives as long as the recorder keeps it.
 - For a home this is personal use. Before using face recognition and recorded conversations in an organization (a housing association, an office, a shop), check the consent and notice rules of your country with a lawyer.

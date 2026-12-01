@@ -168,10 +168,30 @@ test('1.2b the owner does not answer in time: "the owners cannot answer", the co
 
 // ---- people known and a key ----
 
-test('2.1 family known by face: greeted by name, without a "who are you"', async () => {
+test('2.1 family known by face: greeted without a name and without a "who are you"', async () => {
   const a = agent({ people: [person()], ids: [{ kind: 'face', value: 'Маша', personId: 'p-masha', strength: 'strong', at: NOW }] });
   const hello = await a.start();
-  assert.match(hello.say!, /^Здравствуйте, Маша!/);
+  assert.match(hello.say!, /^Здравствуйте!/);
+  assert.ok(!hello.say!.includes('Маша'), hello.say);
+  assert.ok(!/кто вы|представьтесь/i.test(hello.say!), hello.say);
+});
+
+// The owner, 2026-12-01: «звонящий не должен знать как он подписан в доме… его назвали полудурок — главное, чтобы
+// Ника не сказала ему так». How the household wrote a person down is theirs: never in the panel's speech, never in
+// what the model is told; the owners still see it in the question asked of them.
+test('2.1b a person written down as «полудурок»: the visitor never hears it, the model is never told, the owners see it', async () => {
+  const llm = scripted([{ say: 'Здравствуйте! Чем могу помочь?' }, { intent: 'request_open' }]);
+  const a = agent({
+    people: [person({ name: 'полудурок' })],
+    ids: [{ kind: 'face', value: 'Маша', personId: 'p-masha', strength: 'strong', at: NOW }],
+    ask: llm.ask,
+  });
+  const replies = [await a.start(), await a.heardText('Привет'), await a.heardText('Откройте, пожалуйста')];
+  for (const reply of replies) assert.ok(!(reply.say ?? '').includes('полудурок'), `said to the visitor: ${reply.say}`);
+  assert.ok(llm.asked.length > 0, 'the model was asked');
+  for (const request of llm.asked) assert.ok(!JSON.stringify(request).includes('полудурок'), 'the model was told the name');
+  const question = replies.flatMap((reply) => reply.actions).find((x) => x.kind === 'ask_owner');
+  assert.ok(question && question.kind === 'ask_owner' && question.question.includes('полудурок'), 'the owners are asked who it is');
 });
 
 test('2.3 a key for Маша: her name said is not enough, the code is; a wrong code three times asks the owner', async () => {
@@ -373,7 +393,7 @@ test('a conversation stops after its turns with the closing phrase', async () =>
   assert.ok(a.ended);
 });
 
-test('what the LLM is told: the time, the panel, the kinds expected, no names or messages; a strong face gives the name', async () => {
+test('what the LLM is told: the time, the panel, the kinds expected, no names or messages; a strong face says known, never the name', async () => {
   const llm = scripted([{}]);
   const a = agent({ instructions: [instruction(), KEY], ask: llm.ask, houseRules: 'Посылки оставляйте в ящике у калитки.' });
   await a.start();
@@ -389,7 +409,9 @@ test('what the LLM is told: the time, the panel, the kinds expected, no names or
   const b = agent({ people: [person()], ids: [{ kind: 'face', value: 'Маша', personId: 'p-masha', strength: 'strong', at: NOW }], ask: known.ask });
   await b.start();
   await b.heardText('Привет');
-  assert.match(known.asked[0].prompt, /"knownVisitor":"Маша"/);
+  // known, never named: the model learns that the household knows the visitor, not how they wrote them down
+  assert.match(known.asked[0].prompt, /"knownVisitor":true/);
+  assert.ok(!known.asked[0].prompt.includes('Маша'), known.asked[0].prompt);
 });
 
 // ---- the check of a phrase ----

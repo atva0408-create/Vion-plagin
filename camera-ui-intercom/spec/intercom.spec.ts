@@ -401,6 +401,18 @@ test('"rang and ran" three times: the panel stops calling for ten minutes, with 
   assert.equal(w.calls().length, rang, 'silenced');
 });
 
+test('a face VION knows by name, nobody in the directory: the owners are told who rings, the panel never says it', async () => {
+  const w = new World();
+  w.seeFace('полудурок');
+  w.intercom.press('gate');
+  await w.pass(1_000);
+  const call = w.calls()[0];
+  assert.equal(call?.body, 'полудурок', 'the push names who rings');
+  await w.pass(30_000);
+  assert.ok(w.said.length > 0, 'the agent spoke');
+  assert.ok(!w.said.some((text) => text.includes('полудурок')), `said at the panel: ${JSON.stringify(w.said)}`);
+});
+
 test('a blocked person known by face: no ring, a short answer, the owners are told', async () => {
   const w = new World();
   w.intercom.setPerson(admin, { name: 'Вася', role: 'blocked', faceNames: ['vasya'], blockedSeverity: 'critical' });
@@ -428,7 +440,8 @@ test('a person who comes in without a ring: known by face, with access now, the 
   w.intercom.press('gate');
   await w.pass(1_000);
   assert.deepEqual(w.opened, ['gate']);
-  assert.deepEqual(w.said, ['Маша, открываю.']);
+  // the door opens without her name said through the panel: the household's word for her is theirs
+  assert.deepEqual(w.said, ['Открываю.']);
   assert.equal(w.calls().length, 0);
   assert.equal(w.store.doorLog()[0].by, `rule:${person.id}`);
   assert.equal(w.store.queryVisits({}).visits[0].outcome, 'opened');

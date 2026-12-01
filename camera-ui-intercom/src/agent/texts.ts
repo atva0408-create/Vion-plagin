@@ -12,7 +12,8 @@ import type { Language } from '@vionvision/speech';
 export interface AgentTexts {
   greet: string;
   greetNoRecord: string;
-  greetName: string;
+  /** to a known person: never with their name (the household's own word for them) */
+  greetKnown: string;
   askWho: string;
   askService: string;
   askCode: string;
@@ -22,7 +23,6 @@ export interface AgentTexts {
   deliver: string;
   ask: string;
   open: string;
-  openName: string;
   openFailed: string;
   cannotOpen: string;
   askingOwner: string;

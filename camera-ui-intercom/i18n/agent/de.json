@@ -1,7 +1,7 @@
 {
   "greet": "Guten Tag! Das Gespräch wird aufgezeichnet. Wie kann ich helfen?",
   "greetNoRecord": "Guten Tag! Wie kann ich helfen?",
-  "greetName": "Guten Tag, {name}!",
+  "greetKnown": "Guten Tag!",
   "askWho": "Bitte nennen Sie Ihren Namen und Ihr Anliegen.",
   "askService": "Von welcher Firma oder welchem Dienst kommen Sie?",
   "askCode": "Bitte nennen Sie den Code aus Ihrer Nachricht.",
@@ -11,7 +11,6 @@
   "deliver": "Die Bewohner lassen Ihnen ausrichten: {message}",
   "ask": "{question}",
   "open": "Ich öffne.",
-  "openName": "{name}, ich öffne.",
   "openFailed": "Das Öffnen hat nicht geklappt. Ich sage den Bewohnern, dass Sie da sind.",
   "cannotOpen": "Ich kann nicht öffnen. Ich sage den Bewohnern, dass Sie da waren.",
   "askingOwner": "Einen Moment, ich frage die Bewohner.",

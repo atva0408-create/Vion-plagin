@@ -1,3 +1,9 @@
+## [0.2.3]
+
+- Der Türassistent sagt einem Besucher nie, wie der Haushalt ihn eingetragen hat: ein aus dem Verzeichnis bekanntes Gesicht oder Kennzeichen wird höflich ohne Namen begrüßt, das Modell des Assistenten erfährt nur, dass der Besucher bekannt ist, und beim Öffnen heißt es «Ich öffne.». Den Namen sehen nur die Bewohner, im Anruf und in der Benachrichtigung
+- Ein Besucher, der dicht an der Sprechstelle steht, gilt nicht mehr als «geklingelt und weggelaufen»: außer einer erkannten Person zählen jedes Gesicht (auch ein unbekanntes) und ein noch laufendes Ereignis der Kamera der Sprechstelle als jemand vor der Tür. Eine RV-3430 zeigte jemanden frontal an ihrer Taste, während ihr Personendetektor niemanden fand, und der Assistent legte auf
+- Ein Anruf und seine Benachrichtigung nennen ein Gesicht, das VION kennt (Gesichter), wenn das Personenverzeichnis der Sprechanlage niemanden dafür hat
+
 ## [0.2.2]
 
 - Ein Sprachmodell des Türassistenten wird nicht mehr entladen, während damit ein Satz gesprochen oder erkannt wird, und die Objekte einer Erkennung bleiben bis zu ihrem Ende erhalten
