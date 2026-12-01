@@ -8,9 +8,9 @@
  */
 import { spawn } from 'node:child_process';
 
-import { Hearing, LISTEN_RATE, listenToCamera } from '@vionvision/speech';
+import { EnergyVoiceActivity, Hearing, LISTEN_RATE, listenToCamera } from '@vionvision/speech';
 
-import type { Audio, CameraSpeaker, Clock, Language, ListenCamera, SpeechEngine } from '@vionvision/speech';
+import type { Audio, CameraSpeaker, Clock, Language, ListenCamera, SpeechEngine, VoiceActivity } from '@vionvision/speech';
 import type { ConversationIO } from './agent/conversation.js';
 import type { SipCall } from './sip/server.js';
 
@@ -59,7 +59,8 @@ export function panelSound(s: PanelSound): ConversationIO {
         play: () => s.speaker.speak(audio.samples, audio.sampleRate),
       };
     },
-    listen: () => listenToCamera(s.ffmpegPath, s.engine, s.camera, s.clock),
+    // the panel's sound is narrow band (8 kHz): silero missed whole sentences in it, loudness over the floor did not
+    listen: () => listenToCamera(s.ffmpegPath, s.engine, s.camera, s.clock, undefined, new EnergyVoiceActivity()),
     transcribe: (samples) => s.engine.transcribe(samples, s.language()),
     begin: () => s.speaker.hold(),
     end: () => s.speaker.release(),
@@ -74,6 +75,8 @@ export interface SipSound {
   clock: Clock;
   language: () => Language;
   speed: () => number;
+  /** what cuts the call's sound into utterances: loudness over the floor unless given (the specs give their own) */
+  voiceActivity?: () => VoiceActivity;
 }
 
 /**
@@ -104,7 +107,8 @@ export function sipSound(s: SipSound): ConversationIO {
     },
     listen: async () => {
       const call = await upCall();
-      const hearing = new Hearing(await s.engine.voiceActivity(), s.clock);
+      // a SIP call's sound is narrow band (G.711) as a panel's RTSP sound is: loudness over the floor, not silero
+      const hearing = new Hearing(s.voiceActivity?.() ?? new EnergyVoiceActivity(), s.clock);
       const off = call.rtp!.onAudio((samples) => hearing.feed(samples));
       let stopped: (why: undefined) => void = () => undefined;
       const stop = new Promise<undefined>((resolve) => (stopped = resolve));

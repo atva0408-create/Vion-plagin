@@ -1,3 +1,7 @@
+## [0.2.6]
+
+- The agent hears the visitor at a panel with narrow-band sound (RTSP or SIP, 8 kHz): utterances are found by loudness over the noise floor instead of silero, which found one word of a whole sentence in an RV-3430's sound and nothing of a visitor who spoke at it, while the recognizer read both. A phrase given to the recognizer is at most 15 s: a 38 s one aborted it with the whole plugin
+
 ## [0.2.5]
 
 - The agent holds the panel's talk channel open from before its greeting to the end of the conversation, with silence between its phrases. A panel that took a channel opened for each phrase as a call nobody answered (an RV-3430 through yoosee://) went on calling: its tones over the agent's quiet voice, and the visitor's words never reached the agent

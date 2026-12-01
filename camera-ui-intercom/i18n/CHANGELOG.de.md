@@ -1,3 +1,7 @@
+## [0.2.6]
+
+- Der Assistent hört den Besucher an einer Sprechstelle mit Schmalbandton (RTSP oder SIP, 8 kHz): Äußerungen werden nach der Lautstärke über dem Grundrauschen erkannt statt mit silero, das im Ton einer RV-3430 ein Wort aus einem ganzen Satz und nichts von einem Besucher fand, während die Erkennung beides las. Der Erkennung werden höchstens 15 s auf einmal gegeben: ein Satz von 38 s brachte sie samt der ganzen Erweiterung zum Absturz
+
 ## [0.2.5]
 
 - Der Assistent hält den Sprechkanal der Sprechstelle von vor seiner Begrüßung bis zum Ende des Gesprächs offen, mit Stille zwischen seinen Sätzen. Eine Sprechstelle, die einen für jeden Satz geöffneten Kanal als unbeantworteten Anruf nahm (eine RV-3430 über yoosee://), rief weiter an: ihre Töne über der leisen Stimme des Assistenten, und die Worte des Besuchers erreichten ihn nie

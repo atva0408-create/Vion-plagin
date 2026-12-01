@@ -5,6 +5,7 @@
  */
 export * from './calendar.js';
 export * from './clock.js';
+export * from './energy.js';
 export * from './engine.js';
 export * from './language.js';
 export * from './listen.js';
