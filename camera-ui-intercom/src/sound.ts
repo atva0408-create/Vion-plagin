@@ -61,6 +61,8 @@ export function panelSound(s: PanelSound): ConversationIO {
     },
     listen: () => listenToCamera(s.ffmpegPath, s.engine, s.camera, s.clock),
     transcribe: (samples) => s.engine.transcribe(samples, s.language()),
+    begin: () => s.speaker.hold(),
+    end: () => s.speaker.release(),
   };
 }
 

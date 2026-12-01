@@ -1,3 +1,7 @@
+## [0.2.5]
+
+- Der Assistent hält den Sprechkanal der Sprechstelle von vor seiner Begrüßung bis zum Ende des Gesprächs offen, mit Stille zwischen seinen Sätzen. Eine Sprechstelle, die einen für jeden Satz geöffneten Kanal als unbeantworteten Anruf nahm (eine RV-3430 über yoosee://), rief weiter an: ihre Töne über der leisen Stimme des Assistenten, und die Worte des Besuchers erreichten ihn nie
+
 ## [0.2.4]
 
 - Ein Besuch im Archiv nennt, wer kam, wenn nur die Gesichter von VION die Person kennen: Er zeigte «Unbekannter Besucher», obwohl die Kamera der Sprechstelle das Gesicht erkannt hatte. Der Name wird nach dem Ende des Anrufs geschrieben und ist nur für die Bewohner sichtbar

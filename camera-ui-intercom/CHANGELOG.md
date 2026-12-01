@@ -1,3 +1,7 @@
+## [0.2.5]
+
+- The agent holds the panel's talk channel open from before its greeting to the end of the conversation, with silence between its phrases. A panel that took a channel opened for each phrase as a call nobody answered (an RV-3430 through yoosee://) went on calling: its tones over the agent's quiet voice, and the visitor's words never reached the agent
+
 ## [0.2.4]
 
 - A visit in the archive names who came when only VION's Faces know them: it read «Unknown visitor» although the panel's camera had recognized the face. The name is written when the call is over, for the owners only

@@ -231,6 +231,9 @@ export class CameraSpeaker {
   /** The phrase being said: closing the speaker or a broken channel stops it. */
   private active: AbortController | undefined;
   private disposed = false;
+  /** hold(): the channel stays open between phrases, with silence in it, until release() */
+  private held = false;
+  private keepTimer: unknown;
 
   constructor(
     private camera: SpeakerCamera,
@@ -251,6 +254,7 @@ export class CameraSpeaker {
     const problem = speakerProblem(this.camera, this.source);
     if (problem) return { status: 'no_backchannel', reason: problem };
     this.clock.clearTimeout(this.closeTimer);
+    this.clock.clearTimeout(this.keepTimer);
     const active = new AbortController();
     this.active = active;
     const cancelled = signal ? AbortSignal.any([signal, active.signal]) : active.signal;
@@ -274,7 +278,8 @@ export class CameraSpeaker {
         await this.close();
         return { status: 'failed', reason };
       }
-      this.closeTimer = this.clock.setTimeout(() => void this.close(), DRAIN_MS);
+      if (this.held) this.keepAlive(active);
+      else this.closeTimer = this.clock.setTimeout(() => void this.close(), DRAIN_MS);
       return { status: 'spoken', latencyMs, durationMs: packets.length * PACKET_MS };
     } catch (error) {
       await this.close();
@@ -284,9 +289,50 @@ export class CameraSpeaker {
     }
   }
 
+  /**
+   * Keeps the talk channel open until release(): silence goes into it between phrases, so the server does not end it
+   * and the camera never sees it close. A door panel takes a channel that opens for each phrase and closes after it
+   * for a call nobody answered: it went on calling (its tones over the agent's voice) and sent nothing of the visitor
+   * (a Rubetek RV-3430 through go2rtc's yoosee://, 2026-12-02). A phrase said meanwhile goes into the same channel.
+   */
+  async hold(): Promise<void> {
+    if (this.disposed) return;
+    this.held = true;
+    this.clock.clearTimeout(this.closeTimer);
+    // a phrase being said keeps the channel; the silence follows it
+    if (this.active || speakerProblem(this.camera, this.source)) return;
+    try {
+      const session = await this.open(new AbortController().signal);
+      if (session.hasBackchannel) this.keepAlive(undefined);
+    } catch (error) {
+      // the next phrase tries to open it again; the conversation goes on without the hold
+      this.log(`speaker of ${this.camera.name}: the talk channel could not be held: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Ends the hold: the channel closes now when no phrase is said, else after it as usual. */
+  async release(): Promise<void> {
+    this.held = false;
+    this.clock.clearTimeout(this.keepTimer);
+    if (!this.active) await this.close();
+  }
+
+  /** One packet of silence every 20 ms while held and no phrase is said; a refused packet breaks the channel. */
+  private keepAlive(after: AbortController | undefined): void {
+    this.clock.clearTimeout(this.keepTimer);
+    const session = this.session;
+    if (!this.held || this.disposed || !session || this.broken || (this.active && this.active !== after)) return;
+    const [silence] = packetize(alawEncode(new Int16Array(SAMPLES_PER_PACKET)), this.rtp);
+    Promise.resolve(session.sendAudioPacket(silence!)).catch((error: unknown) => {
+      if (this.session === session) this.broken ??= error instanceof Error ? error.message : 'the server refused an audio packet';
+    });
+    this.keepTimer = this.clock.setTimeout(() => this.keepAlive(undefined), PACKET_MS);
+  }
+
   /** Stops the phrase being said and the stream; the next phrase opens a new one. */
   async close(): Promise<void> {
     this.clock.clearTimeout(this.closeTimer);
+    this.clock.clearTimeout(this.keepTimer);
     this.active?.abort(new Error('the speaker was closed'));
     const session = this.session;
     this.session = undefined;
@@ -296,6 +342,7 @@ export class CameraSpeaker {
   /** The camera is released: closed for good, a phrase that comes late is not said. */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.held = false;
     await this.close();
   }
 
