@@ -411,6 +411,10 @@ test('a face VION knows by name, nobody in the directory: the owners are told wh
   await w.pass(30_000);
   assert.ok(w.said.length > 0, 'the agent spoke');
   assert.ok(!w.said.some((text) => text.includes('полудурок')), `said at the panel: ${JSON.stringify(w.said)}`);
+  // the archive names who came too: a visit of 2026-12-01 read «Незнакомый посетитель» while VION knew the face
+  const visit = w.store.queryVisits({}).visits[0];
+  assert.equal(visit?.who.name, 'полудурок', 'the visit in the archive names who came');
+  assert.equal(visit?.who.personId, undefined, 'no person of the directory is made up for it');
 });
 
 test('a blocked person known by face: no ring, a short answer, the owners are told', async () => {

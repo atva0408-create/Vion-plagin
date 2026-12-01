@@ -1,3 +1,7 @@
+## [0.2.4]
+
+- Ein Besuch im Archiv nennt, wer kam, wenn nur die Gesichter von VION die Person kennen: Er zeigte «Unbekannter Besucher», obwohl die Kamera der Sprechstelle das Gesicht erkannt hatte. Der Name wird nach dem Ende des Anrufs geschrieben und ist nur für die Bewohner sichtbar
+
 ## [0.2.3]
 
 - Der Türassistent sagt einem Besucher nie, wie der Haushalt ihn eingetragen hat: ein aus dem Verzeichnis bekanntes Gesicht oder Kennzeichen wird höflich ohne Namen begrüßt, das Modell des Assistenten erfährt nur, dass der Besucher bekannt ist, und beim Öffnen heißt es «Ich öffne.». Den Namen sehen nur die Bewohner, im Anruf und in der Benachrichtigung

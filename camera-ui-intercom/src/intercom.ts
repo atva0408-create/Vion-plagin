@@ -337,14 +337,18 @@ export class Intercom {
   private who(live: Live): string | undefined {
     const known = knownPerson(this.identifications(live), this.store.people());
     if (known?.strength === 'strong') return known.person.name;
-    // a face VION knows by name (Faces) though the directory has no person for it: the owners see that name; who()
-    // goes only to the owners (the call's view, their push, the house's speakers), never through the panel
-    const face = live.faces.filter((f) => f.score >= STRONG_FACE_SCORE).sort((x, y) => y.score - x.score)[0];
-    if (face) return face.name;
+    // who() goes only to the owners (the call's view, their push, the house's speakers), never through the panel
+    const face = this.faceName(live);
+    if (face) return face;
     const matched = live.agent?.matched?.instruction.expect.label;
     if (matched && matched !== '*') return matched;
     const v = live.agent?.visitor;
     return [v?.name, v?.company].filter(Boolean).join(', ') || undefined;
+  }
+
+  /** A face VION knows by name (Faces) seen at the panel during the visit, though the directory has no person for it. */
+  private faceName(live: Live): string | undefined {
+    return live.faces.filter((f) => f.score >= STRONG_FACE_SCORE).sort((x, y) => y.score - x.score)[0]?.name;
   }
 
   panelCameraIds(): string[] {
@@ -1153,6 +1157,9 @@ export class Intercom {
       }
     }
 
+    // the archive names who came when the face is known only to VION's Faces: set once the call is over, so nothing of
+    // the call (the agent's facts, its phrases) can carry it to the panel
+    if (!visit.who.personId && !visit.who.name) visit.who.name = this.faceName(live);
     const summary = await summarizeVisit(live.usedLlm ? this.host.ask() : undefined, {
       language: this.language(),
       panel: panel.name,

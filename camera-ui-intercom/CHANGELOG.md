@@ -1,3 +1,7 @@
+## [0.2.4]
+
+- A visit in the archive names who came when only VION's Faces know them: it read «Unknown visitor» although the panel's camera had recognized the face. The name is written when the call is over, for the owners only
+
 ## [0.2.3]
 
 - The door agent never tells a visitor how the household wrote them down: a face or plate known from the directory gets a polite greeting with no name, the model of the agent is told only that the visitor is known, and opening says «Opening.». The name goes only to the owners, in the call and the notice
