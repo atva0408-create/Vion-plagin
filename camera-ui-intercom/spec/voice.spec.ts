@@ -147,6 +147,9 @@ test('the visit for the house: the ring with its camera, snapshot and who; an an
   const ended = houseEvent({ kind: 'ended', visitId: 'v1', at: 0, panel, outcome: 'opened' }, camera);
   assert.equal(ended.outcome, 'opened');
   assert.equal('known' in ended, false, 'known goes with the ring only');
+  const summary = houseEvent({ kind: 'summary', visitId: 'v1', at: 0, panel, outcome: 'agent', title: 'Курьер Ozon', summary: 'Оставил посылку у калитки.', spoke: true }, camera);
+  assert.deepEqual([summary.kind, summary.title, summary.summary, summary.spoke], ['summary', 'Курьер Ozon', 'Оставил посылку у калитки.', true]);
+  assert.equal(houseEvent({ kind: 'summary', visitId: 'v1', at: 0, panel, spoke: false }, camera).spoke, false, 'said that the visitor said nothing');
 });
 
 test("the agent's voice is a setting: the server's by default, NIKA's when chosen, nothing else", () => {

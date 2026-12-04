@@ -106,7 +106,8 @@ export interface NvrPort {
  * panel.
  */
 export interface DoorNotice {
-  kind: 'ring' | 'answered' | 'ended';
+  /** `summary` follows `ended` once the owners' summary is written (the model may take seconds; the end does not wait) */
+  kind: 'ring' | 'answered' | 'ended' | 'summary';
   visitId: string;
   at: number;
   panel: Panel;
@@ -118,6 +119,11 @@ export interface DoorNotice {
   rung?: boolean;
   by?: 'owner' | 'agent';
   outcome?: string;
+  /** the owners' title and summary of the visit: who came and what they wanted (for the house: names may be in it) */
+  title?: string;
+  summary?: string;
+  /** whether the visitor said anything (no: the summary only tells that someone rang) */
+  spoke?: boolean;
 }
 
 export interface IntercomHost {
@@ -1232,6 +1238,16 @@ export class Intercom {
     visit.purpose ??= summary.purpose;
     visit.messageForOwner = summary.messageForOwner;
     this.store.saveVisit(visit);
+    if (live.toldHouse) {
+      this.toHouse(live, {
+        kind: 'summary',
+        outcome: visit.outcome,
+        title: visit.title,
+        summary: visit.summary,
+        ...(visit.who.name ? { who: [visit.who.name] } : {}),
+        spoke: visit.transcript.some((line) => line.from === 'visitor'),
+      });
+    }
     this.byCall.delete(call.id);
     await this.tellOwners(live, summary.needsAction);
     await this.linkRecording(live);

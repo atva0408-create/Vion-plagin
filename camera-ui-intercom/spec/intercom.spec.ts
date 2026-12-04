@@ -465,14 +465,19 @@ test('the house hears of a visit (NIKA shows it on a TV): the ring with its snap
   await w.pass(100);
   w.intercom.hangUpCall(u1, w.callId());
   await w.pass(100);
-  assert.deepEqual(kinds(w), ['ring:', 'answered:owner', 'ended:answered']);
+  assert.deepEqual(kinds(w), ['ring:', 'answered:owner', 'ended:answered', 'summary:answered']);
   assert.ok(w.house.every((n) => n.visitId === visitId), 'all of one visit');
+  // what the visit came to, for «who came?»: the owners' title and summary, and that the visitor said nothing
+  const told = w.house.at(-1)!;
+  const visit = w.store.queryVisits({}).visits[0];
+  assert.ok(told.summary, 'a summary');
+  assert.deepEqual([told.title, told.summary, told.spoke], [visit.title, visit.summary, false]);
 
   // nobody answers: the agent does (the world's agent has no microphone: it greets and ends the call)
   const a = new World();
   a.intercom.press('gate');
   await a.pass(27_000);
-  assert.deepEqual(kinds(a), ['ring:', 'answered:agent', 'ended:agent']);
+  assert.deepEqual(kinds(a), ['ring:', 'answered:agent', 'ended:agent', 'summary:agent']);
 
   // a face VION knows: the house is told who came; away: nobody is rung
   const f = new World();
@@ -542,6 +547,8 @@ test("a visitor the household knows by face: no request to the model carries the
     [],
   );
   assert.match(visit.title ?? '', /^Виолетта/, 'the owners read who came');
+  const told = w.house.find((notice) => notice.kind === 'summary');
+  assert.deepEqual([told?.who, told?.spoke, told?.title], [['Виолетта'], true, visit.title], 'the house hears who came and that they spoke');
 });
 
 test('a code typed with no call is no visit for the house', async () => {

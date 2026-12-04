@@ -160,7 +160,7 @@ export async function synthesize(link: NikaLink, request: SpeakRequest, timeoutM
 
 /** The ring for the house (DOOR.md 5): what goes to NIKA, the snapshot kept within the line. */
 export interface DoorEvent {
-  kind: 'ring' | 'answered' | 'ended';
+  kind: 'ring' | 'answered' | 'ended' | 'summary';
   visit: string;
   at?: string;
   panel?: { id: string; name: string };
@@ -173,6 +173,10 @@ export interface DoorEvent {
   rung?: boolean;
   by?: 'owner' | 'agent';
   outcome?: string;
+  /** with `summary`: the owners' title and summary of the visit, and whether the visitor said anything */
+  title?: string;
+  summary?: string;
+  spoke?: boolean;
 }
 
 const MAX_SNAPSHOT_BYTES = 150 * 1024;

@@ -51,5 +51,8 @@ export function houseEvent(notice: DoorNotice, camera: HouseCamera | undefined):
     ...(notice.rung !== undefined ? { rung: notice.rung } : {}),
     ...(notice.by ? { by: notice.by } : {}),
     ...(notice.outcome ? { outcome: notice.outcome } : {}),
+    ...(notice.title ? { title: notice.title } : {}),
+    ...(notice.summary ? { summary: notice.summary } : {}),
+    ...(notice.spoke !== undefined ? { spoke: notice.spoke } : {}),
   };
 }

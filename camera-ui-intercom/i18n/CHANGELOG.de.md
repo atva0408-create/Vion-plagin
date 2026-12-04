@@ -1,3 +1,7 @@
+## [0.2.8]
+
+- Nach einem Besuch erfährt NIKA, wie er ausging: Titel und Zusammenfassung des Besuchs für die Besitzer (wer kam und was er wollte), wer erkannt wurde und ob der Besucher etwas gesagt hat — für «NIKA, wer war da?». Das Ende selbst wartet nicht auf die Zusammenfassung
+
 ## [0.2.7]
 
 - Der Agent kann mit NIKAs Stimme sprechen: «Stimme des Agenten: NIKA» auf dieser Seite. Ihre Sätze kommen vom NIKA-Plugin; solange sie einen nicht sagen kann (nicht verbunden, beschäftigt, Plugin fehlt), wird er mit der Stimme des Servers gesagt, und das Protokoll nennt den Grund. Ihr Modell bekommt der Agent wie jedes Modell: Einstellungen → Assistent → Plugin-Zugriff → Intercom

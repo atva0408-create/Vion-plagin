@@ -1,3 +1,7 @@
+## [0.2.8]
+
+- After a visit ended NIKA hears what it came to: the owners' title and summary of the visit (who came and what they wanted), who was recognized and whether the visitor said anything — for «NIKA, who came?». The end itself does not wait for the summary
+
 ## [0.2.7]
 
 - The agent can speak in NIKA's voice: «Voice of the agent: NIKA» on this page. Her phrases come from the NIKA plugin; while she cannot say one (not connected, busy, her plugin missing), it is said in the server's voice and the log tells why. Her model is given to the agent like any model: Settings → Assistant → Plugin access → Intercom
