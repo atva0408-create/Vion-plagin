@@ -166,7 +166,8 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
 
   /** For the intercom: the ring for the house (DOOR.md 5), to every connected NIKA. No answer is awaited. */
   public nikaDoor(event: DoorEvent): { sent: number } {
-    const message = doorMessage(event);
+    const { message, snapshotLeftOut } = doorMessage(event);
+    if (snapshotLeftOut) this.logger.warn(`The ${event.kind} at ${event.panel?.name ?? 'a panel'} goes to NIKA without its snapshot: ${snapshotLeftOut}`);
     let sent = 0;
     for (const link of this.links.values()) {
       if (!link.online) continue;

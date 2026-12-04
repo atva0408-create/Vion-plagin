@@ -178,6 +178,8 @@ interface Live {
   quiet?: boolean;
   /** the recorder is asked again every few minutes while the visit lasts; not a timer of the ringing */
   recordTimer?: unknown;
+  /** the house heard of the ring: its answers and its end follow (a visit over before its ring went says nothing) */
+  toldHouse?: boolean;
 }
 
 interface Simulation {
@@ -521,6 +523,7 @@ export class Intercom {
     if (live.call.state === 'ended') return;
     if (!live.quiet) {
       const who = this.who(live);
+      live.toldHouse = true;
       this.toHouse(live, {
         kind: 'ring',
         snapshot,
@@ -701,7 +704,7 @@ export class Intercom {
     const before = live.call.state;
     live.call = result.call;
     const after = live.call.state;
-    if (after !== before && !live.quiet && (after === 'answered' || after === 'agent')) {
+    if (after !== before && live.toldHouse && (after === 'answered' || after === 'agent')) {
       this.toHouse(live, { kind: 'answered', by: after === 'answered' ? 'owner' : 'agent' });
     }
     for (const effect of result.effects) {
@@ -1187,7 +1190,7 @@ export class Intercom {
     visit.outcome = visit.outcome === 'opened' && call.outcome !== 'answered' ? 'opened' : call.outcome;
     visit.answeredBy = call.answeredBy;
     visit.presses = live.quiet ? 0 : call.presses;
-    if (!live.quiet) this.toHouse(live, { kind: 'ended', outcome: visit.outcome });
+    if (live.toldHouse) this.toHouse(live, { kind: 'ended', outcome: visit.outcome });
     // the panel was not in a call for a code typed at its keypad
     if (!live.quiet)
       void this.host
@@ -1207,12 +1210,16 @@ export class Intercom {
 
     // the archive names who came when the face is known only to VION's Faces: set once the call is over, so nothing of
     // the call (the agent's facts, its phrases) can carry it to the panel
-    if (!visit.who.personId && !visit.who.name) visit.who.name = this.faceName(live);
+    const face = !visit.who.personId && !visit.who.name ? this.faceName(live) : undefined;
+    if (face) visit.who.name = face;
+    // a name of the household (the directory, Faces) is not the model's to read: only what the visitor said of themselves
+    const known = visit.who.personId || face ? visit.who.name : undefined;
     const summary = await summarizeVisit(live.usedLlm ? this.host.ask() : undefined, {
       language: this.language(),
       panel: panel.name,
       transcript: visit.transcript,
-      visitor: { name: visit.who.name, company: visit.who.company, category: visit.who.category, purpose: visit.purpose, callback: visit.callback },
+      visitor: { name: known ? undefined : visit.who.name, company: visit.who.company, category: visit.who.category, purpose: visit.purpose, callback: visit.callback },
+      known,
       messages: live.agent?.messages ?? [],
       outcome: visit.outcome ?? 'missed',
       answeredBy: visit.answeredBy ? (this.userName(visit.answeredBy) ?? '') : undefined,

@@ -440,6 +440,24 @@ const deviceId = `nika:${nika.id}`;
   assert.match(voiced?.toast?.message, /^Ника — Детская синтезировала 1\.0 с голоса за \d+ мс \(8 кГц\)$/);
   const tts = nika.got.find((message) => message.t === 'tts');
   assert.deepEqual([tts?.text, tts?.rate, tts?.purpose], ['Минуту, сейчас подойдут', 8000, 'door']);
+
+  // what the intercom calls over the plugins' RPC (its src/index.ts): her voice as PCM, the ring for the house
+  assert.deepEqual(plugin.nikaVoice(), { available: true, name: 'Детская' });
+  const spoken = await plugin.nikaSpeak({ text: 'Здравствуйте', language: 'ru', rate: 8000, purpose: 'door' });
+  assert.equal(spoken.ok, true);
+  assert.ok(spoken.ok && spoken.rate === 8000 && spoken.pcm instanceof Uint8Array && spoken.pcm.length === 16_000, 'PCM s16le: 8000 samples');
+  options.door.tts = () => [{ t: 'ack', ok: false, reason: 'busy' }];
+  assert.deepEqual(await plugin.nikaSpeak({ text: 'Минуту', language: 'ru', rate: 8000, purpose: 'door' }), { ok: false, reason: 'Ника: busy' });
+  const ring = { kind: 'ring' as const, visit: 'v1', panel: { id: 'p1', name: 'Калитка' }, camera: { id: 'c1', name: 'Калитка', streams: { main: 'cui_калитка_main' } } };
+  assert.deepEqual(plugin.nikaDoor({ ...ring, snapshot: { mimeType: 'image/jpeg', data: Uint8Array.of(255, 216, 255) } }), { sent: 1 });
+  await until(() => nika.got.some((message) => message.t === 'door' && message.visit === 'v1'), 'the ring');
+  const told = nika.got.find((message) => message.t === 'door' && message.visit === 'v1') as Message & { snapshot?: { data: string }; camera?: unknown };
+  assert.equal(told.snapshot?.data, Buffer.from([255, 216, 255]).toString('base64'));
+  assert.deepEqual(told.camera, ring.camera);
+  assert.deepEqual(plugin.nikaDoor({ ...ring, visit: 'v2', snapshot: { mimeType: 'image/jpeg', data: new Uint8Array(200 * 1024) } }), { sent: 1 });
+  await until(() => nika.got.some((message) => message.t === 'door' && message.visit === 'v2'), 'the ring without its snapshot');
+  assert.equal((nika.got.find((message) => message.visit === 'v2') as Message).snapshot, undefined);
+  assert.ok(lines.some((line) => /Калитка goes to NIKA without its snapshot: the snapshot is 200 KB/.test(line)), 'said why');
 }
 
 // ---- a restart keeps NIKA, the journal and what waits

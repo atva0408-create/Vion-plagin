@@ -2,7 +2,7 @@
  * NIKA at the door (DOOR.md): her model as a model of VION's assistant (`llm`), her voice for the phrases of other
  * plugins (`tts`), and the ring for the house (`door`). Requests go over the link of the NIKA that serves them.
  */
-import { MAX_LINE, str } from './protocol.js';
+import { MAX_LINE, framedBytes, str } from './protocol.js';
 
 import type { AssistantModelChunk, AssistantModelContext, AssistantModelRequest, AssistantModelSpec, AssistantModelToolCall } from '@camera.ui/sdk';
 import type { NikaLink } from './link.js';
@@ -12,8 +12,6 @@ import type { Message } from './protocol.js';
 export const MAX_TTS_CHARS = 600;
 export const MAX_TTS_SECONDS = 60;
 export const TTS_RATES = [8000, 16000] as const;
-/** a line must fit the wire; what is left over is for the frame around it */
-const LINE_BUDGET = MAX_LINE - 4 * 1024;
 const MODEL_PREFIX = 'nika-';
 
 /** The model id of a NIKA: `nika-` and her id, as the host takes ids (letters, digits, `._:-`, at most 64). */
@@ -80,7 +78,7 @@ export async function *generate(link: NikaLink, request: AssistantModelRequest, 
     ...(request.maxOutputTokens ? { maxOutputTokens: request.maxOutputTokens } : {}),
   };
   // a request too long for one line would end the connection on her side: refused here, the host takes its own model
-  if (Buffer.byteLength(JSON.stringify(message)) > LINE_BUDGET) {
+  if (framedBytes(message) > MAX_LINE) {
     yield { type: 'done', finish: 'error', message: `${link.nika.name}: the request is too long for the link (pictures?)` };
     return;
   }
@@ -179,11 +177,17 @@ export interface DoorEvent {
 
 const MAX_SNAPSHOT_BYTES = 150 * 1024;
 
-export function doorMessage(event: DoorEvent): Message {
+/**
+ * The `door` message for NIKA, and why its snapshot was left out, if it was: a snapshot over 150 KB, or a message that
+ * would not fit one line with it. The ring goes either way: she can open the live video.
+ */
+export function doorMessage(event: DoorEvent): { message: Message; snapshotLeftOut?: string } {
   const { snapshot, ...rest } = event;
   const message: Message = { t: 'door', ...rest };
-  if (snapshot && snapshot.data.length <= MAX_SNAPSHOT_BYTES) {
-    message.snapshot = { mimeType: snapshot.mimeType, data: Buffer.from(snapshot.data).toString('base64') };
-  }
-  return message;
+  if (!snapshot) return { message };
+  const kb = Math.round(snapshot.data.length / 1024);
+  if (snapshot.data.length > MAX_SNAPSHOT_BYTES) return { message, snapshotLeftOut: `the snapshot is ${kb} KB, over ${MAX_SNAPSHOT_BYTES / 1024} KB` };
+  const withSnapshot: Message = { ...message, snapshot: { mimeType: snapshot.mimeType, data: Buffer.from(snapshot.data).toString('base64') } };
+  if (framedBytes(withSnapshot) > MAX_LINE) return { message, snapshotLeftOut: `the ring with its snapshot (${kb} KB) does not fit a line of the link` };
+  return { message: withSnapshot };
 }

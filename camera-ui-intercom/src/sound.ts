@@ -16,6 +16,16 @@ import type { AgentVoice } from './settings.js';
 import type { SipCall } from './sip/server.js';
 
 const CACHED_PHRASES = 24;
+/**
+ * How long a phrase in NIKA's voice is waited for: her plugin gives up after 6 s, this is for a plugin that hangs (the
+ * RPC between plugins waits 30 s by itself).
+ */
+const NIKA_TIMEOUT_MS = 7_000;
+/**
+ * After a phrase she could not say, she is not asked for this long: a NIKA still counted as connected but silent (her
+ * link is seen dead only after 75–105 s) would make every phrase of the agent wait for her.
+ */
+const NIKA_PAUSE_MS = 60_000;
 
 /** A phrase in NIKA's voice (her plugin, DOOR.md 4); fails when she cannot say it now. */
 export type NikaVoice = (text: string, language: Language) => Promise<Audio>;
@@ -36,23 +46,41 @@ export function pcmAudio(pcm: Uint8Array, sampleRate: number): Audio {
  */
 export class PhraseCache {
   private entries = new Map<string, Promise<Audio>>();
+  private nikaPausedUntil = 0;
 
   constructor(
     private readonly engine: SpeechEngine,
     private readonly nika?: NikaVoice,
     private readonly warn: (message: string) => void = () => undefined,
+    private readonly timing: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number } = {
+      nikaTimeoutMs: NIKA_TIMEOUT_MS,
+      nikaPauseMs: NIKA_PAUSE_MS,
+      now: () => Date.now(),
+    },
   ) {}
 
   get(text: string, language: Language, speed: number, voice: AgentVoice = 'vion'): Promise<Audio> {
     const nika = this.nika;
-    if (voice === 'nika' && nika) {
-      // her voice has no speed of its own: the key leaves it out
-      return this.kept(`nika\u0000${language}\u0000${text}`, () => nika(text, language)).catch((error: unknown) => {
-        this.warn(`NIKA's voice: ${error instanceof Error ? error.message : String(error)}; the phrase is said in the server's voice`);
+    // her voice has no speed of its own: the key leaves it out
+    const herKey = `nika\u0000${language}\u0000${text}`;
+    // a phrase of hers already made is said in her voice even while she is not asked
+    if (voice === 'nika' && nika && (this.entries.has(herKey) || this.timing.now() >= this.nikaPausedUntil)) {
+      return this.kept(herKey, () => this.inTime(nika(text, language))).catch((error: unknown) => {
+        this.nikaPausedUntil = this.timing.now() + this.timing.nikaPauseMs;
+        const why = error instanceof Error ? error.message : String(error);
+        this.warn(`NIKA's voice: ${why}; the agent speaks in the server's voice for ${Math.round(this.timing.nikaPauseMs / 1000)} s`);
         return this.get(text, language, speed, 'vion');
       });
     }
     return this.kept(`${language}\u0000${speed}\u0000${text}`, () => this.engine.synthesize(text, language, speed));
+  }
+
+  private inTime(phrase: Promise<Audio>): Promise<Audio> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no phrase in ${Math.round(this.timing.nikaTimeoutMs / 1000)} s`)), this.timing.nikaTimeoutMs);
+    });
+    return Promise.race([phrase, late]).finally(() => clearTimeout(timer));
   }
 
   private kept(key: string, make: () => Promise<Audio>): Promise<Audio> {

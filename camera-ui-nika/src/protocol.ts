@@ -99,6 +99,19 @@ export function proofs(token: string, nikaNonce: string, vionNonce: string): Pro
 export type Direction = 'v' | 'n';
 
 /** Frames one side sends and checks the frames of the other. */
+/** room in a line for what is added to a message on its way: its request id (a UUID) and the newline */
+const FRAME_SPARE = 128;
+
+/**
+ * The bytes of the line a message takes in a session, the newline and a request id it may still get included. The
+ * frame carries the message's JSON as a string, escaped once more: every quote and backslash of it counts twice, so
+ * the message's own length says too little.
+ */
+export function framedBytes(message: Message): number {
+  const frame = JSON.stringify({ seq: Number.MAX_SAFE_INTEGER, body: JSON.stringify(message), mac: mac('', '') });
+  return Buffer.byteLength(frame) + FRAME_SPARE;
+}
+
 export class Framer {
   private sent = 0;
   private received = 0;

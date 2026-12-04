@@ -469,6 +469,25 @@ test('the summary without the LLM: who by name, service or kind; what was said a
     outcome: 'agent',
   });
   assert.equal(failed.title, 'Ozon');
+
+  // a visitor the household knows (the directory, Faces): the model never reads the name, the owners' title has it
+  let asked = '';
+  const known = await summarizeVisit(
+    async (request) => {
+      asked = JSON.stringify(request);
+      return {
+        ok: true,
+        text: '',
+        json: { title: 'Пришла домой', summary: 'Попросила открыть.', category: 'other', company: null, purpose: null, messageForOwner: null, needsAction: false },
+        usage: { promptTokens: 0, completionTokens: 0 },
+      };
+    },
+    { ...base, transcript: [{ at: NOW, from: 'visitor', text: 'Это я, откройте' }], visitor: {}, known: 'Виолетта', outcome: 'agent' },
+  );
+  assert.ok(asked.includes('Это я, откройте'), 'the model read the conversation');
+  assert.ok(!asked.includes('Виолетта'), `the name went to the model: ${asked}`);
+  assert.equal(known.title, 'Виолетта: Пришла домой');
+  assert.equal(templateSummary({ ...base, visitor: {}, known: 'Виолетта', outcome: 'agent' }).title, 'Виолетта');
 });
 
 void runTests();

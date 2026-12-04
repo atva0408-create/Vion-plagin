@@ -3,6 +3,7 @@
 - The agent can speak in NIKA's voice: «Voice of the agent: NIKA» on this page. Her phrases come from the NIKA plugin; while she cannot say one (not connected, busy, her plugin missing), it is said in the server's voice and the log tells why. Her model is given to the agent like any model: Settings → Assistant → Plugin access → Intercom
 - The agent's phrases reach the panel louder: raised to just under full scale (at most ×8). The owner heard the agent "very quietly" at an RV-3430
 - NIKA hears of every ring with its snapshot, who was recognized (for the house only), the panel camera's streams for her TV, who answered and how the visit ended. A code typed without a ring is not sent
+- The summary of a visit for the owners asks the model without the name the household knows the visitor by (the directory, Faces); the title names them afterwards. Before, a visitor known by face had their name in that request
 
 ## [0.2.6]
 

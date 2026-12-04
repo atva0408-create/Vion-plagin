@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { doorMessage, generate, modelIdOf, modelSpecs, synthesize } from '../src/door.js';
 import { FakeNika } from './fake-nika.js';
 import { NikaLink } from '../src/link.js';
-import { newToken } from '../src/protocol.js';
+import { MAX_LINE, framedBytes, newToken } from '../src/protocol.js';
 
 import type { AssistantModelChunk, AssistantModelRequest } from '@camera.ui/sdk';
 import type { FakeNikaOptions } from './fake-nika.js';
@@ -135,15 +135,18 @@ test('a model that calls no tools gets none; her refusal and her silence end the
 
 test('a request too long for one line is not sent: it would end the connection on her side', async () => {
   const { nika, link } = await connected({ serves: ['llm'], llm: LLM, door: { llm: () => [{ t: 'ack', ok: true, text: 'x' }] } });
-  const huge = 'A'.repeat(300 * 1024);
-  const chunks = await chunksOf(
-    generate(link, request({ messages: [{ role: 'user', content: [{ type: 'image', data: huge, mimeType: 'image/jpeg' }] }] }), { language: 'ru', timeoutMs: 1000 }),
-  );
+  const ask = (text: string) => chunksOf(generate(link, request({ messages: [{ role: 'user', content: [{ type: 'text', text }] }] }), { language: 'ru', timeoutMs: 1000 }));
+  // 65 500 quotes: 131 KB of JSON, but every quote takes 4 bytes in the frame — 262 KB, over the line
+  const chunks = await ask('"'.repeat(65_500));
   assert.equal((chunks[0] as { finish: string }).finish, 'error');
   assert.match((chunks[0] as { message: string }).message, /too long/);
   await sleep(100);
   assert.equal(nika.got.filter((m) => m.t === 'llm').length, 0);
   assert.equal(link.online, true, 'the connection stays');
+  // the most that fits goes, and she answers it
+  const fits = await ask('"'.repeat(65_000));
+  assert.deepEqual(fits.map((c) => c.type), ['text', 'done']);
+  assert.equal(nika.got.filter((m) => m.t === 'llm').length, 1);
   await done(nika, link);
 });
 
@@ -194,14 +197,24 @@ test('her voice is not asked for nothing nor for a speech; the rate is one she k
   await done(nika, link);
 });
 
-test('the ring for the house carries its snapshot in the line; a snapshot too big for it is left out', () => {
+test('the ring for the house carries its snapshot in the line; a snapshot too big for it is left out, and said why', () => {
   const small = doorMessage({ kind: 'ring', visit: 'v1', snapshot: { mimeType: 'image/jpeg', data: new Uint8Array([255, 216, 255]) }, who: ['Виолетта'], known: true });
-  assert.equal(small.t, 'door');
-  assert.deepEqual(small.snapshot, { mimeType: 'image/jpeg', data: Buffer.from([255, 216, 255]).toString('base64') });
-  assert.deepEqual(small.who, ['Виолетта']);
+  assert.equal(small.message.t, 'door');
+  assert.deepEqual(small.message.snapshot, { mimeType: 'image/jpeg', data: Buffer.from([255, 216, 255]).toString('base64') });
+  assert.deepEqual(small.message.who, ['Виолетта']);
+  assert.equal(small.snapshotLeftOut, undefined);
   const big = doorMessage({ kind: 'ring', visit: 'v2', snapshot: { mimeType: 'image/jpeg', data: new Uint8Array(200 * 1024) } });
-  assert.equal(big.snapshot, undefined);
-  assert.equal(big.visit, 'v2');
+  assert.equal(big.message.snapshot, undefined);
+  assert.equal(big.message.visit, 'v2');
+  assert.match(big.snapshotLeftOut ?? '', /200 KB, over 150 KB/);
+  // the largest snapshot taken, 150 KB, fits a line with the ring: base64 has nothing to escape
+  const largest = doorMessage({ kind: 'ring', visit: 'v3', snapshot: { mimeType: 'image/jpeg', data: new Uint8Array(150 * 1024).fill(0xff) } });
+  assert.ok(largest.message.snapshot);
+  assert.ok(framedBytes(largest.message) <= MAX_LINE);
+  // a ring whose other fields fill the line: the snapshot is left out, the ring still goes
+  const crowded = doorMessage({ kind: 'ring', visit: '"'.repeat(20_000), snapshot: { mimeType: 'image/jpeg', data: new Uint8Array(150 * 1024) } });
+  assert.equal(crowded.message.snapshot, undefined);
+  assert.match(crowded.snapshotLeftOut ?? '', /does not fit a line/);
 });
 
 let failed = 0;

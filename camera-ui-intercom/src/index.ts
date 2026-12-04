@@ -223,6 +223,9 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
       outputSchema: { type: 'object', properties: { say: { type: 'string', maxLength: 120 } }, required: ['say'] },
       timeoutMs,
     });
+    // the greeting goes without the description: said here, or nobody learns why it never came (a snapshot too big for
+    // the model, a model that does not answer in time)
+    if (!result.ok) this.logger.warn(`The snapshot was not described: ${result.reason}: ${result.message.slice(0, 200)}`);
     const say = result.ok ? (result.json as { say?: unknown } | undefined)?.say : undefined;
     return typeof say === 'string' && say.trim() && say.length <= 120 ? say.trim() : undefined;
   }

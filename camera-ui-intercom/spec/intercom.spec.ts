@@ -7,6 +7,8 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { Hearing } from '@vionvision/speech';
+
 import { FakeClock, flush, runTests, test } from '../../packages/vion-speech/spec/helpers.js';
 import { hashSecret } from '../src/codes.js';
 import { Intercom } from '../src/intercom.js';
@@ -17,6 +19,7 @@ import { Store } from '../src/store.js';
 import { callTool } from '../src/tools.js';
 
 import type { AssistantToolContext, Notification } from '@camera.ui/sdk';
+import type { VoiceActivity } from '@vionvision/speech';
 import type { Actor } from '../src/access.js';
 import type { DoorNotice, DoorResult, IntercomHost } from '../src/intercom.js';
 import type { PanelProfile } from '../src/panels/profile.js';
@@ -27,6 +30,30 @@ const admin: Actor = { userId: 'admin', role: 'admin' };
 const u1: Actor = { userId: 'u1', role: 'user' };
 const u2: Actor = { userId: 'u2', role: 'user' };
 const GREETING = 'Здравствуйте! Разговор записывается. Чем могу помочь?';
+
+/** Voice activity that ends an utterance at a 0 sample (other values are speech). */
+class OneUtterance implements VoiceActivity {
+  private current: number[] = [];
+  private done: Float32Array[] = [];
+  accept(samples: Float32Array): void {
+    for (const sample of samples) {
+      if (sample !== 0) this.current.push(sample);
+      else if (this.current.length) {
+        this.done.push(Float32Array.from(this.current));
+        this.current = [];
+      }
+    }
+  }
+  utterance(): Float32Array | undefined {
+    return this.done.shift();
+  }
+  speaking(): boolean {
+    return this.current.length > 0;
+  }
+  flush(): void {
+    this.current = [];
+  }
+}
 
 const hookProfile = checkProfile(JSON.parse(readFileSync(new URL('../profiles/generic-hook.json', import.meta.url), 'utf8'))) as PanelProfile;
 
@@ -463,6 +490,58 @@ test('the house hears of a visit (NIKA shows it on a TV): the ring with its snap
   o.intercom.hangUpCall(admin, o.callId());
   await o.pass(100);
   assert.equal(o.house.at(-1)?.outcome, 'opened');
+
+  // the panel ends the call before its snapshot came: no ring went, so no end goes either
+  const q = new World();
+  q.intercom.press('gate');
+  q.intercom.panelHungUp('gate', false);
+  await q.pass(1_000);
+  assert.equal(q.store.queryVisits({}).visits.length, 1);
+  assert.deepEqual(q.house, []);
+});
+
+test("a visitor the household knows by face: no request to the model carries the name, the owners' title does", async () => {
+  const w = new World();
+  const asked: string[] = [];
+  w.host.ask = () => async (request) => {
+    asked.push(JSON.stringify(request));
+    return { ok: false, reason: 'error', message: 'the test model answers nothing' };
+  };
+  // the visitor says one phrase to the agent after its greeting: an utterance of the world's hearing, read as text
+  let hearing: Hearing | undefined;
+  const port = w.host.port.bind(w.host);
+  w.host.port = (panel) => {
+    const real = port(panel)!;
+    return {
+      ...real,
+      sound: () => ({
+        ...real.sound(),
+        listen: async () => {
+          hearing = new Hearing(new OneUtterance(), w.clock);
+          return { hearing, ended: new Promise<undefined>(() => undefined), stop: () => undefined };
+        },
+        transcribe: async () => 'Это я, откройте',
+      }),
+    };
+  };
+  w.seeFace('Виолетта');
+  w.intercom.press('gate');
+  await w.pass(26_000);
+  await w.pass(3_000);
+  assert.ok(hearing, 'the agent listens');
+  hearing.feed(Float32Array.of(0.5, 0.5, 0));
+  await w.pass(5_000);
+  // the agent may have ended the call itself (the model answered nothing, its templates did)
+  if ((w.intercom.intercomState(admin).calls as unknown[]).length) w.intercom.hangUpCall(admin, w.callId());
+  await w.pass(1_000);
+  const visit = w.store.queryVisits({}).visits[0];
+  assert.ok(visit.transcript.some((line) => line.from === 'visitor'), `the visitor was heard: ${JSON.stringify(visit.transcript)}`);
+  assert.ok(asked.some((request) => request.includes('You write for the owners')), 'the summary was asked of the model');
+  assert.deepEqual(
+    asked.filter((request) => request.includes('Виолетта')),
+    [],
+  );
+  assert.match(visit.title ?? '', /^Виолетта/, 'the owners read who came');
 });
 
 test('a code typed with no call is no visit for the house', async () => {
