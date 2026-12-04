@@ -1,3 +1,7 @@
+## [0.25.4]
+
+- Eine Aufnahme, deren Ton ausbleibt, während das Video weiterläuft, startet ihren Stream neu und bekommt den Ton zurück. Der Ton ist ein zweiter Eingang von ffmpeg, den go2rtc fallen lässt, wenn die Kamera sich neu verbindet, während das Video weiterläuft: die Aufnahme lief mit leerem Ton weiter, für immer (die Türsprechanlage des Prüfstands, 26 Stunden). Einmal je Verbindung und nur für Ton, der kam: eine Kamera ohne Ton, abgeschalteter Ton und ein Stillstand des ganzen Streams starten nichts
+
 ## [0.25.3]
 
 - Der Recorder startet sofort: die Vektoren der Suchen (nach Beschreibung, nach einer Person) werden nach dem Start gelesen und nicht mehr währenddessen. Der Server wartet darauf, bevor er die Kameras übergibt, und auf einem Rechner mit der Datenbank auf einer Festplatte wurde nach jedem Start 2 min 41 s lang nichts aufgenommen. Eine Suche, die früher kommt, liest sie selbst, wie bisher
