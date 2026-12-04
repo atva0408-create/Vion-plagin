@@ -1,0 +1,40 @@
+{
+  "name": "@vionvision/gwell",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gwell/Yoosee P2P SDK for VION plugins: the cloudlinks account sign-in, the P2P session (listsrv, certify, heartbeat), the gute frames and the device messages of Gwell-panel cameras and doorbells (the Rubetek RV-3430 among them) — presses, alarms, settings, recordings. The intercom bundles it; it is not published.",
+  "author": "VION (https://vionvision.tech)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "format": "prettier --write \"src/\" --ignore-unknown --no-error-on-unmatched-pattern",
+    "lint": "eslint --fix .",
+    "test": "tsx spec/crypto.spec.ts && tsx spec/gute.spec.ts && tsx spec/relay.spec.ts && tsx spec/cloud.spec.ts && tsx spec/account.spec.ts && tsx spec/lan.spec.ts && tsx spec/client.spec.ts"
+  },
+  "devDependencies": {
+    "@stylistic/eslint-plugin": "^5.10.0",
+    "@types/node": "26.6.2",
+    "@typescript-eslint/parser": "^8.70.1",
+    "eslint": "9.39.2",
+    "globals": "^17.12.0",
+    "prettier": "^3.9.9",
+    "tsx": "^4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.70.1"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atva0408-create/Vion-plagin.git",
+    "directory": "packages/vion-gwell"
+  }
+}

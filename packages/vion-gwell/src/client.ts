@@ -1,0 +1,556 @@
+/**
+ * The P2P session of one panel: the meeting with the servers, the certify and its key exchange, the heartbeat,
+ * the device messages (queries with their answers, the presses and alarms the panel pushes), and the call
+ * handshake. A port of the `gwell` package's client.py (ha-yoosee, MIT) on node:dgram; the media path (KCP over
+ * the relay pings) is not ported yet — the call stops at the parameters the panel answers with.
+ */
+import { randomFillSync } from 'node:crypto';
+import { createSocket, type RemoteInfo, type Socket } from 'node:dgram';
+import { lookup } from 'node:dns/promises';
+
+import { entryPwd, gwEncodePassword } from './crypto.js';
+import {
+  HEARTBEAT_INTERVAL_MS,
+  LISTSRV_PORT,
+  P2P_HOSTS,
+  ST_CALLING,
+  ST_CALL_PARAMS,
+  ST_CERTIFY_RESP,
+  ST_DETECT_RESP,
+  ST_HEARTBEAT_RESP,
+  ST_LISTSRV_RESP,
+  ST_MESG,
+  ST_QUERY_FRIENDS_RESP,
+  ST_SRV_FORWARD,
+  ST_UPDATE_KEY_RESP,
+  GuteCodec,
+  buildCalling,
+  buildCertify,
+  buildDetect,
+  buildHeartbeat,
+  buildInitInfo,
+  buildKeyMaterial,
+  buildListsrf,
+  buildMesgAck,
+  buildQueryFriends,
+  buildRemoteMsg,
+  buildUpdateKey,
+  isAck,
+  isResp,
+  parseCertifyResp,
+  parseDetectReply,
+  parseListsrfReply,
+  parseRemoteMsg,
+  type Frame,
+  type P2PAccount,
+  type Rand,
+} from './cloud.js';
+import {
+  CMD_DAY_LIST,
+  CMD_RECORD_LIST_REPLY,
+  HEADER_LEN,
+  MODE_STATIC,
+  buildDayListRequest,
+  buildRecordListRequest,
+  parseDayListReply,
+  parseRecordListReply,
+  type Recording,
+} from './gute.js';
+import { parseCallParams, type CallParams } from './relay.js';
+
+const RETRY_MS = 1000;
+const MESG_TIMEOUT_MS = 8000;
+const CALL_TIMEOUT_MS = 10_000;
+const RECORD_PAGE = 64;
+const RECORD_MAX_PAGES = 30;
+
+interface RemoteAddr { address: string; port: number }
+
+const u32At = (b: Uint8Array, off: number): number => (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | ((b[off + 3] << 24) >>> 0)) >>> 0;
+
+const hexOf = (b: Uint8Array): string => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('hex');
+
+export class GwellError extends Error {}
+
+export class SessionExpired extends GwellError {}
+
+class TimedOut extends Error {}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const guard = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(new TimedOut()), ms);
+  });
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
+}
+
+async function raceAny(promises: Promise<unknown>[], ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const guard = new Promise<void>((r) => {
+    timer = setTimeout(r, ms);
+  });
+  try {
+    await Promise.race([...promises, guard]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  done: boolean;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  const d: Deferred<T> = {
+    promise,
+    done: false,
+    resolve: (value: T) => {
+      d.done = true;
+      resolve(value);
+    },
+  };
+  return d;
+}
+
+const key = (sub: number, fid: number): string => `${sub}:${fid}`;
+
+/** What the session tells its owner: the presses and alarms of the panel, the calls it starts, and the link itself. */
+export interface GwellListener {
+  /** A message the panel pushed: payload[0] is its command byte. The query answers arrive here too. */
+  mesg(devId: number, payload: Uint8Array): void;
+  /** The panel is calling — the doorbell button usually arrives as this. */
+  calling(devId: number): void;
+  /** A frame the server forwarded from the panel (SRV_FORWARD), the raw body. */
+  forward?(devId: number, body: Uint8Array): void;
+  /** The session is up or down again. */
+  online(ok: boolean, reason?: string): void;
+}
+
+export interface GwellClientOptions {
+  listener?: Partial<GwellListener>;
+  hosts?: readonly string[];
+  listsrvPort?: number;
+  bindPort?: number;
+  heartbeatMs?: number;
+  rand?: Rand;
+  dns?: (host: string) => Promise<string[]>;
+  log?: (message: string) => void;
+}
+
+export interface ReliableOptions {
+  needAck?: boolean;
+  needResp?: number;
+  tries?: number;
+}
+
+/**
+ * The live session with one panel: it meets the P2P servers, keeps itself certified and alive, and turns the
+ * frames into the queries and the events above. One panel per session; the media is not part of it yet.
+ */
+export class GwellClient {
+  readonly account: P2PAccount;
+  readonly devId: number;
+  readonly codec: GuteCodec;
+
+  private readonly entry: number;
+  private readonly passwordEnc: number;
+  private readonly hosts: readonly string[];
+  private readonly listsrvPort: number;
+  private readonly bindPort: number;
+  private readonly heartbeatMs: number;
+  private readonly rand: Rand;
+  private readonly dnsFn: (host: string) => Promise<string[]>;
+  private readonly logFn: (message: string) => void;
+  private readonly listener: GwellListener;
+
+  private server: RemoteAddr | null = null;
+  private serverTag = new Uint8Array(2);
+  private readonly startTime = Math.floor(Date.now() / 1000);
+  private socket: Socket | null = null;
+  private readonly acks = new Map<string, Deferred<Frame>>();
+  private readonly resps = new Map<string, Deferred<Frame>>();
+  private listsrvFut: Deferred<Uint8Array> | null = null;
+  private detectFut: Deferred<RemoteAddr> | null = null;
+  private readonly mesgWaiters = new Map<number, Deferred<Uint8Array>>();
+  private readonly callWaiters = new Map<number, Deferred<CallParams>>();
+  private mesgTail: Promise<unknown> = Promise.resolve();
+  private heartbeat: Promise<void> | null = null;
+  private sleepWake: (() => void) | null = null;
+  private stopped = true;
+  private registered = false;
+
+  constructor(account: P2PAccount, devId: number, devicePassword: string, options: GwellClientOptions = {}) {
+    this.account = account;
+    this.devId = devId;
+    this.entry = entryPwd(devicePassword);
+    this.passwordEnc = gwEncodePassword(this.entry);
+    this.hosts = options.hosts ?? P2P_HOSTS;
+    this.listsrvPort = options.listsrvPort ?? LISTSRV_PORT;
+    this.bindPort = options.bindPort ?? 0;
+    this.heartbeatMs = options.heartbeatMs ?? HEARTBEAT_INTERVAL_MS;
+    this.rand = options.rand ?? ((n: number) => randomFillSync(new Uint8Array(n)));
+    this.dnsFn = options.dns ?? (async (host: string) => (await lookup(host, { family: 4, all: true })).map((a) => a.address));
+    this.logFn = options.log ?? (() => undefined);
+    const noop = (): void => undefined;
+    this.listener = {
+      mesg: options.listener?.mesg ?? noop,
+      calling: options.listener?.calling ?? noop,
+      forward: options.listener?.forward ?? noop,
+      online: options.listener?.online ?? noop,
+    };
+    this.codec = new GuteCodec(account, this.rand);
+  }
+
+  get alive(): boolean {
+    return this.socket !== null && this.registered;
+  }
+
+  /** Binds the socket, meets the servers, certifies the session and starts the heartbeat. */
+  async start(): Promise<void> {
+    this.stopped = false;
+    const socket = createSocket('udp4');
+    socket.on('message', (msg: Buffer, rinfo: RemoteInfo) => {
+      try {
+        this.onDatagram(Uint8Array.from(msg), { address: rinfo.address, port: rinfo.port });
+      } catch (error) {
+        this.logFn(`dropping a datagram: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+    socket.on('error', (error: Error) => this.logFn(`socket: ${error.message}`));
+    await new Promise<void>((res) => {
+      socket.bind(this.bindPort, () => res());
+    });
+    this.socket = socket;
+    try {
+      await this.bootstrap();
+    } catch (error) {
+      await this.stop();
+      throw error;
+    }
+    this.setRegistered(true);
+    this.heartbeat = this.heartbeatLoop();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.setRegistered(false);
+    const wake = this.sleepWake;
+    this.sleepWake = null;
+    wake?.();
+    const hb = this.heartbeat;
+    this.heartbeat = null;
+    await hb?.catch(() => undefined);
+    this.acks.clear();
+    this.resps.clear();
+    this.mesgWaiters.clear();
+    this.callWaiters.clear();
+    this.socket?.close();
+    this.socket = null;
+    this.server = null;
+  }
+
+  // ---- the meeting ----
+
+  private async bootstrap(): Promise<void> {
+    const ips: string[] = [];
+    for (const host of this.hosts) {
+      try {
+        for (const ip of await this.dnsFn(host)) if (!ips.includes(ip)) ips.push(ip);
+      } catch {
+        // a host that does not resolve is simply not a server today
+      }
+    }
+    if (!ips.length) throw new GwellError('no p2p bootstrap host resolved');
+
+    this.listsrvFut = deferred<Uint8Array>();
+    const listsrf = buildListsrf(this.codec);
+    let body: Uint8Array | null = null;
+    for (let round = 0; round < 3 && body === null; round++) {
+      for (const ip of ips) this.sendto(listsrf, { address: ip, port: this.listsrvPort });
+      try {
+        body = await withTimeout(this.listsrvFut.promise, RETRY_MS * 2);
+      } catch {
+        if (round === 2) throw new GwellError('no p2p server list');
+      }
+    }
+    if (!body) throw new GwellError('no p2p server list');
+    const servers = parseListsrfReply(body);
+    this.serverTag = body.slice(0, 2);
+    if (!servers.length) throw new GwellError('empty p2p server list');
+
+    this.detectFut = deferred<RemoteAddr>();
+    for (let round = 0; round < 3 && !this.detectFut.done; round++) {
+      const detect = buildDetect(this.codec, Date.now());
+      for (const s of servers) this.sendto(detect[1], { address: s.host, port: s.port });
+      try {
+        this.server = await withTimeout(this.detectFut.promise, RETRY_MS * 2);
+      } catch {
+        if (round === 2) throw new GwellError('no p2p server answered');
+      }
+    }
+
+    // the certify runs beside the init info and the first heartbeat, as in the Python client
+    const certify = this.certify();
+    const initInfo = buildInitInfo(this.codec);
+    await this.sendReliable(initInfo[0], initInfo[1], { needAck: false });
+    const beat = buildHeartbeat(this.codec, this.serverTag);
+    await this.sendReliable(beat[0], beat[1], { needResp: ST_HEARTBEAT_RESP });
+    await certify;
+    const friends = buildQueryFriends(this.codec, [this.devId]);
+    void this.sendReliable(friends[0], friends[1], { needResp: ST_QUERY_FRIENDS_RESP, tries: 2 }).catch((error: unknown) =>
+      this.logFn(`query friends: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  }
+
+  private async certify(): Promise<void> {
+    this.codec.mode = MODE_STATIC;
+    this.codec.sessionKey = null;
+    const cf = buildCertify(this.codec);
+    const respF = await this.sendReliable(cf[0], cf[1], { needAck: true, needResp: ST_CERTIFY_RESP });
+    if (!respF) throw new GwellError('certify got no answer');
+    const resp = parseCertifyResp(respF);
+    if (resp.result === 3 || resp.result === 4) throw new SessionExpired();
+    if (!resp.modulus.length) throw new GwellError('CertifyResp without RSA key');
+    const material = buildKeyMaterial(this.account, this.startTime, Math.floor(Date.now() / 1000));
+    const uk = buildUpdateKey(this.codec, resp, material, this.rand);
+    const upd = await this.sendReliable(uk[0], uk[1], { needAck: true, needResp: ST_UPDATE_KEY_RESP });
+    if (!upd || (upd.flags & 0xffff) !== 0) throw new GwellError('UpdateEncKey refused');
+    this.codec.setSessionKey(material);
+  }
+
+  private async heartbeatLoop(): Promise<void> {
+    while (!this.stopped) {
+      await this.sleep(this.heartbeatMs);
+      if (this.stopped) break;
+      try {
+        const beat = buildHeartbeat(this.codec, this.serverTag);
+        const f = await this.sendReliable(beat[0], beat[1], { needResp: ST_HEARTBEAT_RESP });
+        const flags = f?.flags ?? 0;
+        try {
+          if (flags & 8) await this.certify();
+          if (flags & 4) {
+            const initInfo = buildInitInfo(this.codec);
+            await this.sendReliable(initInfo[0], initInfo[1], { needAck: false });
+          }
+        } catch (error) {
+          this.logFn(`heartbeat follow-up: ${error instanceof Error ? error.message : String(error)}`);
+          this.setRegistered(false);
+          continue;
+        }
+      } catch (error) {
+        this.logFn(`heartbeat lost: ${error instanceof Error ? error.message : String(error)}`);
+        this.setRegistered(false);
+        continue;
+      }
+      this.setRegistered(true);
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise<void>((res) => {
+      const timer = setTimeout(() => {
+        this.sleepWake = null;
+        res();
+      }, ms);
+      this.sleepWake = () => {
+        clearTimeout(timer);
+        res();
+      };
+    });
+  }
+
+  private setRegistered(ok: boolean, reason?: string): void {
+    if (this.registered === ok) return;
+    this.registered = ok;
+    this.listener.online(ok, reason);
+  }
+
+  // ---- the wire ----
+
+  private sendto(data: Uint8Array, addr: RemoteAddr): void {
+    this.socket?.send(data, 0, data.length, addr.port, addr.address);
+  }
+
+  private async sendReliable(fid: number, wire: Uint8Array, options: ReliableOptions = {}): Promise<Frame | null> {
+    if (!this.server) throw new GwellError('not connected');
+    const sub = wire[1];
+    const ackF = options.needAck ? deferred<Frame>() : null;
+    const respF = options.needResp !== undefined ? deferred<Frame>() : null;
+    if (ackF) this.acks.set(key(sub, fid), ackF);
+    if (respF && options.needResp !== undefined) this.resps.set(key(options.needResp, fid), respF);
+    try {
+      const tries = options.tries ?? 5;
+      for (let attempt = 0; attempt < tries; attempt++) {
+        this.sendto(wire, this.server);
+        const waits = [ackF, respF].filter((d): d is Deferred<Frame> => d !== null && !d.done);
+        if (!waits.length) break;
+        await raceAny(
+          waits.map((d) => d.promise),
+          RETRY_MS,
+        );
+        if (respF?.done || (!respF && ackF?.done)) break;
+      }
+      if (respF) {
+        if (!respF.done) throw new GwellError(`no response to 0x${(options.needResp ?? 0).toString(16)}`);
+        return await respF.promise;
+      }
+      if (ackF && !ackF.done) throw new GwellError(`no ack for 0x${sub.toString(16)}`);
+      return null;
+    } finally {
+      this.acks.delete(key(sub, fid));
+      if (options.needResp !== undefined) this.resps.delete(key(options.needResp, fid));
+    }
+  }
+
+  private onDatagram(data: Uint8Array, addr: RemoteAddr): void {
+    if (!data.length) return;
+    if (data[0] === 0x7f) this.onGute(data, addr);
+  }
+
+  private onGute(data: Uint8Array, addr: RemoteAddr): void {
+    if (data.length < HEADER_LEN) return;
+    if (data[1] === ST_DETECT_RESP) {
+      const tick = parseDetectReply(data);
+      if (tick !== null && this.detectFut && !this.detectFut.done) this.detectFut.resolve(addr);
+      return;
+    }
+    let f: Frame;
+    try {
+      f = this.codec.decode(data);
+    } catch {
+      this.logFn(`undecodable gute frame 0x${data[1].toString(16)}`);
+      return;
+    }
+    if (this.codec.needsAck(f)) this.sendto(this.codec.ack(f), addr);
+    if (isAck(f)) {
+      const d = this.acks.get(key(f.subtype, f.frameId));
+      if (d && !d.done) d.resolve(f);
+      return;
+    }
+    if (isResp(f)) {
+      const d = this.resps.get(key(f.subtype, f.word10));
+      if (d && !d.done) d.resolve(f);
+      return;
+    }
+    if (f.subtype === ST_LISTSRV_RESP) {
+      if (this.listsrvFut && !this.listsrvFut.done) this.listsrvFut.resolve(f.body);
+      return;
+    }
+    if (f.subtype === ST_MESG) {
+      this.onMesg(f, addr);
+      return;
+    }
+    if (f.subtype === ST_CALL_PARAMS) {
+      let cp: CallParams;
+      try {
+        cp = parseCallParams(f.body);
+      } catch {
+        return;
+      }
+      const d = this.callWaiters.get(cp.linkId);
+      if (d && !d.done) d.resolve(cp);
+      return;
+    }
+    if (f.subtype === ST_CALLING) {
+      // a calling frame from the device is the button press of a doorbell
+      this.listener.calling(f.body.length >= 16 ? u32At(f.body, 12) : f.termId);
+      return;
+    }
+    if (f.subtype === ST_SRV_FORWARD) this.listener.forward?.(f.termId, f.body);
+  }
+
+  private onMesg(f: Frame, addr: RemoteAddr): void {
+    let m;
+    try {
+      m = parseRemoteMsg(f);
+    } catch {
+      return;
+    }
+    if (m.srcId === this.devId) {
+      const ack = buildMesgAck(this.codec, m);
+      this.sendto(ack[1], addr);
+    }
+    if (m.srcId !== this.devId || !m.payload.length) return;
+    const d = this.mesgWaiters.get(m.payload[0]);
+    if (d && !d.done) d.resolve(m.payload);
+    this.listener.mesg(m.srcId, m.payload);
+  }
+
+  // ---- the device ----
+
+  private withMesgLock<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.mesgTail.then(run, run);
+    this.mesgTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async query(payload: Uint8Array, replyCmd: number): Promise<Uint8Array> {
+    return this.withMesgLock(async () => {
+      const d = deferred<Uint8Array>();
+      this.mesgWaiters.set(replyCmd, d);
+      try {
+        const msg = buildRemoteMsg(this.codec, this.devId, this.rand31(), this.entry, payload);
+        await this.sendReliable(msg[0], msg[1], { needAck: true, tries: 3 });
+        return await withTimeout(d.promise, MESG_TIMEOUT_MS);
+      } catch (error) {
+        if (error instanceof TimedOut) throw new GwellError('camera did not answer');
+        throw error;
+      } finally {
+        this.mesgWaiters.delete(replyCmd);
+      }
+    });
+  }
+
+  private rand31(): number {
+    return u32At(this.rand(4), 0) & 0x7fffffff || 1;
+  }
+
+  /** The days the panel has recordings on; searchDays 0 is the day itself. */
+  async dayList(around: Date, searchDays = 0): Promise<Date[]> {
+    const rep = await this.query(buildDayListRequest(around, searchDays), CMD_DAY_LIST);
+    return parseDayListReply(rep).days;
+  }
+
+  /** The recordings of one day, page by page, deduplicated by their descriptors. */
+  async recordList(day: Date): Promise<Recording[]> {
+    const start = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+    const end = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59);
+    const found = new Map<string, Recording>();
+    let rangeEnd = end;
+    for (let page = 0; page < RECORD_MAX_PAGES; page++) {
+      const rep = await this.query(buildRecordListRequest(start, rangeEnd), CMD_RECORD_LIST_REPLY);
+      const list = parseRecordListReply(rep);
+      const fresh = list.recordings.filter((r) => !found.has(hexOf(r.descriptor)));
+      for (const r of fresh) found.set(hexOf(r.descriptor), r);
+      if (list.recordings.length < RECORD_PAGE || !fresh.length) break;
+      rangeEnd = new Date(Math.min(...list.recordings.map((r) => r.start.getTime())));
+    }
+    return [...found.values()];
+  }
+
+  /** Calls the panel and returns the parameters it answers with — the way to the media, before the media itself. */
+  async callParams(): Promise<CallParams> {
+    const link = u32At(this.rand(4), 0) >>> 0 || 1;
+    const d = deferred<CallParams>();
+    this.callWaiters.set(link, d);
+    try {
+      const calling = buildCalling(this.codec, link, this.devId, this.passwordEnc);
+      await this.sendReliable(calling[0], calling[1], { needAck: true, tries: 3 });
+      return await withTimeout(d.promise, CALL_TIMEOUT_MS).catch((error: unknown) => {
+        if (error instanceof TimedOut) throw new GwellError('camera did not accept the call');
+        throw error;
+      });
+    } finally {
+      this.callWaiters.delete(link);
+    }
+  }
+}

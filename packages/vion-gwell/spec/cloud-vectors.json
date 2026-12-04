@@ -1,0 +1,375 @@
+{
+ "relay": [
+  {
+   "frame": "e00e29f9d608dc6200000000eee7615ef35f30e49b482e15cae75007201e12617b0feda7e1647796ff022bea8ed02a82a175930f2337cd3794c52208006d6b1af0c0cbd625658aac2c9faa07d13c447e33051eeef95a60e56143d6c43bcad76c008a9b0a6b5fc933154a6de28404a897",
+   "ftype": 28,
+   "dest": 1658587350,
+   "payload": "eee7615ef35f30e49b482e15cae75007201e12617b0feda7e1647796ff022bea8ed02a82a175930f2337cd3794c52208006d6b1af0c0cbd625658aac2c9faa07d13c447e33051eeef95a60e56143d6c43bcad76c008a9b0a6b5fc933154a6de28404a897",
+   "ok": true
+  },
+  {
+   "frame": "940101207a64f7a200000000",
+   "ftype": 18,
+   "dest": 2734122106,
+   "payload": "",
+   "ok": true
+  },
+  {
+   "frame": "880d97a8bcbee841f745c55d4e9f747f615164c6f728d718353713827ac883d7fb9659234074f5258f6c68082389d2e47f1e175a90bc432fb946e6a9471109f3b79f110a26f6229fa3452526e7bc1642aeb42bf227d50fff07c3c20624292e3b83d5a9c6eae1ec2a",
+   "ftype": 17,
+   "dest": null,
+   "payload": "bcbee841f745c55d4e9f747f615164c6f728d718353713827ac883d7fb9659234074f5258f6c68082389d2e47f1e175a90bc432fb946e6a9471109f3b79f110a26f6229fa3452526e7bc1642aeb42bf227d50fff07c3c20624292e3b83d5a9c6eae1ec2a",
+   "ok": true
+  },
+  {
+   "frame": "8c0195f22cf60b7539fef882",
+   "ftype": 17,
+   "dest": null,
+   "payload": "2cf60b7539fef882",
+   "ok": true
+  },
+  {
+   "frame": "8c019cb19a496756afe2ff7b",
+   "ftype": 17,
+   "dest": null,
+   "payload": "9a496756afe2ff7b",
+   "ok": true
+  },
+  {
+   "frame": "d402904d9884bb35000000008065dc666dc470a2",
+   "ftype": 26,
+   "dest": 901481624,
+   "payload": "8065dc666dc470a2",
+   "ok": true
+  }
+ ],
+ "split": {
+  "whole": [
+   "e00e29f9d608dc6200000000eee7615ef35f30e49b482e15cae75007201e12617b0feda7e1647796ff022bea8ed02a82a175930f2337cd3794c52208006d6b1af0c0cbd625658aac2c9faa07d13c447e33051eeef95a60e56143d6c43bcad76c008a9b0a6b5fc933154a6de28404a897",
+   "940101207a64f7a200000000",
+   "880d97a8bcbee841f745c55d4e9f747f615164c6f728d718353713827ac883d7fb9659234074f5258f6c68082389d2e47f1e175a90bc432fb946e6a9471109f3b79f110a26f6229fa3452526e7bc1642aeb42bf227d50fff07c3c20624292e3b83d5a9c6eae1ec2a",
+   "8c0195f22cf60b7539fef882"
+  ],
+  "rest_len": 0
+ },
+ "pings": [
+  {
+   "wire": "000144002a06391101000000d376187f00000000f3bb45d9000000000c5e12b6261adc46d2000000000000000000000000000000440000000000fb053930000034120000",
+   "len": 68,
+   "parsed": [
+    1,
+    288949802,
+    2132309715,
+    3645225971,
+    3054657036,
+    903131961894,
+    0,
+    68,
+    0,
+    1531,
+    12345,
+    4660
+   ],
+   "pong": [
+    2,
+    288949802,
+    726403161,
+    2132309715,
+    0
+   ]
+  },
+  {
+   "wire": "0002440093e1ae39000000000581aa780000000096c3fcec00000000059cb5d437acee61a0000000000000000000000001000000000000000700fb053930000034120000",
+   "len": 68,
+   "parsed": [
+    2,
+    967762323,
+    2024440069,
+    3975988118,
+    3568671749,
+    688837798967,
+    1,
+    0,
+    7,
+    1531,
+    12345,
+    4660
+   ],
+   "pong": [
+    2,
+    967762323,
+    2233276979,
+    2024440069,
+    68
+   ]
+  },
+  {
+   "wire": "0001440014195e2801000000b957f19f00000000bc35025200000000f57927d4971d3347df000000000000000000000002000000000000000e00fb053930000034120000",
+   "len": 68,
+   "parsed": [
+    1,
+    677255444,
+    2683393977,
+    1375876540,
+    3559356917,
+    958972239255,
+    2,
+    0,
+    14,
+    1531,
+    12345,
+    4660
+   ],
+   "pong": [
+    2,
+    677255444,
+    2609426917,
+    2683393977,
+    0
+   ]
+  },
+  {
+   "wire": "00024400f91cfa2300000000d8a8119200000000831bc92200000000b9e56f74e4795406c4000000000000000000000003000000440000001500fb053930000034120000",
+   "len": 68,
+   "parsed": [
+    2,
+    603593977,
+    2450630872,
+    583605123,
+    1953490361,
+    841919789540,
+    3,
+    68,
+    21,
+    1531,
+    12345,
+    4660
+   ],
+   "pong": [
+    2,
+    603593977,
+    3563398793,
+    2450630872,
+    68
+   ]
+  }
+ ],
+ "call": {
+  "body": "44332211ddccbbaa00000000230100070000000000000000bac00000650101320000000000000000000000000000000000000000bac10000650101330000000000000000000000000000000000000200e80300000000000000002823c8c9cacbe90300000000000000002923c8c9cacc",
+  "link": 287454020,
+  "caller": 2864434397,
+  "callee": 117440803,
+  "callerPublic": [
+   47808,
+   "101.1.1.50"
+  ],
+  "calleePublic": [
+   47809,
+   "101.1.1.51"
+  ],
+  "relays": [
+   [
+    1000,
+    9000,
+    "200.201.202.203"
+   ],
+   [
+    1001,
+    9001,
+    "200.201.202.204"
+   ]
+  ],
+  "mediaConv": 287454020,
+  "controlConv": 2434937668
+ },
+ "acct": {
+  "termId": 2794967173,
+  "code": "06120f0057b81400",
+  "session": "697a000032790600",
+  "legacy": "01234567890"
+ },
+ "matHash": [
+  {
+   "data": "48183be437bc2765",
+   "hash": 2319606803
+  },
+  {
+   "data": "f3835b05f1125b73",
+   "hash": 3635681346
+  },
+  {
+   "data": "b151c9722cd2c642e6e86403c0afeda768323f6d7cc72c9e",
+   "hash": 1989013990
+  },
+  {
+   "data": "a48608b22a13e1afd78cf90e6f20db1158ab47f04ce1fc2c71e09454839fc36a",
+   "hash": 1137630479
+  }
+ ],
+ "built": {
+  "listsrf": [
+   0,
+   "7f2b2400aa75155f43237a89380af45a4cc4724501000000b1bba3ee14dc933000000000"
+  ],
+  "detect": [
+   773919752,
+   "7f012800aa75155f43237a894bd16d2ff5b1540801000000ef4cf323659a4ae1b2e4c3a3bf5c10f8"
+  ],
+  "certify": [
+   773919753,
+   "7f032c00aa75155f43237a893897ff8a13f6c0300d1c0100107129972f4a32fdac2da7b154a4f20b1a9cd7d4"
+  ],
+  "heartbeat": [
+   773919754,
+   "7f213400aa75155f43237a897f3a5c975061e9fd091d00006e8796fed0b72bf57b467b9926c0980f1239a58fe7e02adb57b81400"
+  ],
+  "initInfo": [
+   773919755,
+   "7f815000aa75155f43237a89272d44f1cd30da21011d0000c504b3a84fa0adc4d2bfdb994636a196015980470062219f27820bb3ba63717da18ac7e72c82da65a18ac7e72c82da650501a9c4bca0ab4f"
+  ],
+  "queryFriends": [
+   773919756,
+   "7f2d3800aa75155f43237a89ab3eaece0c4dc62b091d01004d9c73e71d3448333905eeec880e09350e630208e0e6141ea125c07f55963f91"
+  ],
+  "calling": [
+   773919757,
+   "7f258000aa75155f43237a89131d712730db541f051d020087975322af50f852187cb7f20748471958d408808e215f0970985017edce35a970985017edce35a970985017edce35a970985017edce35a970985017edce35a970985017edce35a970985017edce35a970d6fa0b03085d3970985017edce35a972821f93c913482f"
+  ],
+  "remoteMsg": [
+   773919758,
+   "7f273b00aa75155f43237a8904f7cacb9fa770ef051d0100c959e2074c0461ecfb3c855ac6c5cc295bce51e77b5e8582ee042eeb9fe90219b81400"
+  ]
+ },
+ "listsrvReply": {
+  "body": "0000000000000200000000000a000001c9f50000000000000a000002c9f6000000000000",
+  "servers": [
+   [
+    "10.0.0.1",
+    51701
+   ],
+   [
+    "10.0.0.2",
+    51702
+   ]
+  ]
+ },
+ "detectReply": {
+  "wire": "7f0220000000000000000000000000008002200001000000efb7b79293010000",
+  "tick": 1733333333999
+ },
+ "certifyResp": {
+  "frame": "7f046000953bc70500000000050000004140270628000000611e000040000002c0c7ced5dce3eaf1f8ffc6cdd4dbe2e9f0f7fec5ccd3dae1e8eff6fdc4cbd2d9e0e7eef5fcc3cad1d8dfe6edf4fbc2c9d0d7dee5ecf3fac1c8cfd6dde4ebf2f9",
+  "result": 0,
+  "token": 7777,
+  "bits": 512,
+  "modulus": "c0c7ced5dce3eaf1f8ffc6cdd4dbe2e9f0f7fec5ccd3dae1e8eff6fdc4cbd2d9e0e7eef5fcc3cad1d8dfe6edf4fbc2c9d0d7dee5ecf3fac1c8cfd6dde4ebf2f9"
+ },
+ "queryFriendsResp": {
+  "frame": "7f2e2000953bc7050000000009000000456ae705280000003bd06a0001000000",
+  "friends": [
+   [
+    7000123,
+    true
+   ]
+  ]
+ },
+ "remoteMsg": {
+  "frame": "7f272c003bd06a000000000003000000bdf7960000000000953bc7053bd06a00000000005800000086010203",
+  "dest": 96942997,
+  "src": 7000123,
+  "w20": 0,
+  "w22": 0,
+  "msgId": 88,
+  "payload": "86010203"
+ },
+ "sessionRoundtrip": {
+  "fid": 773919752,
+  "wire": "7f272300aa75155f43237a897e4e30ced627fee5061c01002c329d5c7fbaa6e5657373",
+  "subtype": 39,
+  "body": "68656c6c6f2d7072657373",
+  "termId": 2794967173,
+  "frameId": 773919752
+ },
+ "ackOf": {
+  "ack": "7f271800aa75155f43237a89df55ce964f59649d12000000",
+  "needsAck": true,
+  "responseTo": null
+ },
+ "hashes": {
+  "pwd": "67056178d72be4de214b975641353779",
+  "jsh": 1886474849,
+  "uuid": "00000000-7071-5261-ffff-ffffca01fdf4",
+  "ver": 16909060
+ },
+ "anon": {
+  "id": "16212627543385112081",
+  "secret": "d44d9a9d71a155dc34f0921f141fc445",
+  "digits": "9XSHEYWY79DBR"
+ },
+ "sig": "WOCt8FsoEXTbthEKLbht1zUzoQc=",
+ "tokSig": {
+  "key": "abababababababababababababababab",
+  "sig": "eu+hqCYyWxQSnth1FQuuFf+RbuY="
+ },
+ "login": {
+  "headers": {
+   "Content-Type": "application/json",
+   "Accept": "application/json",
+   "x-iotvideo-anonymous": "anonymous",
+   "x-iotvideo-accessid": "16212627543385112081",
+   "x-iotvideo-nonce": "424242",
+   "x-iotvideo-timestamp": "1733333334",
+   "x-iotvideo-area": "de",
+   "x-iotvideo-appver": "3016239",
+   "x-iotvideo-uniqueid": "uid-1",
+   "x-iotvideo-appid": "d591b466644a0420e5f29aefb0cf0088",
+   "x-iotvideo-accesstoken": "",
+   "x-iotvideo-signature": "UEgW1lokMGQZcZ0QBJHwNzgQb1E="
+  },
+  "body": "{\"email\":\"owner@example.com\",\"pwd\":\"67056178d72be4de214b975641353779\",\"uniqueId\":\"uid-1\",\"loginRegion\":\"RU\",\"loginMode\":\"email\",\"language\":\"en\",\"terminalOS\":3,\"pkgName\":\"com.yoosee\",\"appName\":\"Yoosee\",\"appId\":\"adf33ae6eaa1439b48841fc330ffef11\",\"appToken\":\"60ded395c2bdad3a2610ac6150550f551bb911eb6e6f7106c40c3bb1457bb07d\",\"apiVersion\":2,\"platform\":1,\"channel\":\"google\",\"region\":\"RU\",\"regRegion\":\"\",\"accessId\":0,\"appVersion\":\"3016239\",\"funcSupport\":1}"
+ },
+ "parsed": {
+  "userId": -1500000123,
+  "sessionId1": 31337,
+  "sessionId2": 424242,
+  "code1": 987654,
+  "code2": 1357911,
+  "cloudUserId": "-1500000123",
+  "cloudSessionId": "31337",
+  "accessId": "acc-1",
+  "accessToken": "ababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "area": "de",
+  "regRegion": "RU",
+  "termId": 2794967173,
+  "legacy": "0647483525"
+ },
+ "devList": {
+  "headers": {
+   "Content-Type": "application/json",
+   "Accept": "application/json",
+   "x-iotvideo-accessid": "acc-1",
+   "x-iotvideo-nonce": "777",
+   "x-iotvideo-timestamp": "1733333334",
+   "x-iotvideo-area": "de",
+   "x-iotvideo-accesstoken": "ababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "x-iotvideo-appver": "3016239",
+   "x-iotvideo-appid": "d591b466644a0420e5f29aefb0cf0088",
+   "x-iotvideo-uniqueid": "uid-1",
+   "x-iotvideo-signature": "phDt/pNIlWMbNc+dOm0TwM5VzvM="
+  },
+  "body": "{\"region\":\"RU\",\"lastDeviceId\":0,\"language\":\"en\",\"terminalOS\":3,\"pkgName\":\"com.yoosee\",\"appVersion\":\"3016239\",\"appName\":\"Yoosee\",\"appId\":\"adf33ae6eaa1439b48841fc330ffef11\",\"appToken\":\"60ded395c2bdad3a2610ac6150550f551bb911eb6e6f7106c40c3bb1457bb07d\",\"apiVersion\":2,\"platform\":1,\"channel\":\"googleplay\",\"regRegion\":\"RU\",\"accessId\":0,\"funcSupport\":7}"
+ },
+ "account": {
+  "userId": -1500000123,
+  "sessionId1": 31337,
+  "sessionId2": 424242,
+  "code1": 987654,
+  "code2": 1357911,
+  "cloudUserId": "1234567890",
+  "cloudSessionId": "sess-abc",
+  "accessId": "acc-1",
+  "accessToken": "tok-abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+  "area": "de",
+  "regRegion": "RU"
+ }
+}
