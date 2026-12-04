@@ -4,6 +4,7 @@ import { API_EVENT, ServicePlugin } from '@camera.ui/sdk';
 
 import { COMMANDS, COMMAND_NAMES, checkArgs, commandOf, runCommand } from './commands.js';
 import { Discovery } from './discovery.js';
+import { doorMessage, generate, linkOfModel, modelSpecs, synthesize } from './door.js';
 import { GRANT_MODES, Grants } from './grants.js';
 import { NikaLink, Pairing } from './link.js';
 import { journalText, nikaLabel, pageTexts, pendingLabel, pendingText, statusText } from './page.js';
@@ -26,8 +27,10 @@ import type {
   NotifierInterface,
   PluginAPI,
 } from '@camera.ui/sdk';
+import type { AssistantModelChunk, AssistantModelContext, AssistantModelProvider, AssistantModelRequest, AssistantModelSpec, AssistantModelStatus } from '@camera.ui/sdk';
 import type { CareAnswer, CareRequest } from './care.js';
 import type { CommandHost, VoicePort } from './commands.js';
+import type { DoorEvent, SpeakRequest } from './door.js';
 import type { GrantMode, JournalEntry, PendingGrant } from './grants.js';
 import type { Address, Call, CallResult, LinkHost, PairedNika } from './link.js';
 import type { Message } from './protocol.js';
@@ -53,6 +56,8 @@ const EXPIRE_EVERY_MS = 30_000;
 const SAY_TIMEOUT_MS = 20_000;
 const NOTIFY_TIMEOUT_MS = 15_000;
 const MAX_SAY_CHARS = 400;
+/** a phrase in her voice for another plugin (the intercom at the door): it waits this long, then speaks its own */
+const SPEAK_TIMEOUT_MS = 6_000;
 
 /** Whether NIKA said a notification, and why not: VION keeps it and sends the notification another way. */
 interface NikaDelivery {
@@ -68,7 +73,7 @@ function answered(deliveries: NikaDelivery[]): void {
 
 const asField = (schema: Record<string, unknown>) => schema as unknown as JsonSchemaWithoutCallbacks;
 
-export default class NikaPlugin extends ServicePlugin<StorageValues> implements NotifierInterface, AssistantToolProvider {
+export default class NikaPlugin extends ServicePlugin<StorageValues> implements NotifierInterface, AssistantToolProvider, AssistantModelProvider {
   private discovery: Discovery;
   private links = new Map<string, NikaLink>();
   private grants: Grants;
@@ -111,6 +116,72 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
   protected async voice(): Promise<VoicePort | undefined> {
     const voice = (await this.api.coreManager.connectToPlugin(VOICE_PLUGIN).catch(() => undefined)) as Partial<VoicePort> | undefined;
     return typeof voice?.callAssistantTool === 'function' ? (voice as VoicePort) : undefined;
+  }
+
+  // ---- NIKA at the door (DOOR.md): her model for VION's assistant, her voice and the ring for other plugins ----
+
+  /** Her model, for each connected NIKA that serves it (Settings → Assistant lists them). */
+  assistantModels(): AssistantModelSpec[] {
+    return modelSpecs(this.links.values());
+  }
+
+  assistantModelStatus(): AssistantModelStatus {
+    return modelSpecs(this.links.values()).length ? { ready: true } : { ready: false, message: texts(this.pageLang()).modelOffline };
+  }
+
+  async *assistantGenerate(request: AssistantModelRequest, ctx: AssistantModelContext): AsyncGenerator<AssistantModelChunk> {
+    const link = linkOfModel(this.links.values(), request.modelId);
+    if (!link?.serves('llm')) {
+      yield { type: 'done', finish: 'error', message: texts(this.pageLang()).modelOffline };
+      return;
+    }
+    yield* generate(link, request, ctx);
+  }
+
+  /** For other plugins (connectToPlugin): whether NIKA's voice can speak now, and whose. */
+  public nikaVoice(): { available: boolean; name?: string } {
+    const link = this.voiceLink();
+    return link ? { available: true, name: link.nika.label ?? link.nika.name } : { available: false };
+  }
+
+  /**
+   * For other plugins: a phrase in NIKA's voice, PCM s16le mono. The caller says it on its speaker and says it in its
+   * own voice when this fails or takes longer than it can wait.
+   */
+  public async nikaSpeak(request: SpeakRequest): Promise<{ ok: true; rate: number; pcm: Uint8Array } | { ok: false; reason: string }> {
+    const link = this.voiceLink();
+    if (!link) return { ok: false, reason: 'offline' };
+    const started = Date.now();
+    try {
+      const speech = await synthesize(link, request, SPEAK_TIMEOUT_MS);
+      this.logger.log(`NIKA ${link.nika.name}: ${(speech.samples.length / speech.rate).toFixed(1)} s of her voice in ${Date.now() - started} ms`);
+      return { ok: true, rate: speech.rate, pcm: new Uint8Array(speech.samples.buffer, speech.samples.byteOffset, speech.samples.byteLength) };
+    } catch (error) {
+      this.logger.warn(`NIKA ${link.nika.name}: no phrase in her voice: ${(error as Error).message}`);
+      return { ok: false, reason: (error as Error).message };
+    }
+  }
+
+  /** For the intercom: the ring for the house (DOOR.md 5), to every connected NIKA. No answer is awaited. */
+  public nikaDoor(event: DoorEvent): { sent: number } {
+    const message = doorMessage(event);
+    let sent = 0;
+    for (const link of this.links.values()) {
+      if (!link.online) continue;
+      try {
+        link.send(message);
+        sent++;
+      } catch (error) {
+        this.logger.warn(`NIKA ${link.nika.name}: the ring did not go: ${(error as Error).message}`);
+      }
+    }
+    return { sent };
+  }
+
+  /** The NIKA whose voice speaks: the first connected one that serves `tts`. */
+  private voiceLink(): NikaLink | undefined {
+    for (const link of this.links.values()) if (link.serves('tts')) return link;
+    return undefined;
   }
 
   /** What the commands reach: VOICE for the screen time, the core for care. */

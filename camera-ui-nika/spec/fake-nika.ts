@@ -22,6 +22,11 @@ export interface FakeNikaOptions {
   tries?: number;
   /** how she answers notify and say: ok, or a reason */
   ackError?: string;
+  /** what she says she does for VION in her hello (DOOR.md), and her model */
+  serves?: string[];
+  llm?: Record<string, unknown>;
+  /** her answers to `llm` and `tts`: the messages she sends back, in order (parts, then the ack); none: no answer */
+  door?: { llm?: (request: Message) => Message[]; tts?: (request: Message) => Message[] };
 }
 
 export class FakeNika {
@@ -90,6 +95,8 @@ export class FakeNika {
       lang: this.options.lang ?? 'ru',
       tz: this.options.tz ?? 'Europe/Moscow',
       nonce,
+      ...(this.options.serves ? { serves: this.options.serves } : {}),
+      ...(this.options.llm ? { llm: this.options.llm } : {}),
     });
     socket.on('data', (chunk: Buffer) => {
       for (const line of reader.push(chunk)) {
@@ -106,6 +113,8 @@ export class FakeNika {
           if (message.t === 'notify' || message.t === 'say') {
             this.sessionSend?.({ t: 'ack', id: message.id, ok: !this.options.ackError, ...(this.options.ackError ? { error: this.options.ackError } : {}) });
           }
+          const answer = message.t === 'llm' ? this.options.door?.llm : message.t === 'tts' ? this.options.door?.tts : undefined;
+          for (const reply of answer?.(message) ?? []) this.sessionSend?.({ ...reply, id: message.id });
           if (message.t === 'unpair') {
             for (const [vion] of this.tokens) this.tokens.delete(vion);
             socket.destroy();

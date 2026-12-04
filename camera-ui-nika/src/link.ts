@@ -17,6 +17,18 @@ export interface Hello {
   tz: string;
   nonce: string;
   proto: number;
+  /** what she does for VION (DOOR.md): `llm` her model, `tts` her voice; none from a NIKA before the door */
+  serves: string[];
+  /** her model, when she serves `llm` */
+  llm?: HelloModel;
+}
+
+export interface HelloModel {
+  name: string;
+  vision: boolean;
+  toolCalling: boolean;
+  structuredOutput: boolean;
+  contextTokens: number;
 }
 
 /** A NIKA this VION is paired with, as kept in the plugin's storage. */
@@ -83,7 +95,20 @@ function helloOf(message: Message): Hello {
     tz: text(message.tz),
     nonce: text(message.nonce),
     proto: Number(message.proto) || 0,
+    serves: Array.isArray(message.serves) ? message.serves.filter((s): s is string => typeof s === 'string').slice(0, 20) : [],
   };
+  const llm = message.llm && typeof message.llm === 'object' ? (message.llm as Record<string, unknown>) : undefined;
+  if (hello.serves.includes('llm')) {
+    const tokens = Number(llm?.contextTokens);
+    hello.llm = {
+      name: text(llm?.name).slice(0, 60) || 'NIKA',
+      vision: llm?.vision === true,
+      toolCalling: llm?.toolCalling === true,
+      structuredOutput: llm?.structuredOutput === true,
+      // the host takes a model of at least 1000 tokens; an unknown size is taken as a small one
+      contextTokens: Number.isFinite(tokens) && tokens >= 1000 ? Math.min(Math.floor(tokens), 2_000_000) : 8000,
+    };
+  }
   if (!hello.id || hello.nonce.length < 16) throw new Error('not NIKA: her hello has no id or nonce');
   if (hello.proto !== PROTOCOL) throw new Error(`NIKA speaks link version ${hello.proto}, this plugin ${PROTOCOL}: update the older one`);
   return hello;
@@ -336,6 +361,8 @@ export class NikaLink {
   private stopped = false;
   private wakeRetry?: () => void;
   private pending = new Map<string, { resolve: (message: Message) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
+  /** the pieces of an answer that comes in parts before its `ack` (DOOR.md: llm_delta, tts_audio), by request id */
+  private parts = new Map<string, (message: Message) => void>();
   private ping?: NodeJS.Timeout;
 
   constructor(
@@ -385,6 +412,22 @@ export class NikaLink {
         reject(error as Error);
       }
     });
+  }
+
+  /** A request whose answer comes in parts (each to `onPart`, in the order they arrive) and ends with its `ack`. */
+  async requestInParts(message: Message, onPart: (part: Message) => void, timeoutMs: number): Promise<Message> {
+    const id = typeof message.id === 'string' ? message.id : randomUUID();
+    this.parts.set(id, onPart);
+    try {
+      return await this.request({ ...message, id }, timeoutMs);
+    } finally {
+      this.parts.delete(id);
+    }
+  }
+
+  /** What NIKA says she does for VION (DOOR.md): her model, her voice. */
+  serves(what: 'llm' | 'tts'): boolean {
+    return this.online && (this.hello?.serves.includes(what) ?? false);
   }
 
   private async run(): Promise<void> {
@@ -492,6 +535,11 @@ export class NikaLink {
           });
         return;
       }
+      case 'llm_delta':
+      case 'tts_audio':
+        // a part of an answer still waiting for its ack; a part of an answer nobody waits for (it timed out) is dropped
+        this.parts.get(str(message.id))?.(message);
+        return;
       case 'forgot':
         this.host.log(`NIKA ${this.nika.name}: she was disconnected from this VION on her side`);
         this.stop();

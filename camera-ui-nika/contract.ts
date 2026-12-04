@@ -7,9 +7,9 @@ export const contract: PluginContract = {
   role: PluginRole.Service,
   provides: [],
   consumes: [],
-  // a notifier: NIKA says the notices of VION; tools: the assistant sets the link up in words; publishing: a parent
-  // is asked to confirm what NIKA was asked to allow
-  interfaces: [PluginInterface.Notifier, PluginInterface.AssistantTools],
+  // a notifier: NIKA says the notices of VION; tools: the assistant sets the link up in words; models: her model as a
+  // model of VION's assistant (DOOR.md); publishing: a parent is asked to confirm what NIKA was asked to allow
+  interfaces: [PluginInterface.Notifier, PluginInterface.AssistantTools, PluginInterface.AssistantModels],
   capabilities: [PluginCapability.PublishNotifications],
 };
 

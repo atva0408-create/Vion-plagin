@@ -17,7 +17,7 @@
     "publish:alpha": "npm i --save --force && npm run bundle && cui publish --alpha",
     "publish:beta": "npm i --save --force && npm run bundle && cui publish --beta",
     "publish:latest": "npm i --save --force && npm run bundle && cui publish --latest",
-    "test": "tsx spec/protocol.spec.ts && tsx spec/discovery.spec.ts && tsx spec/link.spec.ts && tsx spec/plugin.spec.ts",
+    "test": "tsx spec/protocol.spec.ts && tsx spec/discovery.spec.ts && tsx spec/link.spec.ts && tsx spec/door.spec.ts && tsx spec/plugin.spec.ts",
     "update": "updates -M npm,pypi,go,cargo,docker,make --update ./"
   },
   "dependencies": {

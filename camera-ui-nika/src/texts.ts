@@ -39,6 +39,8 @@ interface Texts {
   careNeeds: string;
   careTaskRequired: string;
   careOld: string;
+  /** her model or her voice was asked while no NIKA that serves them is connected */
+  modelOffline: string;
 }
 
 /** «1 минута», «2 минуты», «5 минут», «21 минута»: NIKA says it, an abbreviation would be read out letter by letter. */
@@ -80,6 +82,7 @@ const RU: Texts = {
   careNeeds: 'нужны имя ребёнка и камера',
   careTaskRequired: 'нужно назвать задачу присмотра',
   careOld: 'Этот сервер VION ещё не умеет присмотр: его нужно обновить.',
+  modelOffline: 'НИКА не подключена или не отдаёт свою модель и голос: VION говорит сам.',
 };
 
 const EN: Texts = {
@@ -113,6 +116,7 @@ const EN: Texts = {
   careNeeds: 'the name of the child and the camera are needed',
   careTaskRequired: 'the care task must be named',
   careOld: 'This VION server cannot look after yet: it has to be updated.',
+  modelOffline: 'NIKA is not connected or gives no model and voice: VION speaks itself.',
 };
 
 const DE: Texts = {
@@ -146,6 +150,7 @@ const DE: Texts = {
   careNeeds: 'der Name des Kindes und die Kamera fehlen',
   careTaskRequired: 'die Aufsichtsaufgabe muss genannt werden',
   careOld: 'Dieser VION-Server kann noch keine Aufsicht: Er muss aktualisiert werden.',
+  modelOffline: 'NIKA ist nicht verbunden oder gibt kein Modell und keine Stimme: VION spricht selbst.',
 };
 
 export function texts(lang: Lang): Texts {
