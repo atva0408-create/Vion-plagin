@@ -47,5 +47,12 @@
   "Refuse": "Отказать",
   "Who says it.": "Кто произносит.",
   "Phrase": "Фраза",
-  "What NIKA says.": "Что скажет NIKA."
+  "What NIKA says.": "Что скажет NIKA.",
+  "Ask NIKA's model": "Спросить модель НИКИ",
+  "Checks her model for the door: a question goes as VION's assistant would send it, her answer and its time come back.": "Проверка её модели для двери: вопрос уходит так, как его отправил бы ассистент VION; приходят её ответ и время ответа.",
+  "Try NIKA's voice": "Проверить голос НИКИ",
+  "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.": "Проверка её голоса для двери: она синтезирует вашу фразу для панели (8 кГц); видно, сколько секунд звука и за сколько он сделан. Ничего не проигрывается.",
+  "Question": "Вопрос",
+  "What a visitor says at the door.": "Что говорит посетитель у двери.",
+  "What the agent says at the door.": "Что агент говорит у двери."
 }

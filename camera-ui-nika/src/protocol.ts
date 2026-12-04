@@ -7,7 +7,8 @@
  * Wire: TCP, one JSON object per line (UTF-8, `\n`), a line at most MAX_LINE bytes.
  *
  * Opening, in plain lines:
- *   NIKA → {t:'hello', proto, id, name, room, ver, lang, tz, nonce: n1}
+ *   NIKA → {t:'hello', proto, id, name, room, ver, lang, tz, nonce: n1, serves?: ['llm', 'tts'], llm?: {name, vision,
+ *           toolCalling, structuredOutput, contextTokens}}  what she does for VION at the door (DOOR.md)
  *   pairing (first time):  VION → {t:'pair', vion, name}       NIKA says a code aloud → {t:'code_said', digits}
  *                          VION → {t:'code', code}             → {t:'code_wrong', left} | {t:'paired', token}
  *   then, or when paired:  VION → {t:'auth', vion, nonce: n2, proof: mac(token, 'vion|n1|n2')}
@@ -30,6 +31,12 @@
  *                care {kind, at, task, changed?, alarm?}  a care task of VION (docs/NIKA_CARE.md of the server): `snapshot`
  *                  for each task when the session opens, `state` when a confirmed answer changed, `alarm`, `alarm_end`,
  *                  `removed`. No answer is expected; a NIKA from before care leaves it unanswered, as any unknown type
+ *                llm {id, language, timeoutMs, system, messages, tools, outputSchema?, maxOutputTokens?}  a request to her
+ *                  model, as it is (DOOR.md 3) → llm_delta {id, seq, text}* → ack {id, ok, text, toolCalls?, finish, usage?}
+ *                tts {id, text, language, rate, purpose}  a phrase in her voice (DOOR.md 4) → tts_audio {id, seq, data}*
+ *                  (PCM s16le base64) → ack {id, ok, samples}
+ *                door {kind, visit, at, panel, camera?, snapshot?, who?, known?, mode?, rung?, by?, outcome?}  a ring at a
+ *                  panel for the house (DOOR.md 5); no answer is expected
  *                unpair {}  VION forgets NIKA: NIKA forgets the token too
  *   NIKA → VION  call {id, name, args, speaker?}
  *                forgot {}  NIKA was disconnected from this VION on her side (she forgot the token)

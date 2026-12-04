@@ -9,6 +9,7 @@ Links VION with NIKA, the voice assistant of the home. NIKA says what VION has t
 - NIKA can ask VION about the screen time («сколько он сегодня играл», «когда перерыв») and give more time when an adult tells her: N more minutes, skipping the next break, or «можно до 23:00».
 - Time is given only with a parent's permission. A voice proves nothing about who speaks. NIKA asks, the parents get a notification and answer on this page or in the chat of the assistant, and NIKA tells the room what came of it. A request not answered in 10 minutes is refused. If you choose, the time can be given at once, and the parents are told what was given.
 - Care: NIKA can ask VION to look after a child with a camera. VION shows a picture of the room to a vision model on a schedule or when asked and answers her questions — what the child does, whether they are in bed, whether toys lie on the floor — and tells her when an answer changes or an alarm is raised («more than an hour at the computer»). NIKA gets answers and one sentence, never the pictures; by default only a model in the home looks at them. Looking and reading go at once; making, changing and deleting a task wait for a parent. The tasks are also set under the camera settings → «Care».
+- At the door (DOOR.md): a NIKA that offers it gives her model and her voice to the intercom's door agent — her model is chosen for the intercom in Settings → Assistant, her voice in the intercom's settings. Her model gets each request as it is, without her memory or anything of the home, and keeps nothing. Every ring at a panel reaches her with a snapshot, who was recognized, and the panel camera's streams, so she can show on a TV that is on who came.
 - The journal on this page keeps what NIKA was asked to give and what came of it.
 - The assistant of VION can do the same in words: connect or disconnect NIKA, change the settings, answer a request, make NIKA say a phrase.
 
@@ -27,6 +28,7 @@ Screen time needs the VOICE extension with a screen-time scenario of the child.
 - **What NIKA may ask VION**: the commands NIKA learns when she connects. An unchecked one she cannot ask for.
 - **Requests waiting for a parent**, **Answer a request**: what NIKA asked for and the answer to it.
 - **Journal**: the last requests and what came of them.
+- **Ask NIKA's model**, **Try NIKA's voice**: check her model and her voice for the door; the answer, the length of the sound and the time they took are shown, nothing is played.
 - **Disconnect NIKA**: VION and NIKA forget each other.
 
 ## How the link is protected

@@ -47,5 +47,12 @@
   "Refuse": "Ablehnen",
   "Who says it.": "Wer es sagt.",
   "Phrase": "Satz",
-  "What NIKA says.": "Was NIKA sagt."
+  "What NIKA says.": "Was NIKA sagt.",
+  "Ask NIKA's model": "NIKAs Modell fragen",
+  "Checks her model for the door: a question goes as VION's assistant would send it, her answer and its time come back.": "Prüft ihr Modell für die Tür: Die Frage geht so hin, wie VIONs Assistent sie senden würde; ihre Antwort und deren Dauer kommen zurück.",
+  "Try NIKA's voice": "NIKAs Stimme testen",
+  "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.": "Prüft ihre Stimme für die Tür: Sie erzeugt Ihren Satz für eine Türstation (8 kHz); Sie sehen, wie lang der Ton ist und wie lange es gedauert hat. Es wird nichts abgespielt.",
+  "Question": "Frage",
+  "What a visitor says at the door.": "Was ein Besucher an der Tür sagt.",
+  "What the agent says at the door.": "Was der Agent an der Tür sagt."
 }

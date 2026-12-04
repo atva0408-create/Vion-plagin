@@ -4,7 +4,7 @@ import { API_EVENT, ServicePlugin } from '@camera.ui/sdk';
 
 import { COMMANDS, COMMAND_NAMES, checkArgs, commandOf, runCommand } from './commands.js';
 import { Discovery } from './discovery.js';
-import { doorMessage, generate, linkOfModel, modelSpecs, synthesize } from './door.js';
+import { MAX_TTS_CHARS, doorMessage, generate, linkOfModel, modelIdOf, modelSpecs, synthesize } from './door.js';
 import { GRANT_MODES, Grants } from './grants.js';
 import { NikaLink, Pairing } from './link.js';
 import { journalText, nikaLabel, pageTexts, pendingLabel, pendingText, statusText } from './page.js';
@@ -58,6 +58,8 @@ const NOTIFY_TIMEOUT_MS = 15_000;
 const MAX_SAY_CHARS = 400;
 /** a phrase in her voice for another plugin (the intercom at the door): it waits this long, then speaks its own */
 const SPEAK_TIMEOUT_MS = 6_000;
+/** A question of the page to her model: as long as the door agent waits for a turn, and a little more. */
+const ASK_TIMEOUT_MS = 10_000;
 
 /** Whether NIKA said a notification, and why not: VION keeps it and sends the notification another way. */
 interface NikaDelivery {
@@ -321,6 +323,20 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
         title: 'Say a phrase on NIKA',
         description: 'Checks the link: NIKA says your text aloud.',
         onClick: (values: unknown) => this.onSay(values),
+      },
+      {
+        type: 'submit',
+        key: 'askModel',
+        title: "Ask NIKA's model",
+        description: "Checks her model for the door: a question goes as VION's assistant would send it, her answer and its time come back.",
+        onClick: (values: unknown) => this.onAskModel(values),
+      },
+      {
+        type: 'submit',
+        key: 'tryVoice',
+        title: "Try NIKA's voice",
+        description: 'Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.',
+        onClick: (values: unknown) => this.onTryVoice(values),
       },
     ];
   }
@@ -749,6 +765,77 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
       : { toast: { type: 'error', message: t.notSaid(nikaLabel(link.nika), result.error ?? '') } };
   }
 
+  /** The NIKAs that serve `what`, as a choice of the form, and the one chosen. */
+  private servingChoice(what: 'llm' | 'tts', values: Record<string, unknown>): { serving: NikaLink[]; link?: NikaLink; field: ReturnType<typeof asField> } {
+    const serving = [...this.links.values()].filter((link) => link.serves(what));
+    const field = asField({
+      type: 'string',
+      key: 'nika',
+      title: 'NIKA',
+      enum: serving.map((link) => link.nika.id),
+      enumLabels: Object.fromEntries(serving.map((link) => [link.nika.id, nikaLabel(link.nika)])),
+      defaultValue: serving[0]?.nika.id,
+      required: true,
+    });
+    const chosen = this.links.get(str(values.nika));
+    return { serving, field, link: chosen && serving.includes(chosen) ? chosen : serving[0] };
+  }
+
+  private async onAskModel(raw: unknown): Promise<FormSubmitResponse | void> {
+    const values = (raw ?? {}) as Record<string, unknown>;
+    const t = this.page();
+    const { serving, link, field } = this.servingChoice('llm', values);
+    if (!serving.length || !link) return { toast: { type: 'error', message: t.noneServes('llm') } };
+    if (typeof values.question !== 'string' || !values.question.trim()) {
+      const question = asField({ type: 'string', key: 'question', title: 'Question', description: 'What a visitor says at the door.', required: true, maxLength: 300 });
+      return { schema: [field, question] };
+    }
+    const lang = this.pageLang();
+    const started = Date.now();
+    let answer = '';
+    let failed: string | undefined;
+    const request = {
+      modelId: modelIdOf(link.nika.id),
+      system: ['You answer a visitor at the door of a house, in one or two short sentences, in the language of the question. Answer JSON {"say": "..."}.'],
+      messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: values.question.trim().slice(0, 300) }] }],
+      tools: [],
+      outputSchema: { type: 'object', properties: { say: { type: 'string' } }, required: ['say'] },
+    };
+    for await (const chunk of generate(link, request, { language: lang, timeoutMs: ASK_TIMEOUT_MS })) {
+      if (chunk.type === 'text') answer += chunk.delta;
+      else if (chunk.type === 'done' && chunk.finish === 'error') failed = chunk.message ?? 'error';
+    }
+    const name = nikaLabel(link.nika);
+    if (failed) return { toast: { type: 'error', message: t.modelFailed(name, failed) } };
+    return { toast: { type: 'success', message: t.modelAnswered(name, Date.now() - started, sayOf(answer).slice(0, 300)) } };
+  }
+
+  private async onTryVoice(raw: unknown): Promise<FormSubmitResponse | void> {
+    const values = (raw ?? {}) as Record<string, unknown>;
+    const t = this.page();
+    const { serving, link, field } = this.servingChoice('tts', values);
+    if (!serving.length || !link) return { toast: { type: 'error', message: t.noneServes('tts') } };
+    if (typeof values.phrase !== 'string' || !values.phrase.trim()) {
+      const phrase = asField({
+        type: 'string',
+        key: 'phrase',
+        title: 'Phrase',
+        description: 'What the agent says at the door.',
+        required: true,
+        maxLength: MAX_TTS_CHARS,
+      });
+      return { schema: [field, phrase] };
+    }
+    const started = Date.now();
+    const name = nikaLabel(link.nika);
+    try {
+      const speech = await synthesize(link, { text: values.phrase, language: this.pageLang(), rate: 8000, purpose: 'door' }, SPEAK_TIMEOUT_MS);
+      return { toast: { type: 'success', message: t.voiceMade(name, speech.samples.length / speech.rate, Date.now() - started, speech.rate) } };
+    } catch (error) {
+      return { toast: { type: 'error', message: t.voiceFailed(name, (error as Error).message) } };
+    }
+  }
+
   private async say(link: NikaLink, phrase: string): Promise<{ ok: boolean; error?: string }> {
     try {
       const ack = await link.request({ t: 'say', text: phrase.trim().slice(0, MAX_SAY_CHARS) }, SAY_TIMEOUT_MS);
@@ -1012,4 +1099,15 @@ export function parseAddress(text: string): Address | undefined {
   const port = match[2] ? Number(match[2]) : DEFAULT_PORT;
   if (!(port > 0 && port < 65536)) return undefined;
   return { host: match[1], port };
+}
+
+/** What the agent would say: `say` of the JSON the door asks for, or the text as it came when it is not that JSON. */
+export function sayOf(answer: string): string {
+  try {
+    const say = (JSON.parse(answer) as { say?: unknown } | null)?.say;
+    if (typeof say === 'string' && say.trim()) return say.trim();
+  } catch {
+    // not JSON: her model answered in words, shown as they are
+  }
+  return answer.trim();
 }

@@ -1,3 +1,9 @@
+## [0.3.0]
+
+- NIKA an der Tür (DOOR.md): Eine NIKA, deren Hello sagt, dass sie `llm` bedient, gibt ihr Modell an VIONs Assistenten — der Türagent der Gegensprechanlage kann damit denken; eine, die `tts` bedient, gibt ihre Stimme für die Sätze des Agenten an einer Sprechstelle. Ihr Modell bekommt die Anfrage, wie sie ist — ohne ihr Gedächtnis, ihren Charakter und ihr Zuhause, nichts wird gespeichert
+- Jedes Klingeln an einer Sprechstelle erreicht sie mit Schnappschuss, wer erkannt wurde (für das Haus), den Streams der Kamera der Sprechstelle für einen Fernseher, wer abgenommen hat und wie es endete
+- Zwei Prüfungen auf dieser Seite: «NIKAs Modell fragen» (ihre Antwort und deren Dauer) und «NIKAs Stimme testen» (wie lang der Ton ist und wie lange es gedauert hat)
+
 ## [0.2.0]
 
 - Aufsicht: NIKA kann VION bitten, mit einer Kamera auf ein Kind zu achten — was es macht, ob es schläft, ob das Zimmer aufgeräumt ist — nach Zeitplan oder sofort, und erfährt, wenn sich die Antwort ändert oder ein Alarm ausgelöst wird. Lesen und «jetzt nachsehen» gehen sofort; Anlegen, Ändern und Löschen einer Aufgabe warten auf die Erlaubnis eines Elternteils, wie zusätzliche Bildschirmzeit. Braucht VION 2.7.0 oder neuer; auf einem älteren Server antworten die Befehle, dass der Server aktualisiert werden muss

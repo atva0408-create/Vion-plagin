@@ -1,3 +1,9 @@
+## [0.3.0]
+
+- NIKA at the door (DOOR.md): a NIKA whose hello says she serves `llm` gives her model to VION's assistant, so the intercom's door agent can think with it; one that serves `tts` gives her voice for the agent's phrases at a panel. Her model gets the request as it is — no memory, character or home of hers, nothing kept
+- Every ring at a panel reaches her with its snapshot, who was recognized (for the house), the panel camera's streams for a TV, who answered and how it ended
+- Two checks on this page: «Ask NIKA's model» (her answer and its time) and «Try NIKA's voice» (how long the sound is and how long it took)
+
 ## [0.2.0]
 
 - Care: NIKA can ask VION to look after a child with a camera — what the child does, whether they sleep, whether the room is tidy — on a schedule or right now, and hears when the answer changes or an alarm is raised. Reading and «look now» go at once; making, changing and deleting a task wait for a parent, as more screen time does. Needs VION 2.7.0 or newer; on an older server the commands say that the server has to be updated

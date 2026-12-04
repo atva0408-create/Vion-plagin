@@ -21,6 +21,7 @@ import { ruMinutes } from '../src/texts.js';
 
 import type { AssistantToolResult, JsonSchema, Notification } from '@camera.ui/sdk';
 import type { MdnsPacket, MulticastDns } from 'multicast-dns';
+import type { FakeNikaOptions } from './fake-nika.js';
 import type { CareAnswer, CareRequest } from '../src/care.js';
 import type { VoicePort } from '../src/commands.js';
 import type { Message } from '../src/protocol.js';
@@ -400,6 +401,45 @@ const deviceId = `nika:${nika.id}`;
   const said = await plugin.callAssistantTool('nika_say', { text: 'Ужин готов' }, {} as never);
   assert.equal((said.content as { said?: boolean }).said, true);
   assert.ok(nika.got.some((message) => message.t === 'say' && message.text === 'Ужин готов'));
+}
+
+// ---- the door checks of the page: nothing to check while she gives no model or voice; then her answer and her voice
+{
+  const noModel = await click(plugin, 'askModel');
+  assert.equal(noModel?.toast?.type, 'error');
+  assert.match(noModel?.toast?.message, /не отдаёт свою модель/);
+  assert.match((await click(plugin, 'tryVoice'))?.toast?.message, /не отдаёт свой голос/);
+  // she comes back serving the door: her hello says so on the next connection
+  const options = (nika as unknown as { options: FakeNikaOptions }).options;
+  options.serves = ['llm', 'tts'];
+  options.llm = { name: 'gpt-6-luna', vision: false, toolCalling: false, structuredOutput: true, contextTokens: 8000 };
+  options.door = {
+    llm: () => [{ t: 'ack', ok: true, text: '{"say": "Оставьте у двери, пожалуйста"}' }],
+    tts: () => [{ t: 'tts_audio', seq: 0, data: Buffer.alloc(16_000).toString('base64') }, { t: 'ack', ok: true, samples: 8_000 }],
+  };
+  nika.drop();
+  await until(() => !nika.online, 'the connection dropped');
+  await until(() => nika.online, 'her connection with the door', 8_000);
+  const form = await click(plugin, 'askModel');
+  assert.deepEqual(
+    form?.schema?.map((f: { key: string }) => f.key),
+    ['nika', 'question'],
+  );
+  const asked = await click(plugin, 'askModel', { nika: nika.id, question: 'Я курьер, куда положить?' });
+  assert.equal(asked?.toast?.type, 'success', asked?.toast?.message);
+  assert.match(asked?.toast?.message, /^Модель Ника — Детская ответила за \d+ мс: Оставьте у двери, пожалуйста$/);
+  const llm = nika.got.find((message) => message.t === 'llm') as Message & { messages: { content: { text: string }[] }[]; outputSchema: unknown };
+  assert.equal(llm.messages[0].content[0].text, 'Я курьер, куда положить?');
+  assert.ok(llm.outputSchema, 'asked as the door agent asks: for {"say"}');
+  options.door.llm = () => [{ t: 'ack', ok: false, reason: 'busy', message: 'говорю в комнате' }];
+  const busy = await click(plugin, 'askModel', { question: 'Есть кто дома?' });
+  assert.equal(busy?.toast?.type, 'error');
+  assert.match(busy?.toast?.message, /^Модель Ника — Детская не ответила: .*busy: говорю в комнате$/);
+  const voiced = await click(plugin, 'tryVoice', { phrase: 'Минуту, сейчас подойдут' });
+  assert.equal(voiced?.toast?.type, 'success', voiced?.toast?.message);
+  assert.match(voiced?.toast?.message, /^Ника — Детская синтезировала 1\.0 с голоса за \d+ мс \(8 кГц\)$/);
+  const tts = nika.got.find((message) => message.t === 'tts');
+  assert.deepEqual([tts?.text, tts?.rate, tts?.purpose], ['Минуту, сейчас подойдут', 8000, 'door']);
 }
 
 // ---- a restart keeps NIKA, the journal and what waits

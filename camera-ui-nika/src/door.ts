@@ -171,7 +171,9 @@ export interface DoorEvent {
   who?: string[];
   known?: boolean;
   mode?: string;
-  by?: string;
+  /** whether VION rings the household for this visit (a mode or a rule may keep the ring from them) */
+  rung?: boolean;
+  by?: 'owner' | 'agent';
   outcome?: string;
 }
 

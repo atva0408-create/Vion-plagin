@@ -47,5 +47,12 @@
   "Refuse": "Refuse",
   "Who says it.": "Who says it.",
   "Phrase": "Phrase",
-  "What NIKA says.": "What NIKA says."
+  "What NIKA says.": "What NIKA says.",
+  "Ask NIKA's model": "Ask NIKA's model",
+  "Checks her model for the door: a question goes as VION's assistant would send it, her answer and its time come back.": "Checks her model for the door: a question goes as VION's assistant would send it, her answer and its time come back.",
+  "Try NIKA's voice": "Try NIKA's voice",
+  "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.": "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.",
+  "Question": "Question",
+  "What a visitor says at the door.": "What a visitor says at the door.",
+  "What the agent says at the door.": "What the agent says at the door."
 }

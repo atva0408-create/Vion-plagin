@@ -40,6 +40,12 @@ interface PageTexts {
   noRequests: string;
   noneOnline: string;
   noRequest: string;
+  /** the door checks (DOOR.md 7): her model and her voice */
+  noneServes(what: 'llm' | 'tts'): string;
+  modelAnswered(name: string, ms: number, text: string): string;
+  modelFailed(name: string, why: string): string;
+  voiceMade(name: string, seconds: number, ms: number, rate: number): string;
+  voiceFailed(name: string, why: string): string;
 }
 
 const RU: PageTexts = {
@@ -79,6 +85,11 @@ const RU: PageTexts = {
   noRequests: 'Запросов нет',
   noneOnline: 'Сейчас ни одна NIKA не на связи',
   noRequest: 'Такого запроса нет: на него уже ответили или он истёк',
+  noneServes: (what) => (what === 'llm' ? 'Ни одна NIKA на связи не отдаёт свою модель' : 'Ни одна NIKA на связи не отдаёт свой голос'),
+  modelAnswered: (name, ms, text) => `Модель ${name} ответила за ${ms} мс: ${text}`,
+  modelFailed: (name, why) => `Модель ${name} не ответила: ${why}`,
+  voiceMade: (name, seconds, ms, rate) => `${name} синтезировала ${seconds.toFixed(1)} с голоса за ${ms} мс (${rate / 1000} кГц)`,
+  voiceFailed: (name, why) => `${name} не синтезировала фразу: ${why}`,
 };
 
 const EN: PageTexts = {
@@ -118,6 +129,11 @@ const EN: PageTexts = {
   noRequests: 'No requests are waiting',
   noneOnline: 'No NIKA is connected now',
   noRequest: 'There is no such request: it was answered or it expired',
+  noneServes: (what) => (what === 'llm' ? 'No connected NIKA gives her model' : 'No connected NIKA gives her voice'),
+  modelAnswered: (name, ms, text) => `The model of ${name} answered in ${ms} ms: ${text}`,
+  modelFailed: (name, why) => `The model of ${name} did not answer: ${why}`,
+  voiceMade: (name, seconds, ms, rate) => `${name} made ${seconds.toFixed(1)} s of her voice in ${ms} ms (${rate / 1000} kHz)`,
+  voiceFailed: (name, why) => `${name} did not make the phrase: ${why}`,
 };
 
 const DE: PageTexts = {
@@ -157,6 +173,11 @@ const DE: PageTexts = {
   noRequests: 'Keine Anfragen',
   noneOnline: 'Gerade ist keine NIKA verbunden',
   noRequest: 'Diese Anfrage gibt es nicht: sie wurde beantwortet oder ist abgelaufen',
+  noneServes: (what) => (what === 'llm' ? 'Keine verbundene NIKA gibt ihr Modell' : 'Keine verbundene NIKA gibt ihre Stimme'),
+  modelAnswered: (name, ms, text) => `Das Modell von ${name} hat in ${ms} ms geantwortet: ${text}`,
+  modelFailed: (name, why) => `Das Modell von ${name} hat nicht geantwortet: ${why}`,
+  voiceMade: (name, seconds, ms, rate) => `${name} hat ${seconds.toFixed(1)} s ihrer Stimme in ${ms} ms erzeugt (${rate / 1000} kHz)`,
+  voiceFailed: (name, why) => `${name} hat den Satz nicht erzeugt: ${why}`,
 };
 
 export function pageTexts(lang: Lang): PageTexts {
