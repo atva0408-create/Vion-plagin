@@ -1,0 +1,43 @@
+{
+  "name": "@vionvision/ring",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The doorbell ring SDK of the VION plugins: one watch over the Gwell panels that says a button was pressed — the microphone sound of the panel, the P2P frames of Gwell when the panel is awake, an HTTP hook for the panel's own scripts — and the call that follows. The consumers bundle it; it is not published.",
+  "author": "VION (https://vionvision.tech)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "format": "prettier --write \"src/\" --ignore-unknown --no-error-on-unmatched-pattern",
+    "lint": "eslint --fix .",
+    "test": "tsx spec/sound.spec.ts && tsx spec/ring.spec.ts && tsx spec/gwell.spec.ts && tsx spec/hook.spec.ts"
+  },
+  "dependencies": {
+    "@vionvision/gwell": "file:../vion-gwell"
+  },
+  "devDependencies": {
+    "@stylistic/eslint-plugin": "^5.10.0",
+    "@types/node": "26.6.2",
+    "@typescript-eslint/parser": "^8.70.1",
+    "eslint": "9.39.2",
+    "globals": "^17.12.0",
+    "prettier": "^3.9.9",
+    "tsx": "^4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.70.1"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atva0408-create/Vion-plagin.git",
+    "directory": "packages/vion-ring"
+  }
+}
