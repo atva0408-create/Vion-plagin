@@ -80,6 +80,26 @@ export function alawDecodeSample(value: number): number {
   return a & 0x80 ? t : -t;
 }
 
+/** The peak a phrase is raised to: just under full scale (−1 dBFS). */
+export const SPEECH_PEAK = 0.89;
+/** At most this much louder: a phrase that is nearly silence must not turn into loud noise. */
+export const SPEECH_MAX_GAIN = 8;
+
+/**
+ * A phrase (samples −1…1) raised to just under full scale, for a speaker that plays speech quietly: the speakers of
+ * door panels are small, and synthesized speech comes well below full scale — the owner heard the door agent "very
+ * quietly" at an RV-3430 (2026-12-04). Never lowered: a phrase already near full scale stays as it is. The camera's
+ * speaker does not do it by itself: VOICE's phrases in the rooms keep their level; the intercom raises its own.
+ */
+export function louder(samples: Float32Array): Float32Array {
+  let peak = 0;
+  for (const value of samples) peak = Math.max(peak, Math.abs(value));
+  if (peak === 0) return samples;
+  const gain = Math.min(SPEECH_PEAK / peak, SPEECH_MAX_GAIN);
+  if (gain <= 1) return samples;
+  return samples.map((value) => value * gain);
+}
+
 /** Float samples (-1…1) at any rate → 16-bit at 8 kHz, by linear interpolation (speech has nothing above 4 kHz worth keeping). */
 export function toPcm8k(samples: Float32Array, sampleRate: number): Int16Array {
   const length = Math.floor((samples.length * RTP_CLOCK) / sampleRate);

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { PhraseQueue } from '../src/queue.js';
-import { PACKET_MS, SAMPLES_PER_PACKET, alawDecodeSample, alawEncode, alawEncodeSample, packetize, sendPaced, speakerProblem, toPcm8k } from '../src/speaker.js';
+import { PACKET_MS, SAMPLES_PER_PACKET, SPEECH_MAX_GAIN, SPEECH_PEAK, alawDecodeSample, alawEncode, alawEncodeSample, louder, packetize, sendPaced, speakerProblem, toPcm8k } from '../src/speaker.js';
 import { FakeClock, runTests, test } from './helpers.js';
 
 import type { SpeakResult } from '../src/speaker.js';
@@ -62,6 +62,26 @@ test('14. the recorded phrase: 8 kHz A-law in 20 ms RTP packets with running num
   const snr = 10 * Math.log10(signal / noise);
   assert.ok(snr > 30, `SNR ${snr.toFixed(1)} dB`);
   assert.equal(state.sequence, (65534 + packets.length) & 0xffff, 'the state continues for the next phrase');
+});
+
+test('14a. loudness: a quiet phrase is raised to the speech peak, a loud one is left, the gain stops at ×8, silence stays silence', () => {
+  // the recorded phrase at half its level (its peak is about a third of full scale): a sixth of full scale, heard quietly at the door
+  const quiet = recording().samples.map((x) => x * 0.5);
+  const raised = louder(quiet);
+  const peakOf = (samples: Float32Array) => samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+  assert.ok(Math.abs(peakOf(raised) - SPEECH_PEAK) < 1e-6, `peak ${peakOf(raised)} of ${SPEECH_PEAK}`);
+  // the same phrase, only louder: every sample by one gain
+  const gain = SPEECH_PEAK / peakOf(quiet);
+  for (let i = 0; i < quiet.length; i += 37) assert.ok(Math.abs(raised[i] - quiet[i] * gain) < 1e-6, `sample ${i}`);
+
+  const loud = Float32Array.of(0, 0.92, -0.95, 0.001);
+  assert.equal(louder(loud), loud, 'a phrase at the peak already is not touched');
+
+  const whisper = Float32Array.of(0, 0.002, -0.004, 0.001);
+  assert.deepEqual([...louder(whisper)], [...Float32Array.of(0, 0.002 * SPEECH_MAX_GAIN, -0.004 * SPEECH_MAX_GAIN, 0.001 * SPEECH_MAX_GAIN)], 'noise is not raised to a shout');
+
+  const silence = new Float32Array(160);
+  assert.deepEqual([...louder(silence)], [...silence]);
 });
 
 test('14b. packets leave at the pace of real time, 20 ms apart, without drift from late timers', async () => {
@@ -171,6 +191,33 @@ test('a talk channel that fails to start does not leave the camera stream open',
   assert.equal(result.status, 'failed');
   assert.match(result.reason ?? '', /no encoder/);
   assert.equal(stopped, 1, 'the stream opened for the phrase is stopped');
+});
+
+test("the camera's speaker sends a phrase at its own level: VOICE's phrases in the rooms are not raised", async () => {
+  const { CameraSpeaker } = await import('../src/speaker.js');
+  const sent: Buffer[] = [];
+  const session = {
+    hasBackchannel: true,
+    onError: { subscribe: () => ({ unsubscribe() {} }) },
+    onEnded: { subscribe: () => ({ unsubscribe() {} }) },
+    startStream: async () => undefined,
+    startBackchannel: async () => undefined,
+    sendAudioPacket: async (packet: Buffer) => void sent.push(packet),
+    stop: async () => undefined,
+  };
+  const source = { backchannelAudioCodec: 'opus', createRtpSession: () => session };
+  const clock = new FakeClock(0);
+  const speaker = new CameraSpeaker({ name: 'Детская', connected: true, sources: [source] } as never, clock, () => undefined);
+  // a tone at a fifth of full scale, as quiet as the phrases heard at the door
+  const tone = new Float32Array(1600).map((_, i) => 0.2 * Math.sin((2 * Math.PI * 440 * i) / 8000));
+  const phrase = speaker.speak(tone, 8000);
+  await clock.advance(1_000);
+  assert.equal((await phrase).status, 'spoken');
+  let peak = 0;
+  for (const packet of sent) for (const byte of packet.subarray(12)) peak = Math.max(peak, Math.abs(alawDecodeSample(byte)));
+  // A-law steps by 256 at this level
+  assert.ok(Math.abs(peak - 0.2 * 32767) <= 256, `peak ${peak} of ${Math.round(0.2 * 32767)}`);
+  await speaker.dispose();
 });
 
 test('a packet the server refuses fails the phrase, in the middle or as the last one', async () => {
