@@ -1,7 +1,7 @@
 {
   "displayName": "Intercom",
   "name": "@vionvision/camera-ui-intercom",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Видеодомофон VION: звонок с вызывной панели в веб-интерфейс и на телефон, разговор и открытие двери, агент у двери, который говорит с посетителем по вашим поручениям, архив визитов, справочник людей, коды гостей. Панели RUBITEK, Dahua, Hikvision, любая камера с кнопкой; новые модели подкачиваются каталогом.",
   "author": "VION (https://vionvision.tech)",
   "main": "./bundle/dist/index.js",
@@ -18,7 +18,7 @@
     "publish:beta": "npm i --save --force && npm run bundle && cui publish --beta",
     "publish:latest": "npm i --save --force && npm run bundle && cui publish --latest",
     "update": "updates -M npm,pypi,go,cargo,docker,make --update ./",
-    "test": "tsx spec/core.spec.ts && tsx spec/store.spec.ts && tsx spec/panels.spec.ts && tsx spec/agent.spec.ts && tsx spec/conversation.spec.ts && tsx spec/intercom.spec.ts && tsx spec/sip.spec.ts"
+    "test": "tsx spec/core.spec.ts && tsx spec/store.spec.ts && tsx spec/panels.spec.ts && tsx spec/agent.spec.ts && tsx spec/conversation.spec.ts && tsx spec/intercom.spec.ts && tsx spec/sip.spec.ts && tsx spec/voice.spec.ts"
   },
   "dependencies": {
     "sherpa-onnx-node": "1.13.8"

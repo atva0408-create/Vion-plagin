@@ -15,6 +15,7 @@ import { CameraSpeaker, LANGUAGE_NAMES, ModelStore, SherpaEngine, serverTimeZone
 
 import { IntercomError, asActor, needAdmin } from './access.js';
 import { ownerText, ownerTexts } from './agent/summary.js';
+import { houseEvent } from './house.js';
 import { Intercom } from './intercom.js';
 import { cameraConfig } from './panels/camera.js';
 import { ProfileCatalog } from './panels/catalog.js';
@@ -25,7 +26,7 @@ import { placeOf } from './place.js';
 import { segmentShowsSomeone, someoneAtPanel, trackEvent } from './presence.js';
 import { nativeRequire, pluginVersion, shippedDir } from './runtime.js';
 import { SipServer } from './sip/server.js';
-import { PhraseCache, panelSound, saveOpus, sipSound } from './sound.js';
+import { PhraseCache, panelSound, pcmAudio, saveOpus, sipSound } from './sound.js';
 import { Store } from './store.js';
 import { TOOLS, callTool } from './tools.js';
 
@@ -42,9 +43,9 @@ import type {
   PluginAPI,
   SensorLike,
 } from '@camera.ui/sdk';
-import type { Language } from '@vionvision/speech';
+import type { Audio, Language } from '@vionvision/speech';
 import type { Ask } from './agent/dialog.js';
-import type { DoorResult, IntercomHost, NvrPort, PanelPort } from './intercom.js';
+import type { DoorNotice, DoorResult, IntercomHost, NvrPort, PanelPort } from './intercom.js';
 import type { PanelWorld } from './inputs.js';
 import type { FloorPlanView } from './place.js';
 import type { PanelEngine, PanelListener } from './panels/engine.js';
@@ -56,6 +57,7 @@ type PluginValues = Record<string, never>;
 
 const NVR_PLUGIN = '@vionvision/camera-ui-nvr';
 const VOICE_PLUGIN = '@vionvision/camera-ui-voice';
+const NIKA_PLUGIN = '@vionvision/camera-ui-nika';
 const TICK_MS = 30_000;
 /** A door counts as opened when its contact or lock says so within this. */
 const CONFIRM_MS = 10_000;
@@ -130,6 +132,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   private catalog: ProfileCatalog;
   private engine: SherpaEngine;
   private phrases: PhraseCache;
+  private nikaDoors: Promise<void> = Promise.resolve();
   private cameras = new Map<string, CameraEntry>();
   private sensors = new Map<string, { sensor: SensorLike; disposers: { unsubscribe(): void }[]; offlineSince?: number; reported?: boolean }>();
   private own = new Map<string, OwnSensors>();
@@ -156,7 +159,11 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
       (message) => this.logger.debug(message),
       () => nativeRequire('sherpa-onnx-node'),
     );
-    this.phrases = new PhraseCache(this.engine);
+    this.phrases = new PhraseCache(
+      this.engine,
+      (text, language) => this.nikaVoice(text, language),
+      (message) => this.logger.warn(message),
+    );
     this.intercom = new Intercom(this.host(version));
     this.api.on(API_EVENT.FINISH_LAUNCHING, () => void this.start());
     this.api.on(API_EVENT.SHUTDOWN, () => void this.stop());
@@ -174,6 +181,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
       publish: (notification) => this.api.notificationManager.publish(notification),
       nvr: () => this.nvr(),
       announce: (text, panelCameraIds) => this.announce(text, panelCameraIds),
+      door: (notice) => this.toNika(notice),
       ask: () => this.ask(),
       describe: (jpeg, language, timeoutMs) => this.describe(jpeg, language, timeoutMs),
       place: (panel) => placeOf(panel, this.plan.view),
@@ -243,6 +251,31 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     await voice.announce(text, { exceptCameraIds: panelCameraIds, chime: true });
   }
 
+  /** A phrase of the agent in NIKA's voice, at the panel's 8 kHz; fails when her plugin or she cannot say it now. */
+  private async nikaVoice(text: string, language: Language): Promise<Audio> {
+    const nika = (await this.api.coreManager.connectToPlugin(NIKA_PLUGIN).catch(() => undefined)) as Record<string, any> | undefined;
+    if (!nika) throw new Error('the NIKA plugin is not installed');
+    const said = (await nika.nikaSpeak({ text, language, rate: 8000, purpose: 'door' })) as { ok: boolean; rate?: number; pcm?: Uint8Array; reason?: string } | undefined;
+    if (!said?.ok || !said.pcm || !said.rate) throw new Error(said?.reason ?? 'no answer');
+    return pcmAudio(said.pcm, said.rate);
+  }
+
+  /**
+   * The visit for the house: NIKA shows on a TV that is on who came (DOOR.md 5 of her plugin). The panel's camera and its
+   * streams go with it, so she opens its live video herself. In order, one after another: «answered» never overtakes
+   * the ring it answers. Without her plugin nothing is sent.
+   */
+  private toNika(notice: DoorNotice): void {
+    this.nikaDoors = this.nikaDoors
+      .then(async () => {
+        const nika = (await this.api.coreManager.connectToPlugin(NIKA_PLUGIN).catch(() => undefined)) as Record<string, any> | undefined;
+        if (!nika) return;
+        const sent = (await nika.nikaDoor(houseEvent(notice, this.cameras.get(notice.panel.cameraId)?.device))) as { sent?: number } | undefined;
+        this.logger.debug(`${notice.panel.name}: the ${notice.kind} to NIKA (${sent?.sent ?? 0})`);
+      })
+      .catch((error: unknown) => this.logger.warn(`${notice.panel.name}: the ${notice.kind} to NIKA: ${error instanceof Error ? error.message : String(error)}`));
+  }
+
   /**
    * The result of an instruction in the assistant's thread it came from. The server's plugin proxy has it only from the
    * version that added it (ТЗ 5.5); before that, or when it refuses, the owner gets the ordinary notification.
@@ -298,6 +331,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
               clock: systemClock,
               language: () => this.language(),
               speed: () => this.intercom.settings().agent.speed,
+              voice: () => this.intercom.settings().agent.voice,
             })
           : panelSound({
               camera: device,
@@ -308,6 +342,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
               ffmpegPath: () => this.api.coreManager.getFFmpegPath(),
               language: () => this.language(),
               speed: () => this.intercom.settings().agent.speed,
+              voice: () => this.intercom.settings().agent.voice,
             }),
       open: (door) => this.openVia(panel, door),
       answered: engine ? async () => void (await engine.engine.answered()) : undefined,
@@ -786,6 +821,19 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
           'describe',
           () => s().agent.describe,
           (value) => ({ agent: { describe: value === true } }),
+        ),
+      },
+      {
+        type: 'string',
+        title: 'Voice of the agent',
+        description: "VION: the server's own voice. NIKA: the voice of the NIKA speaker paired in her plugin; while she cannot speak, the server's voice answers.",
+        enum: ['vion', 'nika'],
+        enumLabels: { vion: 'VION', nika: 'NIKA' },
+        group: 'Door agent',
+        ...bridge(
+          'agentVoice',
+          () => s().agent.voice,
+          (value) => ({ agent: { voice: value } }),
         ),
       },
       {

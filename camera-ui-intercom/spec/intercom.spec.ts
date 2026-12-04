@@ -18,7 +18,7 @@ import { callTool } from '../src/tools.js';
 
 import type { AssistantToolContext, Notification } from '@camera.ui/sdk';
 import type { Actor } from '../src/access.js';
-import type { DoorResult, IntercomHost } from '../src/intercom.js';
+import type { DoorNotice, DoorResult, IntercomHost } from '../src/intercom.js';
 import type { PanelProfile } from '../src/panels/profile.js';
 import type { Panel } from '../src/types.js';
 
@@ -39,6 +39,8 @@ class World {
   said: string[] = [];
   recorded: string[] = [];
   announced: string[] = [];
+  /** the visits as the house (NIKA) hears of them */
+  house: DoorNotice[] = [];
   openResult: DoorResult = { result: 'confirmed' };
   speakProblem: string | undefined;
   person: boolean | undefined;
@@ -82,6 +84,9 @@ class World {
     }),
     announce: async (text) => {
       this.announced.push(text);
+    },
+    door: (notice) => {
+      this.house.push(notice);
     },
     ask: () => undefined,
     saveVoicemail: async () => undefined,
@@ -415,6 +420,58 @@ test('a face VION knows by name, nobody in the directory: the owners are told wh
   const visit = w.store.queryVisits({}).visits[0];
   assert.equal(visit?.who.name, 'полудурок', 'the visit in the archive names who came');
   assert.equal(visit?.who.personId, undefined, 'no person of the directory is made up for it');
+});
+
+test('the house hears of a visit (NIKA shows it on a TV): the ring with its snapshot and who, who answered, how it ended', async () => {
+  const kinds = (w: World) => w.house.map((n) => [n.kind, n.by ?? n.outcome ?? ''].join(':'));
+  // a person answers
+  const w = new World();
+  w.intercom.press('gate');
+  await w.pass(100);
+  const ring = w.house[0];
+  assert.equal(ring?.kind, 'ring');
+  assert.deepEqual([...(ring.snapshot ?? [])], [0xff, 0xd8, 0xff, 0xd9], 'the snapshot of the ring');
+  assert.deepEqual([ring.panel.id, ring.panel.cameraId, ring.mode, ring.rung, ring.who], ['gate', 'cam1', 'home', true, undefined]);
+  assert.ok(ring.at >= NOW && ring.at <= NOW + 100, 'when it rang');
+  const visitId = w.store.queryVisits({}).visits[0].id;
+  w.intercom.answerCall(u1, w.callId());
+  await w.pass(100);
+  w.intercom.hangUpCall(u1, w.callId());
+  await w.pass(100);
+  assert.deepEqual(kinds(w), ['ring:', 'answered:owner', 'ended:answered']);
+  assert.ok(w.house.every((n) => n.visitId === visitId), 'all of one visit');
+
+  // nobody answers: the agent does (the world's agent has no microphone: it greets and ends the call)
+  const a = new World();
+  a.intercom.press('gate');
+  await a.pass(27_000);
+  assert.deepEqual(kinds(a), ['ring:', 'answered:agent', 'ended:agent']);
+
+  // a face VION knows: the house is told who came; away: nobody is rung
+  const f = new World();
+  f.seeFace('Виолетта');
+  f.intercom.setMode(admin, 'away');
+  f.intercom.press('gate');
+  await f.pass(1_000);
+  assert.deepEqual([f.house[0]?.who, f.house[0]?.mode, f.house[0]?.rung], [['Виолетта'], 'away', false]);
+
+  // the door opened during the ring: the visit ended as opened, though nobody answered the call
+  const o = new World();
+  o.intercom.press('gate');
+  await o.pass(100);
+  await o.intercom.openDoorAs(admin, 'gate', 'gate');
+  o.intercom.hangUpCall(admin, o.callId());
+  await o.pass(100);
+  assert.equal(o.house.at(-1)?.outcome, 'opened');
+});
+
+test('a code typed with no call is no visit for the house', async () => {
+  const w = new World();
+  const made = await w.intercom.addInstruction(admin, { text: 'сантехник, открой', expect: { label: 'сантехник' }, open: ['Калитка'], guestCode: true });
+  assert.equal(await w.intercom.panelInput('cam1', made.code!.digits), true);
+  await w.pass(61_000);
+  assert.equal(w.store.queryVisits({}).visits.length, 1);
+  assert.deepEqual(w.house, []);
 });
 
 test('a blocked person known by face: no ring, a short answer, the owners are told', async () => {

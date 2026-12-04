@@ -25,12 +25,17 @@ export interface AgentSettings {
   describe: boolean;
   /** the greeting says that the conversation is recorded */
   recordNotice: boolean;
+  /** whose voice the agent speaks in: the server's own, or NIKA's (her plugin; the server's own while she cannot) */
+  voice: AgentVoice;
   speed: number;
   /** exchanges with the visitor at most */
   maxTurns: number;
   /** visits a day the LLM may talk in; after that the agent speaks from its templates */
   llmVisitsPerDay: number;
 }
+
+export type AgentVoice = 'vion' | 'nika';
+export const AGENT_VOICES: readonly AgentVoice[] = ['vion', 'nika'];
 
 export interface IntercomSettings {
   /** language of the agent and of the owners' texts; empty: Russian */
@@ -57,6 +62,7 @@ export const DEFAULT_AGENT: AgentSettings = {
   enabled: true,
   describe: false,
   recordNotice: true,
+  voice: 'vion',
   speed: 1,
   maxTurns: 8,
   llmVisitsPerDay: 50,
@@ -131,6 +137,10 @@ export function checkSettings(current: IntercomSettings, patch: Record<string, u
         if (value) next.agent[key] = value;
         else delete next.agent[key];
       }
+    }
+    if ('voice' in a) {
+      if ((AGENT_VOICES as readonly unknown[]).includes(a.voice)) next.agent.voice = a.voice as AgentVoice;
+      else errors.push('agent.voice: vion or nika');
     }
     if ('speed' in a) {
       if (between(a.speed, 0.7, 1.5)) next.agent.speed = a.speed as number;

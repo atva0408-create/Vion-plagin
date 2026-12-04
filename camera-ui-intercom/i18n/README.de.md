@@ -40,10 +40,12 @@ Eine Treiber-Station bekommt auf ihrer Kamera eine eigene Klingel und ein Schlos
 - Eine Kamera der Türstation in VION, für die die Gegensprechanlage eingeschaltet ist (der Assistent auf der Seite „Gegensprechanlage“ erledigt beides).
 - Für den Agenten und das Sprechen: einen Lautsprecher und einen Sprechkanal im Stream der Kamera. Ohne sie klingelt die Station, zeigt Video und öffnet, und der Agent schweigt.
 - Für Sätze, die das Modell schreibt: die Gegensprechanlage unter Einstellungen, Assistent erlauben. Der Text des Gesprächs geht an das Modell; läuft es in der Cloud, geht der Text dorthin. Der Ton verlässt den Server nie.
+- Für den Agenten mit NIKAs Stimme: das NIKA-Plugin mit einer NIKA, die ihre Stimme gibt, und «Stimme des Agenten: NIKA» in den Einstellungen. Solange sie nicht sprechen kann, spricht der Agent mit der Stimme des Servers.
 - Die Sprachmodelle werden beim ersten Sprechen oder Zuhören vom VION-Modellserver geladen: etwa 60 MB pro Sprache für die Stimme und 21 MB (Russisch) oder 94 MB (Englisch, Deutsch) für die Erkennung.
 
 ## Datenschutz und Recht
 
+- Mit dem NIKA-Plugin erfährt NIKA bei Ihnen zu Hause von jedem Klingeln, mit Schnappschuss und wer erkannt wurde, damit sie es auf einem Fernseher zeigt; ist ihre Stimme gewählt, gehen die Sätze des Agenten als Text an sie, damit sie sie spricht. Der Ton des Besuchers verlässt den Server weiterhin nie.
 - Sprache wird auf Ihrem Server erkannt. Der Ton wird nicht gespeichert, außer den Sprachnachrichten „nach dem Signal“, die so lange bleiben wie ihr Besuch.
 - Der Assistent sagt einem Besucher nie, wie der Haushalt jemanden eingetragen hat: einen an Gesicht oder Kennzeichen erkannten Besucher begrüßt er ohne Namen, und das Modell des Assistenten bekommt keine Namen aus dem Verzeichnis. Den Namen sehen nur die Bewohner.
 - Die Begrüßung sagt, dass das Gespräch aufgezeichnet wird (abschaltbar). Bringen Sie an der Station ein Schild „Video- und Audioaufzeichnung“ an.

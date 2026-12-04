@@ -40,11 +40,13 @@ A driver panel gets its own doorbell and a lock per door on its camera: automati
 - A camera of the panel in VION with the intercom turned on for it (the wizard on the Intercom page does both).
 - For the agent and talking: a speaker and a talk channel in the camera's stream. Without them the panel rings, shows video and opens, and the agent stays silent.
 - For phrases written by the model: allow the intercom in Settings, Assistant. The text of the conversation goes to the model; if it runs in the cloud, the text goes there. The sound never leaves the server.
+- For the agent in NIKA's voice: the NIKA plugin with a NIKA that gives her voice, and «Voice of the agent: NIKA» in the settings. While she cannot speak, the agent speaks in the server's voice.
 - The speech models are downloaded from the VION models server the first time the agent speaks or listens: about 60 MB per language for the voice and 21 MB (Russian) or 94 MB (English, German) for recognition.
 
 ## Privacy and law
 
 - Speech is recognized on your server. The sound is not kept, except the voice messages "after the signal", which live as long as their visit.
+- With the NIKA plugin, every ring is told to NIKA in your home with its snapshot and who was recognized, so she can show it on a TV; with her voice chosen, the agent's phrases go to her as text to be spoken. The visitor's sound still never leaves the server.
 - The agent never tells a visitor how the household wrote anyone down: a visitor known by face or plate is greeted without a name, and the model of the agent never gets names from the directory. The name goes only to the owners.
 - The greeting says that the conversation is recorded (it can be turned off). Hang a sign "Video and audio recording" at the panel.
 - Visits are kept 90 days by default (setting); deleting a visit deletes its snapshots, conversation and voice message. The video lives as long as the recorder keeps it.

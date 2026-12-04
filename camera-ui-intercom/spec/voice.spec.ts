@@ -1,0 +1,141 @@
+// NIKA at the door, the intercom's side: the agent's phrases in her voice, the server's voice whenever she cannot say one
+// (and she is asked again for the next), her sound as samples; the visit for the house with the panel camera's streams;
+// the voice as a setting. Run: npx tsx spec/voice.spec.ts
+import assert from 'node:assert/strict';
+
+import { SPEECH_PEAK } from '@vionvision/speech';
+
+import { FakeClock, runTests, test } from '../../packages/vion-speech/spec/helpers.js';
+import { cameraStreams, houseEvent } from '../src/house.js';
+import { DEFAULT_SETTINGS, checkSettings, withDefaults } from '../src/settings.js';
+import { PhraseCache, panelSound, pcmAudio, sipSound } from '../src/sound.js';
+
+import type { Audio, SpeechEngine } from '@vionvision/speech';
+import type { DoorNotice } from '../src/intercom.js';
+import type { Panel } from '../src/types.js';
+
+const serverVoice = (text: string): Audio => ({ samples: Float32Array.of(text.length), sampleRate: 16000 });
+const herVoice = (text: string): Audio => ({ samples: Float32Array.of(-text.length), sampleRate: 8000 });
+
+function rig(nikaFails = () => false) {
+  const asked = { server: [] as string[], nika: [] as string[] };
+  const warnings: string[] = [];
+  const engine = {
+    synthesize: async (text: string) => {
+      asked.server.push(text);
+      return serverVoice(text);
+    },
+  } as unknown as SpeechEngine;
+  const cache = new PhraseCache(
+    engine,
+    async (text) => {
+      asked.nika.push(text);
+      if (nikaFails()) throw new Error('offline');
+      return herVoice(text);
+    },
+    (message) => warnings.push(message),
+  );
+  return { cache, asked, warnings };
+}
+
+test("the agent in NIKA's voice: her phrase, kept like the server's, apart from the server's", async () => {
+  const { cache, asked } = rig();
+  assert.deepEqual(await cache.get('Здравствуйте!', 'ru', 1, 'nika'), herVoice('Здравствуйте!'));
+  assert.deepEqual(await cache.get('Здравствуйте!', 'ru', 1.2, 'nika'), herVoice('Здравствуйте!'), 'her voice has no speed: the same phrase');
+  assert.deepEqual(asked.nika, ['Здравствуйте!'], 'asked once');
+  assert.deepEqual(await cache.get('Здравствуйте!', 'ru', 1, 'vion'), serverVoice('Здравствуйте!'), 'the server voice is its own phrase');
+  assert.deepEqual(await cache.get('Минуту', 'ru', 1), serverVoice('Минуту'), 'no voice given: the server');
+  assert.deepEqual(asked.nika, ['Здравствуйте!'], 'the server voice never asks her');
+});
+
+test('NIKA cannot say a phrase: the server says it, with a warning; the next phrase asks her again', async () => {
+  let off = true;
+  const { cache, asked, warnings } = rig(() => off);
+  assert.deepEqual(await cache.get('Минуту', 'ru', 1, 'nika'), serverVoice('Минуту'));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /offline/);
+  off = false;
+  assert.deepEqual(await cache.get('Минуту', 'ru', 1, 'nika'), herVoice('Минуту'), 'her failure was not kept');
+  assert.deepEqual(asked.nika, ['Минуту', 'Минуту']);
+});
+
+test("every phrase of the agent is kept raised to just under full scale, the server's and hers", async () => {
+  const quiet = (level: number): Audio => ({ samples: Float32Array.of(0, level, -level / 2), sampleRate: 8000 });
+  const engine = { synthesize: async () => quiet(0.2) } as unknown as SpeechEngine;
+  const cache = new PhraseCache(engine, async () => quiet(0.25));
+  const peak = (audio: Audio) => Math.max(...[...audio.samples].map(Math.abs));
+  assert.ok(Math.abs(peak(await cache.get('Да', 'ru', 1)) - SPEECH_PEAK) < 1e-6, 'the server voice');
+  assert.ok(Math.abs(peak(await cache.get('Да', 'ru', 1, 'nika')) - SPEECH_PEAK) < 1e-6, 'her voice');
+  assert.equal((await cache.get('Да', 'ru', 1, 'nika')).sampleRate, 8000);
+});
+
+test("a panel's sound and a SIP call's sound speak in the voice the setting gives at the moment of the phrase", async () => {
+  const { cache, asked } = rig();
+  let voice: 'vion' | 'nika' = 'nika';
+  const common = { engine: {} as SpeechEngine, cache, clock: new FakeClock(0), language: () => 'ru' as const, speed: () => 1 };
+  const panel = (over = {}) => panelSound({ ...common, voice: () => voice, camera: {} as never, speaker: {} as never, ffmpegPath: async () => 'ffmpeg', ...over });
+  const sip = sipSound({ ...common, voice: () => voice, call: () => undefined });
+  await panel().prepare('Да');
+  await sip.prepare('Нет');
+  voice = 'vion';
+  await panel().prepare('Ой');
+  await sip.prepare('Ага');
+  await panel({ voice: undefined }).prepare('Эх');
+  assert.deepEqual(asked, { nika: ['Да', 'Нет'], server: ['Ой', 'Ага', 'Эх'] });
+});
+
+test('her sound: PCM s16le read right from a view at an odd offset, as the RPC may hand it', () => {
+  const backing = new Uint8Array(1 + 6);
+  const view = new DataView(backing.buffer);
+  [16384, -32768, 32767].forEach((value, i) => view.setInt16(1 + i * 2, value, true));
+  const audio = pcmAudio(backing.subarray(1), 8000);
+  assert.equal(audio.sampleRate, 8000);
+  assert.deepEqual([...audio.samples], [0.5, -1, 32767 / 32768]);
+  assert.equal(pcmAudio(new Uint8Array(3), 8000).samples.length, 1, 'a byte left over is no sample');
+});
+
+const source = (name: string) => ({ urls: { rtsp: { base: `rtsp://127.0.0.1:8554/${name}?video&audio&timeout=15` } } });
+
+test("the panel camera's streams by their go2rtc names, Cyrillic as the server writes them", () => {
+  const camera = { id: 'cam1', name: 'Вызывная панель', highResolutionSource: source('cui_вызывная_панель_main'), lowResolutionSource: source('cui_вызывная_панель_sub') };
+  assert.deepEqual(cameraStreams(camera), { main: 'cui_вызывная_панель_main', sub: 'cui_вызывная_панель_sub' });
+  assert.deepEqual(cameraStreams({ ...camera, highResolutionSource: undefined, streamSource: source('cui_x_main'), lowResolutionSource: source('cui_x_main') }), { main: 'cui_x_main' }, 'one stream only');
+  assert.deepEqual(cameraStreams({ id: 'c', name: 'c', highResolutionSource: { urls: { rtsp: { base: 'not a url' } } } }), {});
+  assert.deepEqual(cameraStreams({ id: 'c', name: 'c' }), {});
+});
+
+test('the visit for the house: the ring with its camera, snapshot and who; an answer and an end carry what they are', () => {
+  const panel = { id: 'p1', name: 'Калитка', cameraId: 'cam1' } as Panel;
+  const camera = { id: 'cam1', name: 'Калитка', highResolutionSource: source('cui_калитка_main') };
+  const ring: DoorNotice = { kind: 'ring', visitId: 'v1', at: Date.UTC(2026, 11, 5, 0, 41, 28), panel, snapshot: Uint8Array.of(255, 216), who: ['Виолетта'], mode: 'home', rung: true };
+  assert.deepEqual(houseEvent(ring, camera), {
+    kind: 'ring',
+    visit: 'v1',
+    at: '2026-12-05T00:41:28.000Z',
+    panel: { id: 'p1', name: 'Калитка' },
+    camera: { id: 'cam1', name: 'Калитка', streams: { main: 'cui_калитка_main' } },
+    snapshot: { mimeType: 'image/jpeg', data: Uint8Array.of(255, 216) },
+    who: ['Виолетта'],
+    known: true,
+    mode: 'home',
+    rung: true,
+  });
+  const stranger = houseEvent({ ...ring, who: undefined, snapshot: undefined }, undefined);
+  assert.equal(stranger.known, false);
+  assert.equal('who' in stranger || 'snapshot' in stranger || 'camera' in stranger, false);
+  assert.deepEqual(houseEvent({ kind: 'answered', visitId: 'v1', at: 0, panel, by: 'agent' }, camera).by, 'agent');
+  const ended = houseEvent({ kind: 'ended', visitId: 'v1', at: 0, panel, outcome: 'opened' }, camera);
+  assert.equal(ended.outcome, 'opened');
+  assert.equal('known' in ended, false, 'known goes with the ring only');
+});
+
+test("the agent's voice is a setting: the server's by default, NIKA's when chosen, nothing else", () => {
+  assert.equal(DEFAULT_SETTINGS.agent.voice, 'vion');
+  assert.equal(withDefaults({ agent: { enabled: true } as never }).agent.voice, 'vion', 'settings stored before the voice existed');
+  const chosen = checkSettings(DEFAULT_SETTINGS, { agent: { voice: 'nika' } });
+  assert.equal(chosen.value?.agent.voice, 'nika');
+  assert.equal(chosen.value?.agent.speed, DEFAULT_SETTINGS.agent.speed, 'nothing else changes');
+  assert.deepEqual(checkSettings(DEFAULT_SETTINGS, { agent: { voice: 'alice' } }).errors, ['agent.voice: vion or nika']);
+});
+
+void runTests();

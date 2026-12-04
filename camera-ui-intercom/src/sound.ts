@@ -8,29 +8,61 @@
  */
 import { spawn } from 'node:child_process';
 
-import { EnergyVoiceActivity, Hearing, LISTEN_RATE, listenToCamera } from '@vionvision/speech';
+import { EnergyVoiceActivity, Hearing, LISTEN_RATE, listenToCamera, louder } from '@vionvision/speech';
 
 import type { Audio, CameraSpeaker, Clock, Language, ListenCamera, SpeechEngine, VoiceActivity } from '@vionvision/speech';
 import type { ConversationIO } from './agent/conversation.js';
+import type { AgentVoice } from './settings.js';
 import type { SipCall } from './sip/server.js';
 
 const CACHED_PHRASES = 24;
 
-/** Synthesized phrases by language, speed and text; the oldest goes first. */
+/** A phrase in NIKA's voice (her plugin, DOOR.md 4); fails when she cannot say it now. */
+export type NikaVoice = (text: string, language: Language) => Promise<Audio>;
+
+/** Her sound as her plugin gives it, PCM s16le mono, as samples. Read byte by byte: the RPC may hand a view at an odd offset. */
+export function pcmAudio(pcm: Uint8Array, sampleRate: number): Audio {
+  const bytes = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  const samples = new Float32Array(bytes.length >> 1);
+  for (let i = 0; i < samples.length; i++) samples[i] = bytes.readInt16LE(i * 2) / 32768;
+  return { samples, sampleRate };
+}
+
+/**
+ * Synthesized phrases by voice, language, speed and text; the oldest goes first. A phrase NIKA cannot say (she is off,
+ * busy, her plugin is not there) is said in the server's own voice: the visitor hears an answer either way. Her failure
+ * is not kept, so the next phrase asks her again. Every phrase is kept raised to just under full scale: a panel's
+ * speaker is small, and the agent was heard "very quietly" at an RV-3430 (2026-12-04).
+ */
 export class PhraseCache {
   private entries = new Map<string, Promise<Audio>>();
 
-  constructor(private readonly engine: SpeechEngine) {}
+  constructor(
+    private readonly engine: SpeechEngine,
+    private readonly nika?: NikaVoice,
+    private readonly warn: (message: string) => void = () => undefined,
+  ) {}
 
-  get(text: string, language: Language, speed: number): Promise<Audio> {
-    const key = `${language}\u0000${speed}\u0000${text}`;
+  get(text: string, language: Language, speed: number, voice: AgentVoice = 'vion'): Promise<Audio> {
+    const nika = this.nika;
+    if (voice === 'nika' && nika) {
+      // her voice has no speed of its own: the key leaves it out
+      return this.kept(`nika\u0000${language}\u0000${text}`, () => nika(text, language)).catch((error: unknown) => {
+        this.warn(`NIKA's voice: ${error instanceof Error ? error.message : String(error)}; the phrase is said in the server's voice`);
+        return this.get(text, language, speed, 'vion');
+      });
+    }
+    return this.kept(`${language}\u0000${speed}\u0000${text}`, () => this.engine.synthesize(text, language, speed));
+  }
+
+  private kept(key: string, make: () => Promise<Audio>): Promise<Audio> {
     const found = this.entries.get(key);
     if (found) {
       this.entries.delete(key);
       this.entries.set(key, found);
       return found;
     }
-    const made = this.engine.synthesize(text, language, speed);
+    const made = make().then((audio) => ({ samples: louder(audio.samples), sampleRate: audio.sampleRate }));
     this.entries.set(key, made);
     // a failed synthesis is not kept: the next phrase tries again
     made.catch(() => this.entries.delete(key));
@@ -48,12 +80,14 @@ export interface PanelSound {
   ffmpegPath: () => Promise<string>;
   language: () => Language;
   speed: () => number;
+  /** whose voice: the server's when not given */
+  voice?: () => AgentVoice;
 }
 
 export function panelSound(s: PanelSound): ConversationIO {
   return {
     prepare: async (text) => {
-      const audio = await s.cache.get(text, s.language(), s.speed());
+      const audio = await s.cache.get(text, s.language(), s.speed(), s.voice?.());
       return {
         durationMs: Math.round((audio.samples.length / audio.sampleRate) * 1000),
         play: () => s.speaker.speak(audio.samples, audio.sampleRate),
@@ -75,6 +109,8 @@ export interface SipSound {
   clock: Clock;
   language: () => Language;
   speed: () => number;
+  /** whose voice: the server's when not given */
+  voice?: () => AgentVoice;
   /** what cuts the call's sound into utterances: loudness over the floor unless given (the specs give their own) */
   voiceActivity?: () => VoiceActivity;
 }
@@ -93,7 +129,7 @@ export function sipSound(s: SipSound): ConversationIO {
   };
   return {
     prepare: async (text) => {
-      const audio = await s.cache.get(text, s.language(), s.speed());
+      const audio = await s.cache.get(text, s.language(), s.speed(), s.voice?.());
       return {
         durationMs: Math.round((audio.samples.length / audio.sampleRate) * 1000),
         play: async () => {

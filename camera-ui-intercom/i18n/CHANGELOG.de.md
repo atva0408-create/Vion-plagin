@@ -1,3 +1,9 @@
+## [0.2.7]
+
+- Der Agent kann mit NIKAs Stimme sprechen: «Stimme des Agenten: NIKA» auf dieser Seite. Ihre Sätze kommen vom NIKA-Plugin; solange sie einen nicht sagen kann (nicht verbunden, beschäftigt, Plugin fehlt), wird er mit der Stimme des Servers gesagt, und das Protokoll nennt den Grund. Ihr Modell bekommt der Agent wie jedes Modell: Einstellungen → Assistent → Plugin-Zugriff → Intercom
+- Die Sätze des Agenten kommen lauter an der Sprechstelle an: angehoben bis knapp unter Vollaussteuerung (höchstens ×8). Der Besitzer hörte den Agenten an einer RV-3430 «sehr leise»
+- NIKA erfährt von jedem Klingeln: Schnappschuss, wer erkannt wurde (nur für das Haus), die Streams der Kamera der Sprechstelle für ihren Fernseher, wer abgenommen hat und wie der Besuch endete. Ein Code ohne Klingeln wird nicht gesendet
+
 ## [0.2.6]
 
 - Der Assistent hört den Besucher an einer Sprechstelle mit Schmalbandton (RTSP oder SIP, 8 kHz): Äußerungen werden nach der Lautstärke über dem Grundrauschen erkannt statt mit silero, das im Ton einer RV-3430 ein Wort aus einem ganzen Satz und nichts von einem Besucher fand, während die Erkennung beides las. Der Erkennung werden höchstens 15 s auf einmal gegeben: ein Satz von 38 s brachte sie samt der ganzen Erweiterung zum Absturz

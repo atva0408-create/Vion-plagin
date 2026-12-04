@@ -1,3 +1,9 @@
+## [0.2.7]
+
+- The agent can speak in NIKA's voice: «Voice of the agent: NIKA» on this page. Her phrases come from the NIKA plugin; while she cannot say one (not connected, busy, her plugin missing), it is said in the server's voice and the log tells why. Her model is given to the agent like any model: Settings → Assistant → Plugin access → Intercom
+- The agent's phrases reach the panel louder: raised to just under full scale (at most ×8). The owner heard the agent "very quietly" at an RV-3430
+- NIKA hears of every ring with its snapshot, who was recognized (for the house only), the panel camera's streams for her TV, who answered and how the visit ended. A code typed without a ring is not sent
+
 ## [0.2.6]
 
 - The agent hears the visitor at a panel with narrow-band sound (RTSP or SIP, 8 kHz): utterances are found by loudness over the noise floor instead of silero, which found one word of a whole sentence in an RV-3430's sound and nothing of a visitor who spoke at it, while the recognizer read both. A phrase given to the recognizer is at most 15 s: a 38 s one aborted it with the whole plugin

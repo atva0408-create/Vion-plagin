@@ -100,6 +100,26 @@ export interface NvrPort {
   favorite(eventId: string): Promise<void>;
 }
 
+/**
+ * A visit for the house (NIKA shows on a TV that is on who came: DOOR.md 5 of the NIKA plugin): its ring with the
+ * snapshot and who was recognized, who answered, how it ended. The names are for the household only: never through the
+ * panel.
+ */
+export interface DoorNotice {
+  kind: 'ring' | 'answered' | 'ended';
+  visitId: string;
+  at: number;
+  panel: Panel;
+  snapshot?: Uint8Array;
+  /** who was recognized (a person of the directory, a face of Faces) */
+  who?: string[];
+  mode?: ModeId;
+  /** whether the household is rung for it (a mode or a rule may keep the ring from them) */
+  rung?: boolean;
+  by?: 'owner' | 'agent';
+  outcome?: string;
+}
+
 export interface IntercomHost {
   clock: Clock;
   store: Store;
@@ -111,6 +131,8 @@ export interface IntercomHost {
   nvr(): Promise<NvrPort | undefined>;
   /** "a ring at the gate" on the house's speakers (VOICE), not on the panels */
   announce(text: string, panelCameraIds: string[]): Promise<void>;
+  /** the visit for the house (NIKA); nothing waits for it */
+  door?(notice: DoorNotice): void;
   /** the assistant's model; undefined when the plugin may not ask it */
   ask(): Ask | undefined;
   /** one phrase about who is at the door, from a snapshot ("a man in a uniform with a box") */
@@ -497,6 +519,16 @@ export class Intercom {
     const snapshot = port ? await this.withTimeout(port.snapshot(), 800).catch(() => undefined) : undefined;
     if (snapshot) void this.keepSnapshot(live, snapshot);
     if (live.call.state === 'ended') return;
+    if (!live.quiet) {
+      const who = this.who(live);
+      this.toHouse(live, {
+        kind: 'ring',
+        snapshot,
+        ...(who ? { who: [who] } : {}),
+        mode: this.currentMode().mode,
+        rung: decided.ring.length > 0 && !decided.blocked && !decided.autoOpenDoorId,
+      });
+    }
 
     if (decided.blocked) {
       const person = decided.blocked;
@@ -539,6 +571,16 @@ export class Intercom {
       }
       this.timer(live, decided.agentAfterMs ?? RING_MAX_MS, () => this.event(live, { type: 'ring_timeout' }));
     } else this.event(live, { type: 'ring_timeout' });
+  }
+
+  /** The visit for the house: what the host sends on (NIKA), the visit's own fields filled in. */
+  private toHouse(live: Live, notice: Omit<DoorNotice, 'visitId' | 'at' | 'panel'>): void {
+    if (!this.host.door) return;
+    try {
+      this.host.door({ ...notice, visitId: live.visit.id, at: this.now(), panel: live.panel });
+    } catch (error) {
+      this.host.warn(`${live.panel.name}: the visit for the house: ${(error as Error).message}`);
+    }
   }
 
   private callLink(live: Live): { deepLink: string; tag: string } {
@@ -656,7 +698,12 @@ export class Intercom {
     }
     const result = step(live.call, event, this.stepContext(live));
     if (result.refused) return result;
+    const before = live.call.state;
     live.call = result.call;
+    const after = live.call.state;
+    if (after !== before && !live.quiet && (after === 'answered' || after === 'agent')) {
+      this.toHouse(live, { kind: 'answered', by: after === 'answered' ? 'owner' : 'agent' });
+    }
     for (const effect of result.effects) {
       if (effect === 'ring_stop') this.clearTimers(live);
       else if (effect === 'agent_start') void this.runAgent(live);
@@ -1140,6 +1187,7 @@ export class Intercom {
     visit.outcome = visit.outcome === 'opened' && call.outcome !== 'answered' ? 'opened' : call.outcome;
     visit.answeredBy = call.answeredBy;
     visit.presses = live.quiet ? 0 : call.presses;
+    if (!live.quiet) this.toHouse(live, { kind: 'ended', outcome: visit.outcome });
     // the panel was not in a call for a code typed at its keypad
     if (!live.quiet)
       void this.host
