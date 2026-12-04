@@ -1,3 +1,7 @@
+## [0.25.4]
+
+- A recording whose sound stopped while its video went on starts its stream again and gets the sound back. The sound is a second input of ffmpeg that go2rtc drops when the camera reconnects, while the video goes on: the recording went on with an empty sound, for good (the door panel of the bench, 26 hours). Once per connection and only for sound that came: a camera without sound, sound switched off and a stall of the whole stream start nothing
+
 ## [0.25.3]
 
 - The recorder starts at once: the vectors of the searches (by description, by a person) are read after its launch and no longer while it is made. The server waits for that with its cameras, and on a machine with the database on a hard disk nothing was recorded for 2 min 41 s after every start. A search that comes before they are read reads them itself, as before

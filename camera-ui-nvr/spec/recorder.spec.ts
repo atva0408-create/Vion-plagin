@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { nalType, nalUnits, TsDemuxer, withoutForeignLead } from '../src/media/ts-demux.js';
 import { lastFrameUs, readFrames, readKeyframe } from '../src/reader.js';
-import { ffmpegArgs, probeUrlOf, Recorder, sendsAudio, StreamRetry } from '../src/recorder.js';
+import { ffmpegArgs, probeUrlOf, Recorder, sendsAudio, SOUND_GAP_MS, StreamRetry } from '../src/recorder.js';
 import { parseKeyframes, Store } from '../src/store.js';
 
 import type { VideoCodec } from '../src/media/ts-demux.js';
@@ -1037,6 +1037,80 @@ Date.now = () => clock;
   assert.ok(failed.logs.some((l) => l.level === 'error' && l.message.includes('write failed')), 'the failure is told');
   await failed.rec.stop();
   failed.store.close();
+}
+
+// ------------------------------------------------------------------ the sound stops while the video goes on
+{
+  // ffmpeg reads the sound as a second input; go2rtc dropped that reader when the camera reconnected and the video went
+  // on: the door panel of the bench recorded an empty sound for 26 hours. The stream is started again once, the way an
+  // end of the stream is; a camera without sound, sound that keeps coming and sound switched off start nothing.
+  const AUDIO_PID = 0x101;
+  const pmtWithSound = () =>
+    psi(PMT_PID, [
+      0x02, 0xb0, 0x17, 0x00, 0x01, 0xc1, 0x00, 0x00, 0xe0 | (VIDEO_PID >> 8), VIDEO_PID & 0xff, 0xf0, 0x00,
+      0x1b, 0xe0 | (VIDEO_PID >> 8), VIDEO_PID & 0xff, 0xf0, 0x00,
+      0x0f, 0xe0 | (AUDIO_PID >> 8), AUDIO_PID & 0xff, 0xf0, 0x00,
+    ]);
+  /** One frame of the camera's sound: a TS packet that starts a PES on the sound's PID (the recorder does not decode it). */
+  const soundFrame = (pts: number, counter: { value: number }) => {
+    counter.value = (counter.value + 1) & 0x0f;
+    const pkt = Buffer.alloc(TS, 0x55);
+    const stamp = [0x21 | ((Math.floor(pts / 2 ** 30) & 7) << 1), (pts >>> 22) & 0xff, ((pts >>> 14) & 0xfe) | 1, (pts >>> 7) & 0xff, ((pts << 1) & 0xfe) | 1];
+    Buffer.from([0x47, 0x40 | (AUDIO_PID >> 8), AUDIO_PID & 0xff, 0x10 | counter.value, 0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 5, ...stamp]).copy(pkt);
+    return pkt;
+  };
+  /** Second `n` of a camera: a GOP of ten H.264 frames and, `withSound`, eight frames of its sound. */
+  const second = (n: number, withSound: boolean, counters: { video: { value: number }; sound: { value: number } }) => {
+    const c = CODECS.h264;
+    const out: Buffer[] = [pat(), pmtWithSound()];
+    for (let frame = 0; frame < 10; frame++) {
+      const pts = 90_000 + (n * 10 + frame) * 9000;
+      out.push(...pes(pts, frame === 0 ? Buffer.concat([...c.header, c.key(n + 1)]) : c.delta(), counters.video));
+      if (withSound && frame % 5 < 4) out.push(soundFrame(pts, counters.sound));
+    }
+    return Buffer.concat(out);
+  };
+  /**
+   * A recorder with sound on (or off) fed `plan` seconds, one a clock second: true = video and sound, false = video
+   * alone, null = nothing comes (the whole stream stalls). Returns the clock of each restart of the stream (a kill of
+   * ffmpeg), counted before stop() kills it too.
+   */
+  async function run(name: string, sound: boolean, plan: (boolean | null)[]) {
+    const r = recorder(name);
+    r.rec.update({ audio: sound });
+    const kills: number[] = [];
+    (r.rec as unknown as { proc: { kill(signal: string): void } }).proc = { kill: () => kills.push(clock) };
+    const counters = { video: { value: 0 }, sound: { value: 0 } };
+    const t0 = clock;
+    let lastSound: number | undefined;
+    plan.forEach((withSound, n) => {
+      clock = t0 + n * 1000;
+      if (withSound === null) return;
+      if (withSound) lastSound = clock;
+      r.feed(second(n, withSound, counters));
+    });
+    const restarts = [...kills];
+    await r.rec.stop();
+    r.store.close();
+    return { restarts, lastSound, logs: r.logs };
+  }
+  const seconds = (withSound: number, without: number) => [...Array<boolean>(withSound).fill(true), ...Array<boolean>(without).fill(false)];
+
+  const lost = await run('sound-lost', true, seconds(5, 40));
+  assert.equal(lost.restarts.length, 1, `sound gone for 40 s with the video going on: the stream starts again once (${lost.restarts.length})`);
+  const after = lost.restarts[0]! - lost.lastSound!;
+  assert.ok(after > SOUND_GAP_MS && after <= SOUND_GAP_MS + 1000, `it starts again when the gap passes ${SOUND_GAP_MS / 1000} s: ${after / 1000} s`);
+  assert.ok(lost.logs.some((l) => l.level === 'warn' && l.message.includes('sound')), 'and says so');
+
+  assert.deepEqual((await run('sound-kept', true, seconds(45, 0))).restarts, [], 'sound that keeps coming: nothing');
+  assert.deepEqual((await run('sound-never', true, seconds(0, 45))).restarts, [], 'a camera that sent no sound in this connection: nothing (no loop on a dead microphone)');
+  assert.deepEqual((await run('sound-off', false, seconds(5, 40))).restarts, [], 'sound switched off: its packets are not watched');
+  // the whole stream stalls for 30 s and comes back with the video a moment ahead of the sound: no restart for that
+  const stalled = [...seconds(5, 0), ...Array<null>(30).fill(null), ...seconds(0, 3), ...seconds(20, 0)];
+  assert.deepEqual((await run('sound-stall', true, stalled)).restarts, [], 'a stall of the whole stream is no lost sound');
+  // and after such a stall the sound that does not come back is still found, a full gap after the video returned
+  const stalledThenLost = [...seconds(5, 0), ...Array<null>(30).fill(null), ...seconds(0, 30)];
+  assert.equal((await run('sound-stall-lost', true, stalledThenLost)).restarts.length, 1, 'sound that stays away after a stall: one restart');
 }
 Date.now = realNow;
 

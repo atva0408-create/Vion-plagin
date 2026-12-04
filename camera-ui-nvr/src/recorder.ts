@@ -83,6 +83,16 @@ const NO_KEYFRAME_WARN_MS = 30_000;
  * of video at the start and a few frames at the end), and the timeline showed the hole recorded.
  */
 export const FRAME_GAP_US = 20_000_000;
+/**
+ * Sound that stopped this long while the video goes on starts the stream again. The sound is a second input of ffmpeg
+ * (the camera's RTSP, `separateAudio`) and go2rtc drops that reader when the camera reconnects, while the MPEG-TS of
+ * the video keeps its reader and goes on: ffmpeg wrote the video with an empty sound for good (the door panel of the
+ * bench, 26 hours from 2026-12-02 15:38, «0 channels» in every file). A camera sends sound all the time (silence is
+ * frames too), so a gap this long is a lost input, not a quiet room.
+ */
+export const SOUND_GAP_MS = 20_000;
+/** Video that stopped this long is a stall of the whole stream, not a lost sound (watchSound). */
+const VIDEO_STALL_MS = 5000;
 /** A frame waits for its picture NAL no longer than this many TS packets (~750 KiB, far more than any parameter sets and SEI). */
 const HELD_MAX_PACKETS = 4096;
 const EMPTY = Buffer.alloc(0);
@@ -173,6 +183,10 @@ export class Recorder {
   private keyframeMs: number | undefined;
   /** When the last video frame came, by the clock: a connection open with no frame in it ends the file (FRAME_GAP_US). */
   private videoMs: number | undefined;
+  /** When the last packet of the camera's sound came in this connection; none yet: nothing is watched (SOUND_GAP_MS). */
+  private soundMs: number | undefined;
+  /** The stream was started again for its lost sound: once per connection, the next one watches anew. */
+  private soundRestarted = false;
   private keyframeWarned = false;
   private gop: Gop | undefined;
   private ring: Gop[] = [];
@@ -363,6 +377,8 @@ export class Recorder {
     this.held = undefined;
     this.keyframeMs = undefined;
     this.videoMs = undefined;
+    this.soundMs = undefined;
+    this.soundRestarted = false;
     this.gop = undefined;
     this.ring = [];
     // the next connection may carry another codec, resolution or PID (camera reconfigured, fallback
@@ -400,6 +416,25 @@ export class Recorder {
     this.pending = Buffer.from(data.subarray(i));
     // after the chunk is read: video that waited in the socket while this process was busy comes in it, and is no hole
     if (this.segment && this.videoMs !== undefined && (Date.now() - this.videoMs) * 1000 > FRAME_GAP_US) this.closeSegmentSoon();
+    this.watchSound();
+  }
+
+  /**
+   * The sound of this connection stopped while its video goes on: the stream is started again, once, the way an end of
+   * it is (ffmpeg does not end by itself, its sound is a second input that may end alone; see SOUND_GAP_MS). Only sound
+   * that came and stopped: a camera that sent none in this connection is left alone, or a dead microphone would cut
+   * the video every 20 s.
+   */
+  private watchSound(): void {
+    if (this.soundMs === undefined || this.soundRestarted || this.videoMs === undefined) return;
+    const now = Date.now();
+    // the video has stopped too: the whole stream stalls, and the end of the file and of the stream deal with that
+    if (now - this.videoMs > VIDEO_STALL_MS || now - this.soundMs <= SOUND_GAP_MS) return;
+    this.soundRestarted = true;
+    const gapS = Math.round((now - this.soundMs) / 1000);
+    this.opts.log('warn', `${this.label} the sound stopped ${gapS} s ago while the video goes on: starting the stream again to get it back`);
+    this.proc?.kill('SIGKILL');
+    this.httpAbort?.abort();
   }
 
   private onPacket(pkt: Buffer): void {
@@ -422,12 +457,17 @@ export class Recorder {
     }
     const audio = this.opts.audio === true && pid === this.demux.audioPid;
     if ((pid !== this.demux.videoPid && !audio) || !this.demux.codec) return;
+    if (audio) this.soundMs = Date.now();
 
     if (pusi && !audio) {
       // the frame before this one ended without a picture (parameter sets or SEI alone): it starts nothing
       this.release(false);
       this.watchKeyframes();
-      this.videoMs = Date.now();
+      const now = Date.now();
+      // the video comes back after a stall of the whole stream, a moment ahead of its sound: the sound gets a full gap
+      // to come back too, or the first chunk after the stall would start the stream again for nothing
+      if (this.soundMs !== undefined && this.videoMs !== undefined && now - this.videoMs > VIDEO_STALL_MS) this.soundMs = now;
+      this.videoMs = now;
       const pes = payloadOf(pkt);
       const pts = pes && pes[7] & 0x80 ? readPts(pes, 9) : undefined;
       const frameUs = pts === undefined ? undefined : this.frameTime(pts);
