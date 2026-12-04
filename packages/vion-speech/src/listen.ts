@@ -229,8 +229,10 @@ export async function listenToCamera(
   clock: Clock,
   /** Starts ffmpeg; the specs give a fake process. */
   spawnProcess: typeof spawn = spawn,
+  /** the voice activity to cut the sound with; the engine's (silero) by default, EnergyVoiceActivity for narrow band */
+  activity?: VoiceActivity,
 ): Promise<OpenAudio> {
-  const [ffmpeg, vad] = await Promise.all([ffmpegPath(), engine.voiceActivity()]);
+  const [ffmpeg, vad] = await Promise.all([ffmpegPath(), activity ?? engine.voiceActivity()]);
   const hearing = new Hearing(vad, clock);
   const child = cameraAudio(ffmpeg, camera, spawnProcess);
   const chunks = new FloatChunks();

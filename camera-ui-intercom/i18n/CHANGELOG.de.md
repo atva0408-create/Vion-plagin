@@ -1,3 +1,21 @@
+## [0.2.6]
+
+- Der Assistent hört den Besucher an einer Sprechstelle mit Schmalbandton (RTSP oder SIP, 8 kHz): Äußerungen werden nach der Lautstärke über dem Grundrauschen erkannt statt mit silero, das im Ton einer RV-3430 ein Wort aus einem ganzen Satz und nichts von einem Besucher fand, während die Erkennung beides las. Der Erkennung werden höchstens 15 s auf einmal gegeben: ein Satz von 38 s brachte sie samt der ganzen Erweiterung zum Absturz
+
+## [0.2.5]
+
+- Der Assistent hält den Sprechkanal der Sprechstelle von vor seiner Begrüßung bis zum Ende des Gesprächs offen, mit Stille zwischen seinen Sätzen. Eine Sprechstelle, die einen für jeden Satz geöffneten Kanal als unbeantworteten Anruf nahm (eine RV-3430 über yoosee://), rief weiter an: ihre Töne über der leisen Stimme des Assistenten, und die Worte des Besuchers erreichten ihn nie
+
+## [0.2.4]
+
+- Ein Besuch im Archiv nennt, wer kam, wenn nur die Gesichter von VION die Person kennen: Er zeigte «Unbekannter Besucher», obwohl die Kamera der Sprechstelle das Gesicht erkannt hatte. Der Name wird nach dem Ende des Anrufs geschrieben und ist nur für die Bewohner sichtbar
+
+## [0.2.3]
+
+- Der Türassistent sagt einem Besucher nie, wie der Haushalt ihn eingetragen hat: ein aus dem Verzeichnis bekanntes Gesicht oder Kennzeichen wird höflich ohne Namen begrüßt, das Modell des Assistenten erfährt nur, dass der Besucher bekannt ist, und beim Öffnen heißt es «Ich öffne.». Den Namen sehen nur die Bewohner, im Anruf und in der Benachrichtigung
+- Ein Besucher, der dicht an der Sprechstelle steht, gilt nicht mehr als «geklingelt und weggelaufen»: außer einer erkannten Person zählen jedes Gesicht (auch ein unbekanntes) und ein noch laufendes Ereignis der Kamera der Sprechstelle als jemand vor der Tür. Eine RV-3430 zeigte jemanden frontal an ihrer Taste, während ihr Personendetektor niemanden fand, und der Assistent legte auf
+- Ein Anruf und seine Benachrichtigung nennen ein Gesicht, das VION kennt (Gesichter), wenn das Personenverzeichnis der Sprechanlage niemanden dafür hat
+
 ## [0.2.2]
 
 - Ein Sprachmodell des Türassistenten wird nicht mehr entladen, während damit ein Satz gesprochen oder erkannt wird, und die Objekte einer Erkennung bleiben bis zu ihrem Ende erhalten

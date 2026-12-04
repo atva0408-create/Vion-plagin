@@ -289,4 +289,84 @@ test('a signal stops the phrase between packets; a disposed speaker opens nothin
   assert.equal(counts.opened, 1, 'no stream for a phrase that came after the camera was released');
 });
 
+test('held: one channel for a whole conversation, silence between the phrases, closed by release', async () => {
+  // a door panel took a channel opened and closed for each phrase as a call nobody answered (RV-3430, 2026-12-02)
+  const { CameraSpeaker } = await import('../src/speaker.js');
+  const { counts, camera } = countingSource();
+  const clock = new FakeClock(0);
+  const speaker = new CameraSpeaker(camera, clock, () => undefined);
+  await speaker.hold();
+  assert.equal(counts.opened, 1, 'opened at once, before the first phrase');
+  await clock.advance(200);
+  assert.ok(counts.packets >= 9 && counts.packets <= 11, `silence every 20 ms before the first phrase: ${counts.packets}`);
+  const first = speaker.speak(new Float32Array(1600), 16_000);
+  await clock.advance(1_000);
+  assert.equal((await first).status, 'spoken');
+  await clock.advance(5_000);
+  assert.equal(counts.stops, 0, 'not closed after the phrase while held');
+  const before = counts.packets;
+  await clock.advance(1_000);
+  assert.ok(counts.packets - before >= 49 && counts.packets - before <= 51, `silence keeps going between phrases: ${counts.packets - before}`);
+  const second = speaker.speak(new Float32Array(1600), 16_000);
+  await clock.advance(1_000);
+  assert.equal((await second).status, 'spoken', 'a phrase in the held channel is not busy');
+  assert.equal(counts.opened, 1, 'both phrases went into the same channel');
+  await speaker.release();
+  assert.equal(counts.stops, 1, 'release closes it');
+  const after = counts.packets;
+  await clock.advance(1_000);
+  assert.equal(counts.packets, after, 'no silence after the release');
+  // not held any more: the next phrase closes its channel after the drain, as before
+  const third = speaker.speak(new Float32Array(1600), 16_000);
+  await clock.advance(3_000);
+  assert.equal((await third).status, 'spoken');
+  assert.equal(counts.stops, 2);
+});
+
+test('held: a channel the server ends is opened again by the next phrase, still held; dispose stops the silence', async () => {
+  const { CameraSpeaker } = await import('../src/speaker.js');
+  let opened = 0;
+  let sentAll = 0;
+  const ended: (() => void)[] = [];
+  const source = {
+    backchannelAudioCodec: 'opus',
+    createRtpSession: () => {
+      opened++;
+      return {
+        hasBackchannel: true,
+        onError: { subscribe: () => ({ unsubscribe() {} }) },
+        onEnded: {
+          subscribe: (listener: () => void) => {
+            ended.push(listener);
+            return { unsubscribe() {} };
+          },
+        },
+        startStream: async () => undefined,
+        startBackchannel: async () => undefined,
+        sendAudioPacket: async () => void sentAll++,
+        stop: async () => undefined,
+      };
+    },
+  };
+  const clock = new FakeClock(0);
+  const speaker = new CameraSpeaker({ name: 'Калитка', connected: true, sources: [source] } as never, clock, () => undefined);
+  await speaker.hold();
+  await clock.advance(100);
+  ended.forEach((listener) => listener());
+  const sent = sentAll;
+  await clock.advance(500);
+  assert.equal(sentAll, sent, 'no silence into an ended channel');
+  const phrase = speaker.speak(new Float32Array(1600), 16_000);
+  await clock.advance(1_000);
+  assert.equal((await phrase).status, 'spoken');
+  assert.equal(opened, 2, 'the phrase opened a new channel');
+  const held = sentAll;
+  await clock.advance(500);
+  assert.ok(sentAll > held, 'and the silence goes on in it: still held');
+  await speaker.dispose();
+  const disposed = sentAll;
+  await clock.advance(500);
+  assert.equal(sentAll, disposed, 'nothing after dispose');
+});
+
 void runTests();

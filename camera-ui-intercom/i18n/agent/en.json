@@ -1,7 +1,7 @@
 {
   "greet": "Hello! This conversation is recorded. How can I help you?",
   "greetNoRecord": "Hello! How can I help you?",
-  "greetName": "Hello, {name}!",
+  "greetKnown": "Hello!",
   "askWho": "Please tell me your name and what you came about.",
   "askService": "Which company or service are you from?",
   "askCode": "Please say the code from your message.",
@@ -11,7 +11,6 @@
   "deliver": "The owners asked me to tell you: {message}",
   "ask": "{question}",
   "open": "Opening.",
-  "openName": "{name}, opening.",
   "openFailed": "I could not open. I will tell the owners you came.",
   "cannotOpen": "I cannot open the door. I will tell the owners you came.",
   "askingOwner": "One moment, I am asking the owners.",

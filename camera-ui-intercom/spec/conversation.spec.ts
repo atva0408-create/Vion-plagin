@@ -137,6 +137,50 @@ test("a conversation without the LLM: greeting, the instruction by the service n
   assert.ok(rig.actions.some((a) => a.kind === 'instruction'));
 });
 
+test("the panel's talk channel is held from before the greeting to after the last phrase, a failed run too", async () => {
+  // a panel took a channel opened for each phrase as a call nobody answered: its tones went on, the visitor unheard
+  const rig = new Rig();
+  const steps: string[] = [];
+  const play = rig.io.prepare;
+  rig.io = {
+    ...rig.io,
+    begin: async () => void steps.push('begin'),
+    end: async () => void steps.push('end'),
+    prepare: async (text) => {
+      const phrase = await play(text);
+      return { ...phrase, play: async () => (steps.push('say'), phrase.play()) };
+    },
+  };
+  const run = rig.conversation(rig.agent({ instructions: () => [ozon] })).run();
+  await rig.pass(3_000);
+  assert.deepEqual(steps, ['begin', 'say'], 'held before the greeting');
+  rig.speak('Я из Озона');
+  await rig.pass(3_500);
+  rig.speak('Хорошо, оставил');
+  await rig.pass(2_500);
+  await run;
+  assert.equal(steps[0], 'begin');
+  assert.equal(steps.at(-1), 'end', 'released after the last phrase');
+  assert.equal(steps.filter((step) => step === 'begin').length, 1);
+  assert.equal(steps.filter((step) => step === 'end').length, 1);
+
+  // the microphone fails to open: released all the same
+  const broken = new Rig();
+  const brokenSteps: string[] = [];
+  broken.io = {
+    ...broken.io,
+    begin: async () => void brokenSteps.push('begin'),
+    end: async () => void brokenSteps.push('end'),
+    listen: async () => {
+      throw new Error('no microphone');
+    },
+  };
+  const brokenRun = broken.conversation(broken.agent()).run();
+  await broken.pass(5_000);
+  await brokenRun;
+  assert.deepEqual(brokenSteps, ['begin', 'end']);
+});
+
 test('deaf while it speaks: what the microphone hears then is not an answer; the echo after it is not either', async () => {
   const rig = new Rig();
   const conversation = rig.conversation(rig.agent());

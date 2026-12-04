@@ -32,6 +32,8 @@ export interface SpeechEngine {
 }
 
 export const LISTEN_RATE = 16_000;
+/** the most of one utterance given to the recognizer; VAD cuts at 8 s, this guards the native code */
+const MAX_TRANSCRIBE_S = 15;
 const IDLE_UNLOAD_MS = 3 * 60_000;
 const THREADS = 2;
 /**
@@ -104,6 +106,8 @@ export class SherpaEngine implements SpeechEngine {
   }
 
   async transcribe(samples: Float32Array, language: Language): Promise<string> {
+    // the zipformer aborts the whole process on a long input (38 s did, 2026-12-02): no utterance is that long
+    samples = samples.subarray(0, MAX_TRANSCRIBE_S * LISTEN_RATE);
     const key = language === 'ru' ? 'ru' : `whisper-${language}`;
     const load = async () => {
       const feat = { sampleRate: LISTEN_RATE, featureDim: 80 };

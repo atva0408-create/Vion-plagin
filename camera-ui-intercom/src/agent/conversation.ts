@@ -29,6 +29,12 @@ export interface ConversationIO {
   /** opens the microphone */
   listen(): Promise<{ hearing: Hearing; ended: Promise<string | undefined>; stop(): void }>;
   transcribe(samples: Float32Array): Promise<string>;
+  /**
+   * The conversation begins and ends: a panel's talk channel is held open all along (CameraSpeaker.hold), for a
+   * panel that takes a channel opened for each phrase as a call nobody answered and keeps calling (RV-3430).
+   */
+  begin?(): Promise<void>;
+  end?(): Promise<void>;
 }
 
 export interface ConversationHooks {
@@ -131,6 +137,8 @@ export class Conversation {
   /** Runs the conversation to its end; the outcome of the visit as the agent saw it. */
   async run(): Promise<Outcome | 'taken_over'> {
     let audio: Awaited<ReturnType<ConversationIO['listen']>> | undefined;
+    // the call is taken at the panel before anything is said or heard; a failure leaves the phrases to open it
+    await this.io.begin?.().catch(() => undefined);
     try {
       audio = await this.io.listen();
     } catch {
@@ -197,6 +205,7 @@ export class Conversation {
     } finally {
       for (const timer of this.timers) this.clock.clearTimeout(timer);
       audio?.stop();
+      await this.io.end?.().catch(() => undefined);
     }
   }
 

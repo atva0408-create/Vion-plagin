@@ -21,7 +21,7 @@ import { ownerText, ownerTexts, summarizeVisit } from './agent/summary.js';
 import { agentTexts } from './agent/texts.js';
 import { ALL_USERS, newCall, step } from './call.js';
 import { CodeGuard, codeUsable, findCode, hashSecret, newCode, secretMatches, tokenHash, tokenMatches } from './codes.js';
-import { faceIdentifications, knownPerson, plateIdentifications } from './identify.js';
+import { STRONG_FACE_SCORE, faceIdentifications, knownPerson, plateIdentifications } from './identify.js';
 import { checkCodeRequest, checkInstruction, checkPanel, checkPerson } from './inputs.js';
 import { activeInstructions, matchInstruction } from './instructions.js';
 import { currentMode, expiredMode } from './modes.js';
@@ -337,10 +337,18 @@ export class Intercom {
   private who(live: Live): string | undefined {
     const known = knownPerson(this.identifications(live), this.store.people());
     if (known?.strength === 'strong') return known.person.name;
+    // who() goes only to the owners (the call's view, their push, the house's speakers), never through the panel
+    const face = this.faceName(live);
+    if (face) return face;
     const matched = live.agent?.matched?.instruction.expect.label;
     if (matched && matched !== '*') return matched;
     const v = live.agent?.visitor;
     return [v?.name, v?.company].filter(Boolean).join(', ') || undefined;
+  }
+
+  /** A face VION knows by name (Faces) seen at the panel during the visit, though the directory has no person for it. */
+  private faceName(live: Live): string | undefined {
+    return live.faces.filter((f) => f.score >= STRONG_FACE_SCORE).sort((x, y) => y.score - x.score)[0]?.name;
   }
 
   panelCameraIds(): string[] {
@@ -509,7 +517,8 @@ export class Intercom {
       const known = knownPerson(this.identifications(live), this.store.people());
       if (door && known) {
         const identification = this.identifications(live).find((id) => id.personId === known.person.id && id.strength === 'strong');
-        await this.sayOnce(panel, agentTexts(this.language()).openName.replace('{name}', known.person.name));
+        // the door opens for a known person without their name said through the panel: it is the household's own
+        await this.sayOnce(panel, agentTexts(this.language()).open);
         await this.openDoor(live.panel, door, `rule:${known.person.id}`, live, identification);
         this.event(live, { type: 'auto_open' });
         return;
@@ -1148,6 +1157,9 @@ export class Intercom {
       }
     }
 
+    // the archive names who came when the face is known only to VION's Faces: set once the call is over, so nothing of
+    // the call (the agent's facts, its phrases) can carry it to the panel
+    if (!visit.who.personId && !visit.who.name) visit.who.name = this.faceName(live);
     const summary = await summarizeVisit(live.usedLlm ? this.host.ask() : undefined, {
       language: this.language(),
       panel: panel.name,

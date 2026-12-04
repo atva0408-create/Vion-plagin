@@ -546,6 +546,8 @@ test("the agent's sound in a SIP call: it answers the call, speaks into it, hear
       clock: { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) },
       language: () => 'ru',
       speed: () => 1,
+      // the fake engine's voice activity: the energy one is the specs of vion-speech
+      voiceActivity: () => new CountingVad(),
     });
     const listening = io.listen();
     const ok = await w.panel.next(status(200));

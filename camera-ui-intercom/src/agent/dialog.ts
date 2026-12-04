@@ -172,9 +172,9 @@ export class DoorAgent {
     // a face, plate or code known from the start may already be an instruction's visitor
     const delivered = this.deliver(actions);
     if (known?.strength === 'strong') {
-      this.visitor.name = known.person.name;
-      const hello = this.t('greetName', { name: known.person.name });
-      return this.reply(`${hello} ${delivered ?? this.t('ownersCannotCome')}`, actions);
+      // a known person is greeted without a name: how the household wrote them down («полудурок» included) is the
+      // owners' own and never goes out through the panel; the name stays in what the owners see (ownerQuestion, who)
+      return this.reply(`${this.t('greetKnown')} ${delivered ?? this.t('ownersCannotCome')}`, actions);
     }
     return this.reply(delivered ? `${greeting.split(/(?<=[.!?])\s/)[0]} ${delivered}` : greeting, actions);
   }
@@ -287,13 +287,15 @@ export class DoorAgent {
       sees: this.world.sees,
       houseRules: this.world.houseRules?.trim() ? this.world.houseRules.trim() : undefined,
       expected: expectedKinds(this.world.instructions()),
-      knownVisitor: known?.strength === 'strong' ? known.person.name : undefined,
+      // that the visitor is someone the household knows, never their name: the model must not be able to say it
+      knownVisitor: known?.strength === 'strong' ? true : undefined,
       goal,
     };
   }
 
   private goal(): string {
-    if (!this.visitor.name && !this.visitor.company && !this.visitor.purpose) return 'Find out who the visitor is and why they came.';
+    const known = this.known()?.strength === 'strong';
+    if (!known && !this.visitor.name && !this.visitor.company && !this.visitor.purpose) return 'Find out who the visitor is and why they came.';
     if (!this.visitor.purpose) return 'Find out why the visitor came.';
     return 'The owners cannot come to the door now. Answer the visitor, take a message for the owners if they have one, say goodbye when done.';
   }
@@ -416,8 +418,7 @@ export class DoorAgent {
     if (!decision.ok) return undefined;
     actions.push({ kind: 'open', doorId, by: decision.by, identification: decision.identification });
     this.opened = true;
-    const known = this.known();
-    return known?.strength === 'strong' ? this.t('openName', { name: known.person.name }) : this.t('open');
+    return this.t('open');
   }
 
   /** The visitor asked to come in: a rule opens, or a code may, or the owners are asked. */
@@ -437,7 +438,10 @@ export class DoorAgent {
   }
 
   private ownerQuestion(fallback: string): string {
-    const who = [this.visitor.name, this.visitor.company].filter(Boolean).join(', ');
+    // the owners are asked: here the name from their own directory helps them (the visitor never hears it)
+    const known = this.known();
+    const name = this.visitor.name ?? (known?.strength === 'strong' ? known.person.name : undefined);
+    const who = [name, this.visitor.company].filter(Boolean).join(', ');
     const what = this.visitor.purpose ?? fallback;
     return who ? `${who}: ${what}` : what;
   }
