@@ -17,7 +17,12 @@ import type { Panel } from '../src/types.js';
 const serverVoice = (text: string): Audio => ({ samples: Float32Array.of(text.length), sampleRate: 16000 });
 const herVoice = (text: string): Audio => ({ samples: Float32Array.of(-text.length), sampleRate: 8000 });
 
-function rig(nikaFails = () => false, timing?: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number }, nikaHangs = () => false) {
+/** `nikaFails`: true fails her as «offline», a text fails her with it (her plugin's refusal). */
+function rig(
+  nikaFails: () => boolean | string = () => false,
+  timing?: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number; busyWaitMs?: number; busyRetryMs?: number },
+  nikaHangs = () => false,
+) {
   const asked = { server: [] as string[], nika: [] as string[], purposes: [] as string[] };
   const warnings: string[] = [];
   const engine = {
@@ -32,7 +37,8 @@ function rig(nikaFails = () => false, timing?: { nikaTimeoutMs: number; nikaPaus
       asked.nika.push(text);
       asked.purposes.push(purpose);
       if (nikaHangs()) return new Promise<Audio>(() => undefined);
-      if (nikaFails()) throw new Error('offline');
+      const failure = nikaFails();
+      if (failure) throw new Error(failure === true ? 'offline' : failure);
       return herVoice(text);
     },
     (message) => warnings.push(message),
@@ -66,6 +72,39 @@ test('NIKA cannot say a phrase: the server says it, with a warning; she is not a
   now = 60_000;
   assert.deepEqual(await cache.get('Минуту', 'ru', 1, 'nika'), herVoice('Минуту'), 'her failure was not kept');
   assert.deepEqual(asked.nika, ['Минуту', 'Минуту']);
+});
+
+test('NIKA busy saying something of her own: she is asked again until she is free, the phrase is hers, no warning', async () => {
+  let busyFor = 3;
+  const { cache, asked, warnings } = rig(() => (busyFor-- > 0 ? 'Ника: busy: Ника говорит' : false), {
+    nikaTimeoutMs: 1_000,
+    nikaPauseMs: 60_000,
+    now: () => 0,
+    busyWaitMs: 100,
+    busyRetryMs: 10,
+  });
+  assert.deepEqual(await cache.get('Привет, я Ника', 'ru', 1, 'nika'), herVoice('Привет, я Ника'));
+  assert.equal(asked.nika.length, 4, 'three busy answers, then her phrase');
+  assert.deepEqual([asked.server, warnings], [[], []]);
+});
+
+test('NIKA busy for longer than the wait: this phrase in the server voice, and she is asked again for the next one', async () => {
+  let busy = true;
+  const { cache, asked, warnings } = rig(() => (busy ? 'Ника: busy: Ника говорит' : false), {
+    nikaTimeoutMs: 1_000,
+    nikaPauseMs: 60_000,
+    now: () => 0,
+    busyWaitMs: 60,
+    busyRetryMs: 10,
+  });
+  const started = Date.now();
+  assert.deepEqual(await cache.get('Минуту', 'ru', 1, 'nika'), serverVoice('Минуту'));
+  assert.ok(Date.now() - started >= 50, `waited ${Date.now() - started} ms`);
+  assert.equal(asked.nika.length, 7, 'asked at once, then every 10 ms for 60 ms');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /busy: Ника говорит for 0\.1 s; this phrase in the server's voice/);
+  busy = false;
+  assert.deepEqual(await cache.get('Да', 'ru', 1, 'nika'), herVoice('Да'), 'busy is no failure: no pause of a minute');
 });
 
 test('a NIKA that never answers is waited for no longer than the timeout; her phrases made before are still hers', async () => {

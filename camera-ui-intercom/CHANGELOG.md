@@ -1,3 +1,8 @@
+## [0.3.1]
+
+- The agent reads what is said at the door with GigaAM v3 instead of the small zipformer: on a panel's narrow-band sound (8 kHz G.711) it gets about half as many words wrong (10–14 % against 25–29 %), and «Ника, передай привет» of the visit of 2026-12-05 19:01 is read right (the zipformer heard «никак передай привет»). Its pack is 163 MB from the VION models mirror, fetched when the plugin starts (with the agent's voice), not at the first visitor
+- NIKA busy saying something of her own (in the home mode she still announces the ring when the agent answers) is asked again every 0.5 s for up to 4 s, and the phrase is hers; only if she is still busy it goes in the server's voice, and the next phrase asks her again. Before, one «busy» put the whole visit in the server's voice for a minute
+
 ## [0.3.0]
 
 - Every visit is kept as one file, `visit.mp4`: the panel camera's video of the visit (cut by the recorder, NVR 0.25.5 or later) with the sound heard at the panel from the ring to the end — the visitor, the agent and the owner who took the call by voice, since the panel's microphone hears its own speaker. Made about 75 s after the visit ends (the recorder closes its segment first), the movie header first so it starts playing at once; without video it is the sound alone, without sound the video alone, and the visit says why. It lives as long as the visit. A SIP panel's visits have no sound in it

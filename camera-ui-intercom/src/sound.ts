@@ -27,6 +27,18 @@ const NIKA_TIMEOUT_MS = 7_000;
  * link is seen dead only after 75–105 s) would make every phrase of the agent wait for her.
  */
 const NIKA_PAUSE_MS = 60_000;
+/**
+ * A NIKA busy saying something of her own (`busy`, DOOR.md 4) is asked again this often, for this long, before the phrase
+ * goes in the server's voice; busy is no failure, so she is not paused for it. In the home mode the agent answers 8 s
+ * after the ring while she still announces it at home: the whole visit of 2026-12-05 19:13 went in the server's voice.
+ */
+const NIKA_BUSY_WAIT_MS = 4_000;
+const NIKA_BUSY_RETRY_MS = 500;
+
+/** Her plugin's refusal while she speaks: «<her name>: busy: <why>». */
+function isBusy(error: unknown): boolean {
+  return /(^|[\s:])busy(:|$)/.test(error instanceof Error ? error.message : String(error));
+}
 
 /** A phrase in NIKA's voice (her plugin, DOOR.md 4); fails when she cannot say it now. */
 export type NikaVoice = (text: string, language: Language, purpose: PhrasePurpose) => Promise<Audio>;
@@ -41,7 +53,8 @@ export function pcmAudio(pcm: Uint8Array, sampleRate: number): Audio {
 
 /**
  * Synthesized phrases by voice, language, speed and text; the oldest goes first. A phrase NIKA cannot say (she is off,
- * busy, her plugin is not there) is said in the server's own voice: the visitor hears an answer either way. Her failure
+ * still busy after NIKA_BUSY_WAIT_MS, her plugin is not there) is said in the server's own voice: the visitor hears an
+ * answer either way. Her failure
  * is not kept, so the next phrase asks her again. Every phrase is kept raised to just under full scale: a panel's
  * speaker is small, and the agent was heard "very quietly" at an RV-3430 (2026-12-04).
  */
@@ -53,7 +66,7 @@ export class PhraseCache {
     private readonly engine: SpeechEngine,
     private readonly nika?: NikaVoice,
     private readonly warn: (message: string) => void = () => undefined,
-    private readonly timing: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number } = {
+    private readonly timing: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number; busyWaitMs?: number; busyRetryMs?: number } = {
       nikaTimeoutMs: NIKA_TIMEOUT_MS,
       nikaPauseMs: NIKA_PAUSE_MS,
       now: () => Date.now(),
@@ -67,14 +80,33 @@ export class PhraseCache {
     const herKey = `nika\u0000${purpose}\u0000${language}\u0000${text}`;
     // a phrase of hers already made is said in her voice even while she is not asked
     if (voice === 'nika' && nika && (this.entries.has(herKey) || this.timing.now() >= this.nikaPausedUntil)) {
-      return this.kept(herKey, () => this.inTime(nika(text, language, purpose))).catch((error: unknown) => {
-        this.nikaPausedUntil = this.timing.now() + this.timing.nikaPauseMs;
+      return this.kept(herKey, () => this.whenFree(() => this.inTime(nika(text, language, purpose)))).catch((error: unknown) => {
         const why = error instanceof Error ? error.message : String(error);
-        this.warn(`NIKA's voice: ${why}; the agent speaks in the server's voice for ${Math.round(this.timing.nikaPauseMs / 1000)} s`);
+        if (isBusy(error)) {
+          const waited = this.timing.busyWaitMs ?? NIKA_BUSY_WAIT_MS;
+          this.warn(`NIKA's voice: ${why} for ${(waited / 1000).toFixed(1)} s; this phrase in the server's voice`);
+        } else {
+          this.nikaPausedUntil = this.timing.now() + this.timing.nikaPauseMs;
+          this.warn(`NIKA's voice: ${why}; the agent speaks in the server's voice for ${Math.round(this.timing.nikaPauseMs / 1000)} s`);
+        }
         return this.get(text, language, speed, 'vion');
       });
     }
     return this.kept(`${language}\u0000${speed}\u0000${text}`, () => this.engine.synthesize(text, language, speed));
+  }
+
+  /** Her phrase, asked again while she is busy, up to the busy wait; any other failure at once. */
+  private async whenFree(ask: () => Promise<Audio>): Promise<Audio> {
+    const retry = this.timing.busyRetryMs ?? NIKA_BUSY_RETRY_MS;
+    // counted in tries, not by the clock: the specs' clock stands still
+    for (let tries = Math.ceil((this.timing.busyWaitMs ?? NIKA_BUSY_WAIT_MS) / retry); ; tries--) {
+      try {
+        return await ask();
+      } catch (error) {
+        if (!isBusy(error) || tries <= 0) throw error;
+        await new Promise((resolve) => setTimeout(resolve, retry));
+      }
+    }
   }
 
   private inTime(phrase: Promise<Audio>): Promise<Audio> {
