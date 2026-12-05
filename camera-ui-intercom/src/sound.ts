@@ -55,8 +55,8 @@ export function pcmAudio(pcm: Uint8Array, sampleRate: number): Audio {
  * Synthesized phrases by voice, language, speed and text; the oldest goes first. A phrase NIKA cannot say (she is off,
  * still busy after NIKA_BUSY_WAIT_MS, her plugin is not there) is said in the server's own voice: the visitor hears an
  * answer either way. Her failure
- * is not kept, so the next phrase asks her again. Every phrase is kept raised to just under full scale: a panel's
- * speaker is small, and the agent was heard "very quietly" at an RV-3430 (2026-12-04).
+ * is not kept, so the next phrase asks her again. Every phrase is kept made loud for a panel's small speaker (louder of
+ * the speech package): the agent was heard "very quietly" at an RV-3430 (2026-12-04, 12-05).
  */
 export class PhraseCache {
   private entries = new Map<string, Promise<Audio>>();
@@ -124,7 +124,7 @@ export class PhraseCache {
       this.entries.set(key, found);
       return found;
     }
-    const made = make().then((audio) => ({ samples: louder(audio.samples), sampleRate: audio.sampleRate }));
+    const made = make().then((audio) => ({ samples: louder(audio.samples, audio.sampleRate), sampleRate: audio.sampleRate }));
     this.entries.set(key, made);
     // a failed synthesis is not kept: the next phrase tries again
     made.catch(() => this.entries.delete(key));

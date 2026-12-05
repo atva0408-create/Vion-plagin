@@ -1,3 +1,7 @@
+## [0.3.2]
+
+- The agent is louder at the door, in NIKA's voice and the server's: its phrases are no longer only raised until their peak reaches full scale (which left speech 15–20 dB under it, «тихо слышно» at an RV-3430), but cut under 300 Hz (a panel's small speaker plays nothing there), brought to a speech level of −9 dBFS and held under −1 dBFS by a limiter that looks 1 ms ahead: about 6 dB louder where such a speaker plays, 0.4 % of the sound at the limit
+
 ## [0.3.1]
 
 - The agent reads what is said at the door with GigaAM v3 instead of the small zipformer: on a panel's narrow-band sound (8 kHz G.711) it gets about half as many words wrong (10–14 % against 25–29 %), and «Ника, передай привет» of the visit of 2026-12-05 19:01 is read right (the zipformer heard «никак передай привет»). Its pack is 163 MB from the VION models mirror, fetched when the plugin starts (with the agent's voice), not at the first visitor
