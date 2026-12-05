@@ -45,6 +45,8 @@ import type { VisitsPort } from './visits.js';
 export interface StorageValues {
   grants?: GrantMode;
   commands?: string[];
+  /** the commands this plugin had when `commands` was last looked at: one that is not here came later (newCommands) */
+  _commandsKnown?: string[];
   _vionId?: string;
   _paired?: PairedNika[];
   _pending?: PendingGrant[];
@@ -57,6 +59,13 @@ const DEVICE_PREFIX = 'nika:';
 const EXPIRE_EVERY_MS = 30_000;
 const SAY_TIMEOUT_MS = 20_000;
 const NOTIFY_TIMEOUT_MS = 15_000;
+/**
+ * The server's notices about itself (system.<kind>: updates of plugins and the server, a plugin that crashed, the cloud
+ * sign-in, a restore): for whoever looks after the server, on a screen. NIKA says what happens at home (the door, zone
+ * rules, event levels, care), not these: she read «Plugin Update. New plugin updates available» aloud at home, in English
+ * (2026-12-05).
+ */
+const SERVER_NOTICES = ['system.plugin.', 'system.update.', 'system.app.', 'system.worker.', 'system.cloud.', 'system.backup.'];
 const MAX_SAY_CHARS = 400;
 /** a phrase in her voice for another plugin (the intercom at the door): it waits this long, then speaks its own */
 const SPEAK_TIMEOUT_MS = 6_000;
@@ -292,6 +301,9 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
           care_report: 'Care: the report of a day',
           care_set: 'Care: make or change a task',
           care_remove: 'Care: delete a task',
+          door_visits: 'Visits at the door: the list',
+          door_visit: 'Visits at the door: one with what was said',
+          door_clip: 'Visits at the door: the file of a visit',
         },
         multiple: true,
         defaultValue: COMMAND_NAMES,
@@ -354,6 +366,25 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     return mode && (GRANT_MODES as string[]).includes(mode) ? mode : 'confirm';
   }
 
+  /**
+   * Commands that came with a newer plugin than the saved choice of «What NIKA may ask VION»: one that only reads is
+   * added to it, one that gives something (a grant) waits for a parent to tick it. The choice is saved as a list, so
+   * every command added later stayed off on a VION that had saved it once (2026-12-05: NIKA got 4 commands of 13, the
+   * door visits among those she never got). A list saved before this knew no more than what it holds.
+   */
+  private async newCommands(): Promise<void> {
+    const chosen = this.storage.values.commands;
+    if (Array.isArray(chosen)) {
+      const known = this.storage.values._commandsKnown ?? chosen;
+      const added = COMMANDS.filter((command) => !known.includes(command.name) && !chosen.includes(command.name) && !command.grant).map((command) => command.name);
+      if (added.length) {
+        await this.storage.setValue('commands', [...chosen.filter((name) => COMMAND_NAMES.includes(name)), ...added]);
+        this.logger.log(`NIKA: new commands she may ask VION, added to the choice: ${added.join(', ')}`);
+      }
+    }
+    await this.storage.setInternalValue('_commandsKnown', COMMAND_NAMES);
+  }
+
   private enabledCommands(): string[] {
     const chosen = this.storage.values.commands;
     return Array.isArray(chosen) ? chosen.filter((name) => COMMAND_NAMES.includes(name)) : COMMAND_NAMES;
@@ -397,6 +428,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     if (this.started) return;
     this.started = true;
     if (!this.storage.values._vionId) await this.storage.setInternalValue('_vionId', randomUUID());
+    await this.newCommands();
     this.grants.pending = [...(this.storage.values._pending ?? [])];
     this.grants.journal = [...(this.storage.values._journal ?? [])];
     this.discovery.start();
@@ -890,6 +922,8 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     // a silent notification is for a phone's screen; NIKA's own requests to the parents are for the parents' phones,
     // not for the room she asks in: neither is a word to say, and nothing failed
     if (n.silent || !text || (n.tag ?? '').startsWith('nika:')) return answered(deviceIds.map((deviceId) => ({ deviceId, ok: true })));
+    // the server's notices about itself are for the screen of who looks after it, not for the room
+    if (SERVER_NOTICES.some((prefix) => (n.tag ?? '').startsWith(prefix))) return answered(deviceIds.map((deviceId) => ({ deviceId, ok: true })));
     // a care alarm reached every connected NIKA as a `care` message already, with what her scenario needs to act on it:
     // said here as well it would sound twice. One that is not connected got nothing, and VION is told so
     if ((n.tag ?? '').startsWith('care:')) {

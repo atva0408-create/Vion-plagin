@@ -1,3 +1,8 @@
+## [0.4.1]
+
+- Commands added by a newer plugin reach NIKA although «What NIKA may ask VION» was saved before them: one that only reads is added to the choice (and said in the log), one that gives something waits for a parent to tick it. The choice is kept as a list, so every later command stayed off on a VION that had saved it once: NIKA got 4 commands of 13, the door visits among those she never got
+- NIKA no longer says the server's notices about itself (updates of plugins and the server, a plugin that crashed, the cloud sign-in, a restore): she read «Plugin Update. New plugin updates available» aloud at home, in English. What happens at home (the door, zone rules, event levels, care) she still says
+
 ## [0.4.0]
 
 - NIKA reads the intercom's visits (DOOR.md 5a): the list, one visit with what was said at the door, and the address of a visit's file to fetch (15 minutes, the full file or a small one). Her own code asks them, her model does not see them; a file still being made, a visit without one and an intercom that is too old are told apart (`not_ready`, `not_found`, `unavailable`). The door event `recorded` reaches her with what the visit's file holds

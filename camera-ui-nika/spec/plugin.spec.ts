@@ -23,6 +23,7 @@ import type { AssistantToolResult, JsonSchema, Notification } from '@camera.ui/s
 import type { MdnsPacket, MulticastDns } from 'multicast-dns';
 import type { FakeNikaOptions } from './fake-nika.js';
 import type { CareAnswer, CareRequest } from '../src/care.js';
+import { COMMAND_NAMES } from '../src/commands.js';
 import type { VoicePort } from '../src/commands.js';
 import type { Message } from '../src/protocol.js';
 
@@ -251,8 +252,15 @@ const deviceId = `nika:${nika.id}`;
   const before = nika.got.length;
   assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'banner', silent: true }), [{ deviceId, ok: true }] as never);
   assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'NIKA: нужно ваше разрешение', tag: 'nika:grant:x' }), [{ deviceId, ok: true }] as never);
+  // the server's notices about itself (she read «Plugin Update» aloud at home, 2026-12-05): taken, not said
+  for (const tag of ['system.plugin.update_available', 'system.plugin.crashed', 'system.update.available', 'system.cloud.reauth_required', 'system.backup.restore_failed']) {
+    assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'Plugin Update', body: 'New plugin updates available', tag }), [{ deviceId, ok: true }] as never, tag);
+  }
   await sleep(50);
-  assert.equal(nika.got.length, before, 'nothing said for a silent notice or her own request');
+  assert.equal(nika.got.length, before, 'nothing said for a silent notice, her own request or a notice of the server about itself');
+  // what happens at home is said: a zone rule of a camera
+  assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'Человек у калитки', tag: 'system.zone_rule.alert' }), [{ deviceId, ok: true }] as never);
+  await until(() => nika.got.length === before + 1, 'the zone rule said');
 
   await plugin.updateDevice(deviceId, { active: false, name: 'Детская' });
   assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'x' }), [{ deviceId, ok: false, error: 'saying notifications is off for this NIKA' }] as never);
@@ -462,6 +470,40 @@ const deviceId = `nika:${nika.id}`;
   await until(() => nika.got.some((message) => message.t === 'door' && message.visit === 'v2'), 'the ring without its snapshot');
   assert.equal((nika.got.find((message) => message.visit === 'v2') as Message).snapshot, undefined);
   assert.ok(lines.some((line) => /Калитка goes to NIKA without its snapshot: the snapshot is 200 KB/.test(line)), 'said why');
+}
+
+// ---- «What NIKA may ask VION» saved by an older plugin: a command that only reads is added, one that gives waits
+{
+  const { plugin, values, lines } = host({ commands: ['screen_time_status', 'screen_time_report', 'screen_time_extend', 'screen_time_until'] });
+  await plugin.start();
+  assert.deepEqual(values.commands, [
+    'screen_time_status',
+    'screen_time_report',
+    'screen_time_extend',
+    'screen_time_until',
+    'care_overview',
+    'care_status',
+    'care_look',
+    'care_report',
+    'door_visits',
+    'door_visit',
+    'door_clip',
+  ]);
+  assert.ok(lines.some((line) => line.includes('new commands') && line.includes('door_visits')), 'said in the log');
+  assert.deepEqual(values._commandsKnown, COMMAND_NAMES);
+  // a parent turns one off: it stays off when the plugin starts again
+  values.commands = (values.commands as string[]).filter((name) => name !== 'door_clip');
+  plugin.stop();
+  const again = host({ ...values });
+  await again.plugin.start();
+  assert.ok(!(again.values.commands as string[]).includes('door_clip'), 'turned off stays off');
+  assert.ok(!(again.values.commands as string[]).includes('care_set'), 'one that gives is not added');
+  again.plugin.stop();
+  // nothing saved: every command, as before
+  const fresh = host();
+  await fresh.plugin.start();
+  assert.equal(fresh.values.commands, undefined);
+  fresh.plugin.stop();
 }
 
 // ---- a restart keeps NIKA, the journal and what waits

@@ -54,5 +54,8 @@
   "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.": "Проверка её голоса для двери: она синтезирует вашу фразу для панели (8 кГц); видно, сколько секунд звука и за сколько он сделан. Ничего не проигрывается.",
   "Question": "Вопрос",
   "What a visitor says at the door.": "Что говорит посетитель у двери.",
-  "What the agent says at the door.": "Что агент говорит у двери."
+  "What the agent says at the door.": "Что агент говорит у двери.",
+  "Visits at the door: the list": "Визиты у двери: список",
+  "Visits at the door: one with what was said": "Визиты у двери: один, с разговором",
+  "Visits at the door: the file of a visit": "Визиты у двери: файл визита"
 }
