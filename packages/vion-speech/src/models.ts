@@ -28,11 +28,13 @@ export const PACKS = {
   ttsRu: { id: 'tts-ru-denis', file: 'tts-ru-denis.tar.gz', size: 58356680, sha256: '9e5a5b2b8fb3784070f8726025c42d456044a441098f874e0ccfd0b19c426700' },
   ttsEn: { id: 'tts-en-kristin', file: 'tts-en-kristin.tar.gz', size: 58434731, sha256: '903eddcb62662c1cdb5e81304d696296a3fec58614070f765a1d052cb265afc5' },
   ttsDe: { id: 'tts-de-thorsten', file: 'tts-de-thorsten.tar.gz', size: 58384305, sha256: '22939fc145e7929f89148aa96d1263ef890e42aedd3c48725402a0d50f37e292' },
+  // GigaAM v3 RNN-T as sherpa-onnx exports it (sherpa-onnx-nemo-transducer-giga-am-v3-russian-2025-12-16), its files
+  // at the top of the archive as the store unpacks them
   sttRu: {
-    id: 'stt-ru-zipformer-small',
-    file: 'stt-ru-zipformer-small.tar.gz',
-    size: 20990579,
-    sha256: '9c31f8337a1e2d2f86dfe94c47732dcf13421b97c76b62605de6ab70f87a62e0',
+    id: 'stt-ru-gigaam-v3',
+    file: 'stt-ru-gigaam-v3.tar.gz',
+    size: 163239988,
+    sha256: '5a5a413271d36cee21534e38e3fce3b973b48e4b391c87c205514bb6d3b0b9e7',
   },
   sttWhisper: { id: 'stt-whisper-base', file: 'stt-whisper-base.tar.gz', size: 93529406, sha256: 'd28916d9f0de09fdcc91d4f77fd0e295740dd5cd88d54e9f5c3494d614ea395c' },
 } satisfies Record<string, ModelPack>;

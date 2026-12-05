@@ -1,6 +1,7 @@
 // The engine over a fake sherpa-onnx: a voice activity that outlives the int32 counters of the native one, a model
 // kept loaded while it works. Run: npx tsx spec/engine.spec.ts
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 
 import { SherpaEngine } from '../src/engine.js';
 import { Hearing } from '../src/listen.js';
@@ -186,6 +187,31 @@ test('a model is not let go while a recognition runs on it, and is once the last
   assert.equal(s.loads(), 2, 'loaded again after it was let go');
   s.decodings[2]();
   assert.equal(await third, 'привет');
+});
+
+test('Russian is read by GigaAM v3 from its own pack: a NeMo transducer on 64 mel bands, its own file names', async () => {
+  const asked: { pack?: string; config?: any } = {};
+  const engine = new SherpaEngine(
+    { ensure: async (pack: { id: string }) => ((asked.pack = pack.id), `/m/${pack.id}`) } as unknown as ModelStore,
+    () => {},
+    () => ({
+      OfflineRecognizer: {
+        createAsync: async (config: unknown) => {
+          asked.config = config;
+          return { createStream: () => ({ acceptWaveform: () => {} }), decodeAsync: async () => ({ text: ' ника передай привет ' }) };
+        },
+      },
+    }),
+  );
+  assert.equal(await engine.transcribe(new Float32Array(16), 'ru'), 'ника передай привет');
+  assert.equal(asked.pack, 'stt-ru-gigaam-v3');
+  assert.equal(asked.config.featConfig.featureDim, 64);
+  assert.equal(asked.config.modelConfig.modelType, 'nemo_transducer');
+  assert.deepEqual(asked.config.modelConfig.transducer, {
+    encoder: join('/m/stt-ru-gigaam-v3', 'encoder.int8.onnx'),
+    decoder: join('/m/stt-ru-gigaam-v3', 'decoder.onnx'),
+    joiner: join('/m/stt-ru-gigaam-v3', 'joiner.onnx'),
+  });
 });
 
 void runTests();

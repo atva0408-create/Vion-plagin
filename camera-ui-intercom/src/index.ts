@@ -12,7 +12,7 @@ import { rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { API_EVENT, BasePlugin, DoorbellTrigger, LockControl, LockState, SensorType, Severity } from '@camera.ui/sdk';
-import { CameraSpeaker, LANGUAGE_NAMES, ModelStore, SherpaEngine, serverTimeZone, speakerProblem, systemClock } from '@vionvision/speech';
+import { CameraSpeaker, LANGUAGE_NAMES, ModelStore, PACKS, SherpaEngine, VOICES, serverTimeZone, speakerProblem, systemClock } from '@vionvision/speech';
 
 import { IntercomError, asActor, needAdmin } from './access.js';
 import { ownerText, ownerTexts } from './agent/summary.js';
@@ -144,6 +144,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   private store: Store;
   private intercom: Intercom;
   private catalog: ProfileCatalog;
+  private models: ModelStore;
   private engine: SherpaEngine;
   private phrases: PhraseCache;
   private nikaDoors: Promise<void> = Promise.resolve();
@@ -169,9 +170,9 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     const version = pluginVersion();
     this.catalog = new ProfileCatalog(shippedDir('profiles', 'dahua-vto.json'), join(api.storagePath, 'profiles'), version, undefined, (m) => this.logger.log(m));
     this.catalog.load();
-    const models = new ModelStore(join(api.storagePath, 'speech-models'), undefined, (m) => this.logger.log(m));
+    this.models = new ModelStore(join(api.storagePath, 'speech-models'), undefined, (m) => this.logger.log(m));
     this.engine = new SherpaEngine(
-      models,
+      this.models,
       (message) => this.logger.debug(message),
       () => nativeRequire('sherpa-onnx-node'),
     );
@@ -474,10 +475,24 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
       if (type === 'assistantModelChanged') void this.refreshAccess();
     });
     await this.syncPanels();
+    this.prepareSpeech();
     this.tickTimer = setInterval(() => void this.tick(), TICK_MS);
     void this.refreshCatalog();
     void this.refreshPlan();
     void this.refreshUsers();
+  }
+
+  /**
+   * The agent's recognizer and voice are fetched at start, not at the first visitor: the Russian recognizer is 163 MB
+   * (GigaAM v3), and the first visitor after an install or an update would speak to an agent that hears nothing until
+   * it arrives. Only one fetch of a pack runs at a time (ModelStore), a visit that needs it meanwhile waits for it.
+   */
+  private prepareSpeech(): void {
+    if (!this.intercom.settings().agent.enabled) return;
+    const language = this.language();
+    for (const pack of [language === 'ru' ? PACKS.sttRu : PACKS.sttWhisper, VOICES[language].pack]) {
+      this.models.ensure(pack).catch((error: Error) => this.logger.warn(`the speech model ${pack.id}: ${error.message}`));
+    }
   }
 
   private async stop(): Promise<void> {

@@ -112,13 +112,16 @@ export class SherpaEngine implements SpeechEngine {
     const load = async () => {
       const feat = { sampleRate: LISTEN_RATE, featureDim: 80 };
       if (language === 'ru') {
+        // GigaAM v3 (NeMo RNN-T, 64 mel bands), not the small zipformer: on a door panel's sound (8 kHz G.711) the
+        // zipformer got 25–29 % of the words wrong and read «Ника, передай привет» as «никак передай привет»; GigaAM
+        // 10–14 %, and that phrase right (2026-12-05, phrases made like the panel's sound and the visit of 19:01)
         const dir = await this.store.ensure(PACKS.sttRu);
         return this.lib().OfflineRecognizer.createAsync({
-          featConfig: feat,
+          featConfig: { sampleRate: LISTEN_RATE, featureDim: 64 },
           modelConfig: {
-            transducer: { encoder: join(dir, 'encoder.int8.onnx'), decoder: join(dir, 'decoder.int8.onnx'), joiner: join(dir, 'joiner.int8.onnx') },
+            transducer: { encoder: join(dir, 'encoder.int8.onnx'), decoder: join(dir, 'decoder.onnx'), joiner: join(dir, 'joiner.onnx') },
             tokens: join(dir, 'tokens.txt'),
-            modelType: 'transducer',
+            modelType: 'nemo_transducer',
             numThreads: THREADS,
             provider: 'cpu',
           },
