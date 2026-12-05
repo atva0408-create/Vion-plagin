@@ -70,6 +70,8 @@ export type AgentAction =
 
 export interface AgentReply {
   say?: string;
+  /** `say` is the owner's own words, as typed: a voice that checks the agent's phrases must not change them */
+  owner?: boolean;
   actions: AgentAction[];
   /** listen for the visitor after the phrase */
   listen: boolean;
@@ -264,7 +266,7 @@ export class DoorAgent {
     this.transcript.push({ at: this.world.clock.now(), from: 'owner', text, userId });
     if (this.phase === 'owner') this.phase = 'talk';
     // the owner's words, said as typed: they decide what the visitor hears; the transcript keeps them as the owner's
-    return { say: text, actions: [], listen: true };
+    return { say: text, owner: true, actions: [], listen: true };
   }
 
   /** The owner did not answer the question in time. */

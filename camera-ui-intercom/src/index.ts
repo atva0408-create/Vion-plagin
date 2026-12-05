@@ -44,6 +44,7 @@ import type {
   SensorLike,
 } from '@camera.ui/sdk';
 import type { Audio, Language } from '@vionvision/speech';
+import type { PhrasePurpose } from './agent/conversation.js';
 import type { Ask } from './agent/dialog.js';
 import type { DoorNotice, DoorResult, IntercomHost, NvrPort, PanelPort } from './intercom.js';
 import type { PanelWorld } from './inputs.js';
@@ -161,7 +162,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     );
     this.phrases = new PhraseCache(
       this.engine,
-      (text, language) => this.nikaVoice(text, language),
+      (text, language, purpose) => this.nikaVoice(text, language, purpose),
       (message) => this.logger.warn(message),
     );
     this.intercom = new Intercom(this.host(version));
@@ -255,10 +256,10 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   }
 
   /** A phrase of the agent in NIKA's voice, at the panel's 8 kHz; fails when her plugin or she cannot say it now. */
-  private async nikaVoice(text: string, language: Language): Promise<Audio> {
+  private async nikaVoice(text: string, language: Language, purpose: PhrasePurpose): Promise<Audio> {
     const nika = (await this.api.coreManager.connectToPlugin(NIKA_PLUGIN).catch(() => undefined)) as Record<string, any> | undefined;
     if (!nika) throw new Error('the NIKA plugin is not installed');
-    const said = (await nika.nikaSpeak({ text, language, rate: 8000, purpose: 'door' })) as { ok: boolean; rate?: number; pcm?: Uint8Array; reason?: string } | undefined;
+    const said = (await nika.nikaSpeak({ text, language, rate: 8000, purpose })) as { ok: boolean; rate?: number; pcm?: Uint8Array; reason?: string } | undefined;
     if (!said?.ok || !said.pcm || !said.rate) throw new Error(said?.reason ?? 'no answer');
     return pcmAudio(said.pcm, said.rate);
   }

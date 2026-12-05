@@ -1,3 +1,7 @@
+## [0.3.1]
+
+- A request to NIKA's model says what it is for (`purpose`: the door agent's turn, the owner's words retold, the visit summary, a picture described, or anything else), so her door rule touches the agent's turns only; her voice takes the owner's words as the owner's (DOOR.md 3, 4)
+
 ## [0.3.0]
 
 - NIKA at the door (DOOR.md): a NIKA whose hello says she serves `llm` gives her model to VION's assistant, so the intercom's door agent can think with it; one that serves `tts` gives her voice for the agent's phrases at a panel. Her model gets the request as it is — no memory, character or home of hers, nothing kept

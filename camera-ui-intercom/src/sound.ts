@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { EnergyVoiceActivity, Hearing, LISTEN_RATE, listenToCamera, louder } from '@vionvision/speech';
 
 import type { Audio, CameraSpeaker, Clock, Language, ListenCamera, SpeechEngine, VoiceActivity } from '@vionvision/speech';
-import type { ConversationIO } from './agent/conversation.js';
+import type { ConversationIO, PhrasePurpose } from './agent/conversation.js';
 import type { AgentVoice } from './settings.js';
 import type { SipCall } from './sip/server.js';
 
@@ -28,7 +28,7 @@ const NIKA_TIMEOUT_MS = 7_000;
 const NIKA_PAUSE_MS = 60_000;
 
 /** A phrase in NIKA's voice (her plugin, DOOR.md 4); fails when she cannot say it now. */
-export type NikaVoice = (text: string, language: Language) => Promise<Audio>;
+export type NikaVoice = (text: string, language: Language, purpose: PhrasePurpose) => Promise<Audio>;
 
 /** Her sound as her plugin gives it, PCM s16le mono, as samples. Read byte by byte: the RPC may hand a view at an odd offset. */
 export function pcmAudio(pcm: Uint8Array, sampleRate: number): Audio {
@@ -59,13 +59,14 @@ export class PhraseCache {
     },
   ) {}
 
-  get(text: string, language: Language, speed: number, voice: AgentVoice = 'vion'): Promise<Audio> {
+  get(text: string, language: Language, speed: number, voice: AgentVoice = 'vion', purpose: PhrasePurpose = 'door'): Promise<Audio> {
     const nika = this.nika;
-    // her voice has no speed of its own: the key leaves it out
-    const herKey = `nika\u0000${language}\u0000${text}`;
+    // her voice has no speed of its own: the key leaves it out; her check of the agent's words may change a phrase the
+    // owner's words leave as they are, so the two are kept apart
+    const herKey = `nika\u0000${purpose}\u0000${language}\u0000${text}`;
     // a phrase of hers already made is said in her voice even while she is not asked
     if (voice === 'nika' && nika && (this.entries.has(herKey) || this.timing.now() >= this.nikaPausedUntil)) {
-      return this.kept(herKey, () => this.inTime(nika(text, language))).catch((error: unknown) => {
+      return this.kept(herKey, () => this.inTime(nika(text, language, purpose))).catch((error: unknown) => {
         this.nikaPausedUntil = this.timing.now() + this.timing.nikaPauseMs;
         const why = error instanceof Error ? error.message : String(error);
         this.warn(`NIKA's voice: ${why}; the agent speaks in the server's voice for ${Math.round(this.timing.nikaPauseMs / 1000)} s`);
@@ -114,8 +115,8 @@ export interface PanelSound {
 
 export function panelSound(s: PanelSound): ConversationIO {
   return {
-    prepare: async (text) => {
-      const audio = await s.cache.get(text, s.language(), s.speed(), s.voice?.());
+    prepare: async (text, purpose) => {
+      const audio = await s.cache.get(text, s.language(), s.speed(), s.voice?.(), purpose);
       return {
         durationMs: Math.round((audio.samples.length / audio.sampleRate) * 1000),
         play: () => s.speaker.speak(audio.samples, audio.sampleRate),
@@ -156,8 +157,8 @@ export function sipSound(s: SipSound): ConversationIO {
     return call;
   };
   return {
-    prepare: async (text) => {
-      const audio = await s.cache.get(text, s.language(), s.speed(), s.voice?.());
+    prepare: async (text, purpose) => {
+      const audio = await s.cache.get(text, s.language(), s.speed(), s.voice?.(), purpose);
       return {
         durationMs: Math.round((audio.samples.length / audio.sampleRate) * 1000),
         play: async () => {

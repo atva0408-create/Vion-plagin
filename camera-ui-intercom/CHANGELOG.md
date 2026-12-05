@@ -1,3 +1,7 @@
+## [0.2.9]
+
+- The owner's words for the visitor (typed in the call card, or retold by the model) go to NIKA's voice marked as the owner's: her check of the agent's phrases («nothing more than needed») leaves them as written. Her phrases of the owner's words and of the agent's are kept apart
+
 ## [0.2.8]
 
 - After a visit ended NIKA hears what it came to: the owners' title and summary of the visit (who came and what they wanted), who was recognized and whether the visitor said anything — for «NIKA, who came?». The end itself does not wait for the summary

@@ -1,3 +1,7 @@
+## [0.2.9]
+
+- Die Worte des Besitzers für den Besucher (in der Anrufkarte geschrieben oder vom Modell nacherzählt) gehen als Worte des Besitzers markiert an NIKAs Stimme: Ihre Prüfung der Sätze des Agenten («nichts mehr als nötig») lässt sie, wie sie geschrieben sind. Ihre Sätze der Worte des Besitzers und des Agenten werden getrennt gehalten
+
 ## [0.2.8]
 
 - Nach einem Besuch erfährt NIKA, wie er ausging: Titel und Zusammenfassung des Besuchs für die Besitzer (wer kam und was er wollte), wer erkannt wurde und ob der Besucher etwas gesagt hat — für «NIKA, wer war da?». Das Ende selbst wartet nicht auf die Zusammenfassung

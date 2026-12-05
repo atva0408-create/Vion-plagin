@@ -17,6 +17,7 @@ import { placeOf } from '../src/place.js';
 import { asActor } from '../src/access.js';
 import { Store } from '../src/store.js';
 import { callTool } from '../src/tools.js';
+import { purposeOf } from '../../camera-ui-nika/src/door.js';
 
 import type { AssistantToolContext, Notification } from '@camera.ui/sdk';
 import type { VoiceActivity } from '@vionvision/speech';
@@ -549,6 +550,43 @@ test("a visitor the household knows by face: no request to the model carries the
   assert.match(visit.title ?? '', /^Виолетта/, 'the owners read who came');
   const told = w.house.find((notice) => notice.kind === 'summary');
   assert.deepEqual([told?.who, told?.spoke, told?.title], [['Виолетта'], true, visit.title], 'the house hears who came and that they spoke');
+});
+
+test("the owner's words retold for the visitor: the model is asked as for the owner's words, the voice says them as the owner's", async () => {
+  const w = new World();
+  const asked: string[] = [];
+  w.host.ask = () => async (request) => {
+    asked.push(request.system ?? '');
+    return { ok: true, text: '', json: { say: 'Оставьте, пожалуйста, посылку у двери квартиры.' }, usage: { promptTokens: 0, completionTokens: 0 } };
+  };
+  const prepared: [string, string | undefined][] = [];
+  const port = w.host.port.bind(w.host);
+  w.host.port = (panel) => {
+    const real = port(panel)!;
+    return {
+      ...real,
+      sound: () => ({
+        ...real.sound(),
+        prepare: async (text, purpose) => ((prepared.push([text, purpose]), { durationMs: 500, play: async () => ({ status: 'spoken' }) })),
+        // a microphone that hears nothing: the agent stays in the call for the owner's words
+        listen: async () => ({ hearing: new Hearing(new OneUtterance(), w.clock), ended: new Promise<undefined>(() => undefined), stop: () => undefined }),
+      }),
+    };
+  };
+  w.intercom.press('gate');
+  await w.pass(100);
+  await w.intercom.sayInCall(admin, w.callId(), 'пусть оставит у двери квартиры', false);
+  await w.pass(3_000);
+  const retell = asked.find((system) => system.startsWith('Retell'));
+  assert.ok(retell, `the retelling was asked: ${JSON.stringify(asked)}`);
+  assert.equal(purposeOf({ system: [retell] }), 'owner');
+  assert.deepEqual(
+    prepared.find(([text]) => text.startsWith('Оставьте, пожалуйста')),
+    ['Оставьте, пожалуйста, посылку у двери квартиры.', 'owner'],
+  );
+  assert.ok(prepared.filter(([, purpose]) => purpose === 'door').length > 0, "the agent's greeting is the door's");
+  w.intercom.hangUpCall(admin, w.callId());
+  await w.pass(1_000);
 });
 
 test('a code typed with no call is no visit for the house', async () => {

@@ -47,12 +47,14 @@ class Rig {
   clock = new FakeClock(NOW);
   hearing = new Hearing(new FakeVad(), this.clock);
   said: string[] = [];
+  /** whose words each phrase was prepared as */
+  purposes: (string | undefined)[] = [];
   actions: AgentAction[] = [];
   voicemails: Float32Array[] = [];
   private texts: string[] = [];
   io: ConversationIO = {
-    prepare: async (text) => ({
-      durationMs: 1_000,
+    prepare: async (text, purpose) => ({
+      durationMs: (this.purposes.push(purpose), 1_000),
       play: async (): Promise<SpeakResult> => {
         this.said.push(text);
         return { status: 'spoken' };
@@ -270,6 +272,9 @@ test("the owner's words are said between the visitor's phrases; a take-over stop
   conversation.ownerSays('Спущусь через минуту', 'u1');
   await rig.pass(2_000);
   assert.equal(rig.said.at(-1), 'Спущусь через минуту');
+  // the owner's words go to the voice as the owner's: a voice that checks the agent's phrases leaves them as typed
+  assert.equal(rig.purposes.at(-1), 'owner');
+  assert.deepEqual([...new Set(rig.purposes.slice(0, -1))], ['door'], "the agent's own phrases are the door's");
   const count = rig.said.length;
   conversation.stop('taken_over');
   assert.equal(await run, 'taken_over');

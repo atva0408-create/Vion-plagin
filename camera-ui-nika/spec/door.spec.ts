@@ -5,7 +5,7 @@
 // Run: npx tsx spec/door.spec.ts
 import assert from 'node:assert/strict';
 
-import { doorMessage, generate, modelIdOf, modelSpecs, synthesize } from '../src/door.js';
+import { doorMessage, generate, modelIdOf, modelSpecs, purposeOf, synthesize } from '../src/door.js';
 import { FakeNika } from './fake-nika.js';
 import { NikaLink } from '../src/link.js';
 import { MAX_LINE, framedBytes, newToken } from '../src/protocol.js';
@@ -111,6 +111,20 @@ test('her answer comes as the chunks of the assistant: the whole text of the ack
   assert.deepEqual(asked?.outputSchema, request().outputSchema);
   assert.equal((asked?.tools as unknown[]).length, 1);
   assert.equal(asked?.timeoutMs, 3000);
+  await done(nika, link);
+});
+
+test("a request says what it is for, so her door rule touches the agent's turns only", async () => {
+  const of = (system: string) => purposeOf({ system: ['VION assistant.', system] });
+  assert.equal(of('You are the voice at the door of a private home, speaking to a visitor.'), 'door');
+  assert.equal(of("Retell the owner's words to a visitor at the door as one short polite phrase in Russian"), 'owner');
+  assert.equal(of('You write for the owners of a home what happened at their door panel "Калитка".'), 'summary');
+  assert.equal(of('Describe in Russian who is at the door in this picture, in one short phrase'), 'describe');
+  assert.equal(of('Ты помощник дома.'), 'chat');
+  let asked: Message | undefined;
+  const { nika, link } = await connected({ serves: ['llm'], llm: LLM, door: { llm: (m) => ((asked = m), [{ t: 'ack', ok: true, text: '{"say": "Да"}' }]) } });
+  await chunksOf(generate(link, request({ system: ["Retell the owner's words to a visitor at the door as one phrase."] }), { language: 'ru', timeoutMs: 3000 }));
+  assert.equal(asked?.purpose, 'owner');
   await done(nika, link);
 });
 

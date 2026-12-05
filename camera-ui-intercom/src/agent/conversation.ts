@@ -23,9 +23,12 @@ export interface PreparedPhrase {
   play(): Promise<SpeakResult>;
 }
 
+/** whose words a phrase is: the agent's, or the owner's said as typed (NIKA checks only the agent's: DOOR.md 4) */
+export type PhrasePurpose = 'door' | 'owner';
+
 export interface ConversationIO {
   /** synthesizes the phrase; it is said by `play()` */
-  prepare(text: string): Promise<PreparedPhrase>;
+  prepare(text: string, purpose?: PhrasePurpose): Promise<PreparedPhrase>;
   /** opens the microphone */
   listen(): Promise<{ hearing: Hearing; ended: Promise<string | undefined>; stop(): void }>;
   transcribe(samples: Float32Array): Promise<string>;
@@ -125,7 +128,7 @@ export class Conversation {
   private async say(reply: AgentReply, hearing: Hearing | undefined): Promise<void> {
     for (const action of reply.actions) this.hooks.action(action);
     if (!reply.say || this.stopped) return;
-    const phrase = await this.io.prepare(reply.say);
+    const phrase = await this.io.prepare(reply.say, reply.owner ? 'owner' : 'door');
     // deaf from now until the phrase and its echo are over
     hearing?.deafUntil(this.clock.now() + phrase.durationMs + 1_000 + this.timing.tailMs);
     const result = await phrase.play();

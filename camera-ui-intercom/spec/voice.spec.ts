@@ -18,7 +18,7 @@ const serverVoice = (text: string): Audio => ({ samples: Float32Array.of(text.le
 const herVoice = (text: string): Audio => ({ samples: Float32Array.of(-text.length), sampleRate: 8000 });
 
 function rig(nikaFails = () => false, timing?: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number }, nikaHangs = () => false) {
-  const asked = { server: [] as string[], nika: [] as string[] };
+  const asked = { server: [] as string[], nika: [] as string[], purposes: [] as string[] };
   const warnings: string[] = [];
   const engine = {
     synthesize: async (text: string) => {
@@ -28,8 +28,9 @@ function rig(nikaFails = () => false, timing?: { nikaTimeoutMs: number; nikaPaus
   } as unknown as SpeechEngine;
   const cache = new PhraseCache(
     engine,
-    async (text) => {
+    async (text, _language, purpose) => {
       asked.nika.push(text);
+      asked.purposes.push(purpose);
       if (nikaHangs()) return new Promise<Audio>(() => undefined);
       if (nikaFails()) throw new Error('offline');
       return herVoice(text);
@@ -101,7 +102,22 @@ test("a panel's sound and a SIP call's sound speak in the voice the setting give
   await panel().prepare('Ой');
   await sip.prepare('Ага');
   await panel({ voice: undefined }).prepare('Эх');
-  assert.deepEqual(asked, { nika: ['Да', 'Нет'], server: ['Ой', 'Ага', 'Эх'] });
+  assert.deepEqual(asked, { nika: ['Да', 'Нет'], server: ['Ой', 'Ага', 'Эх'], purposes: ['door', 'door'] });
+});
+
+test("the owner's words go to her as the owner's, and are kept apart from the agent's same words", async () => {
+  const common = { engine: {} as SpeechEngine, clock: new FakeClock(0), language: () => 'ru' as const, speed: () => 1, voice: () => 'nika' as const };
+  const ios = {
+    panel: (cache: PhraseCache) => panelSound({ ...common, cache, camera: {} as never, speaker: {} as never, ffmpegPath: async () => 'ffmpeg' }),
+    sip: (cache: PhraseCache) => sipSound({ ...common, cache, call: () => undefined }),
+  };
+  for (const [name, io] of Object.entries(ios)) {
+    const { cache, asked } = rig();
+    await io(cache).prepare('Оставьте у двери квартиры', 'owner');
+    await io(cache).prepare('Оставьте у двери квартиры', 'door');
+    await io(cache).prepare('Минуту');
+    assert.deepEqual(asked.purposes, ['owner', 'door', 'door'], `${name}: the owner's, then the agent's same words, then no purpose: the agent's`);
+  }
 });
 
 test('her sound: PCM s16le read right from a view at an odd offset, as the RPC may hand it', () => {

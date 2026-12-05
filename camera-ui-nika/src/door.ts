@@ -42,6 +42,25 @@ export function linkOfModel(links: Iterable<NikaLink>, modelId: string): NikaLin
   return undefined;
 }
 
+/**
+ * What a request to her model is for (DOOR.md 3): NIKA applies her door rule («nothing more than needed») to the
+ * agent's turns only, never to the owner's words. The host's request carries no mark of its own, so the requests of
+ * VION's intercom are told by their system prompt; its spec/purpose.spec.ts pins these phrases to its real prompts.
+ */
+export type LlmPurpose = 'door' | 'owner' | 'summary' | 'describe' | 'chat';
+
+export const PURPOSE_MARKS: readonly (readonly [LlmPurpose, string])[] = [
+  ['door', 'the voice at the door of a private home'],
+  ['owner', "Retell the owner's words to a visitor at the door"],
+  ['summary', 'what happened at their door panel'],
+  ['describe', 'who is at the door in this picture'],
+];
+
+export function purposeOf(request: Pick<AssistantModelRequest, 'system'>): LlmPurpose {
+  const system = request.system.join('\n');
+  return PURPOSE_MARKS.find(([, mark]) => system.includes(mark))?.[0] ?? 'chat';
+}
+
 function toolCallsOf(value: unknown): AssistantModelToolCall[] {
   if (!Array.isArray(value)) return [];
   const calls: AssistantModelToolCall[] = [];
@@ -69,6 +88,7 @@ function refusalOf(answer: Message): string {
 export async function *generate(link: NikaLink, request: AssistantModelRequest, ctx: AssistantModelContext): AsyncGenerator<AssistantModelChunk> {
   const message: Message = {
     t: 'llm',
+    purpose: purposeOf(request),
     language: ctx.language,
     timeoutMs: ctx.timeoutMs,
     system: request.system,
@@ -109,7 +129,8 @@ export interface SpeakRequest {
   language: string;
   /** 8000 for a door panel (its speaker is 8 kHz), 16000 otherwise */
   rate?: number;
-  purpose?: 'door' | 'notice';
+  /** door: the agent's phrase (she checks it); owner: the owner's words said as typed (she leaves them); notice: in the house */
+  purpose?: 'door' | 'owner' | 'notice';
 }
 
 export interface Speech {

@@ -1,3 +1,7 @@
+## [0.3.1]
+
+- Eine Anfrage an NIKAs Modell sagt, wofür sie ist (`purpose`: Zug des Türagenten, nacherzählte Worte des Besitzers, Zusammenfassung des Besuchs, beschriebenes Bild oder anderes), damit ihre Türregel nur die Züge des Agenten betrifft; ihre Stimme bekommt die Worte des Besitzers als solche (DOOR.md 3, 4)
+
 ## [0.3.0]
 
 - NIKA an der Tür (DOOR.md): Eine NIKA, deren Hello sagt, dass sie `llm` bedient, gibt ihr Modell an VIONs Assistenten — der Türagent der Gegensprechanlage kann damit denken; eine, die `tts` bedient, gibt ihre Stimme für die Sätze des Agenten an einer Sprechstelle. Ihr Modell bekommt die Anfrage, wie sie ist — ohne ihr Gedächtnis, ihren Charakter und ihr Zuhause, nichts wird gespeichert
