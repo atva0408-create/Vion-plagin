@@ -610,9 +610,18 @@ const deviceId = `nika:${nika.id}`;
     { deviceId: 'nika:nika-care', ok: true },
     { deviceId: 'nika:other', ok: false, error: 'NIKA is not connected' },
   ]);
+  // nor the intercom's ring: the door event `ring` reached her and she announces it herself
+  const ring = { title: 'Звонок: Вызывная панель', body: 'Незнакомый посетитель', tag: 'intercom:c1', data: { kind: 'intercom.call', callId: 'c1' } };
+  assert.deepEqual(await fourth.sendNotification(['nika:nika-care', 'nika:other'], ring), [
+    { deviceId: 'nika:nika-care', ok: true },
+    { deviceId: 'nika:other', ok: false, error: 'NIKA is not connected' },
+  ]);
   await sleep(100);
   assert.equal(carer.got.filter((message) => message.t === 'notify').length, 0);
-  // another notice is said as before
+  // another notice is said as before, one of the intercom's own too (a panel offline: no door event says it)
+  await fourth.sendNotification(['nika:nika-care'], { title: 'Вызывная панель не отвечает', tag: 'intercom-offline:p1', data: { kind: 'intercom.offline' } });
+  await until(() => carer.got.some((message) => message.t === 'notify'), 'the intercom notice said');
+  carer.got.length = 0;
   await fourth.sendNotification(['nika:nika-care'], { title: 'Кто-то у двери' });
   await until(() => carer.got.some((message) => message.t === 'notify'), 'a notice said');
 

@@ -925,8 +925,10 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     // the server's notices about itself are for the screen of who looks after it, not for the room
     if (SERVER_NOTICES.some((prefix) => (n.tag ?? '').startsWith(prefix))) return answered(deviceIds.map((deviceId) => ({ deviceId, ok: true })));
     // a care alarm reached every connected NIKA as a `care` message already, with what her scenario needs to act on it:
-    // said here as well it would sound twice. One that is not connected got nothing, and VION is told so
-    if ((n.tag ?? '').startsWith('care:')) {
+    // said here as well it would sound twice. So did the intercom's ring, as the door event `ring` she announces herself
+    // («Кто-то звонит в домофон»; with «Звонок: Вызывная панель» after it she said two phrases in a row, 2026-12-05
+    // 19:13). One that is not connected got nothing, and VION is told so
+    if ((n.tag ?? '').startsWith('care:') || n.data?.kind === 'intercom.call') {
       return answered(
         deviceIds.map((deviceId) =>
           this.links.get(deviceId.slice(DEVICE_PREFIX.length))?.online ? { deviceId, ok: true } : { deviceId, ok: false, error: 'NIKA is not connected' },

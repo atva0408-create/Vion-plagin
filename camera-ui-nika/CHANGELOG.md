@@ -1,3 +1,7 @@
+## [0.4.2]
+
+- NIKA no longer says the intercom's ring notice («Звонок: Вызывная панель. Незнакомый посетитель») when she is connected: the door event `ring` reached her and she announces the ring herself, so two phrases sounded in a row. A NIKA that is not connected tells VION so, and VION sends the notice another way. The intercom's other notices (a panel offline, a call answered by the agent) she says as before
+
 ## [0.4.1]
 
 - Commands added by a newer plugin reach NIKA although «What NIKA may ask VION» was saved before them: one that only reads is added to the choice (and said in the log), one that gives something waits for a parent to tick it. The choice is kept as a list, so every later command stayed off on a VION that had saved it once: NIKA got 4 commands of 13, the door visits among those she never got
