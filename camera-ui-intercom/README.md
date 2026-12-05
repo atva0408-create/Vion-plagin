@@ -39,17 +39,17 @@ A driver panel gets its own doorbell and a lock per door on its camera: automati
 
 - A camera of the panel in VION with the intercom turned on for it (the wizard on the Intercom page does both).
 - For the agent and talking: a speaker and a talk channel in the camera's stream. Without them the panel rings, shows video and opens, and the agent stays silent.
-- For phrases written by the model: allow the intercom in Settings, Assistant. The text of the conversation goes to the model; if it runs in the cloud, the text goes there. The sound never leaves the server.
+- For phrases written by the model: allow the intercom in Settings, Assistant. The text of the conversation goes to the model; if it runs in the cloud, the text goes there. The sound does not go to the model.
 - For the agent in NIKA's voice: the NIKA plugin with a NIKA that gives her voice, and «Voice of the agent: NIKA» in the settings. While she cannot speak, the agent speaks in the server's voice.
 - The speech models are downloaded from the VION models server the first time the agent speaks or listens: about 60 MB per language for the voice and 21 MB (Russian) or 94 MB (English, German) for recognition.
 
 ## Privacy and law
 
-- Speech is recognized on your server. The sound is not kept, except the voice messages "after the signal", which live as long as their visit.
-- With the NIKA plugin, every ring is told to NIKA in your home with its snapshot and who was recognized, so she can show it on a TV; with her voice chosen, the agent's phrases go to her as text to be spoken. The visitor's sound still never leaves the server.
+- Speech is recognized on your server. Each visit is kept as one file, `visit.mp4`: the panel camera's video of the visit with the sound heard at the panel (the visitor, the agent and the owner who took the call by voice: the panel's microphone hears its own speaker). It is made about a minute and a half after the visit ends and lives as long as the visit. A SIP panel's visits have no sound in it. The voice messages "after the signal" are kept too.
+- With the NIKA plugin, every ring is told to NIKA in your home with its snapshot and who was recognized, so she can show it on a TV; with her voice chosen, the agent's phrases go to her as text to be spoken. On request NIKA reads the visits, what was said and the visit's file, to answer «who came», show it on a TV, play it or send it to the one who asked (DOOR.md 5a of the NIKA plugin).
 - The agent never tells a visitor how the household wrote anyone down: a visitor known by face or plate is greeted without a name, and the model of the agent never gets names from the directory. The name goes only to the owners.
 - The greeting says that the conversation is recorded (it can be turned off). Hang a sign "Video and audio recording" at the panel.
-- Visits are kept 90 days by default (setting); deleting a visit deletes its snapshots, conversation and voice message. The video lives as long as the recorder keeps it.
+- Visits are kept 90 days by default (setting); deleting a visit deletes its snapshots, conversation, voice message and its file. The recorder's own video lives as long as the recorder keeps it.
 - For a home this is personal use. Before using face recognition and recorded conversations in an organization (a housing association, an office, a shop), check the consent and notice rules of your country with a lawyer.
 
 ## Good to know

@@ -35,6 +35,7 @@ import type { GrantMode, JournalEntry, PendingGrant } from './grants.js';
 import type { Address, Call, CallResult, LinkHost, PairedNika } from './link.js';
 import type { Message } from './protocol.js';
 import type { Lang } from './texts.js';
+import type { VisitsPort } from './visits.js';
 
 // NIKA, the voice assistant of the home, and VION as one: VION finds every NIKA on the home network, connects her with a
 // code she says aloud, and she says VION's notifications (a child who does not leave the computer); she asks VION for
@@ -51,6 +52,7 @@ export interface StorageValues {
 }
 
 const VOICE_PLUGIN = '@vionvision/camera-ui-voice';
+const INTERCOM_PLUGIN = '@vionvision/camera-ui-intercom';
 const DEVICE_PREFIX = 'nika:';
 const EXPIRE_EVERY_MS = 30_000;
 const SAY_TIMEOUT_MS = 20_000;
@@ -189,7 +191,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
 
   /** What the commands reach: VOICE for the screen time, the core for care. */
   private commandHost(): CommandHost {
-    return { voice: () => this.voice(), care: (request) => this.care(request) };
+    return { voice: () => this.voice(), care: (request) => this.care(request), visits: () => this.visits() };
   }
 
   /**
@@ -199,6 +201,11 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
   protected async care(request: CareRequest): Promise<CareAnswer | undefined> {
     const core = this.api.coreManager as unknown as { care?: (request: CareRequest) => Promise<CareAnswer> };
     return typeof core.care === 'function' ? core.care(request) : undefined;
+  }
+
+  /** The intercom's visits for the house (DOOR.md 5a); none while the intercom is not running. */
+  protected async visits(): Promise<VisitsPort | undefined> {
+    return (await this.api.coreManager.connectToPlugin(INTERCOM_PLUGIN).catch(() => undefined)) as VisitsPort | undefined;
   }
 
   /** A care task came to know something (the event `careChanged` of the core): every NIKA that is connected is told. */

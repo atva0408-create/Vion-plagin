@@ -1,7 +1,8 @@
 /**
  * The agent's sound at a panel, from the speech package: phrases synthesized on this server and sent into the panel's
- * talk channel, the panel's microphone opened for the whole conversation, utterances recognized here. The sound of the
- * visitor never leaves the server; only the voice message is kept, as an Opus file of the visit.
+ * talk channel, the panel's microphone opened for the whole conversation, utterances recognized here. The voice message
+ * is kept as an Opus file of the visit; the whole visit is kept as one file by recording.ts (the owner's decision of
+ * 2026-12-05: «в NVR должен сохраниться разговор»), and the house (NIKA) may fetch it (DOOR.md 5a of the NIKA plugin).
  *
  * Phrases the agent says often (the greeting, "one moment", "please repeat") are kept synthesized, so the first phrase
  * after "the agent answers" does not wait for the synthesis (ТЗ 6.10).

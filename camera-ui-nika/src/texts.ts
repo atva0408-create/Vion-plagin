@@ -39,6 +39,13 @@ interface Texts {
   careNeeds: string;
   careTaskRequired: string;
   careOld: string;
+  /** the visits of the intercom (visits.ts) */
+  intercomMissing: string;
+  intercomOld: string;
+  visitRequired: string;
+  timeFormat: string;
+  limitRange: string;
+  variantChoice: string;
   /** her model or her voice was asked while no NIKA that serves them is connected */
   modelOffline: string;
 }
@@ -82,6 +89,12 @@ const RU: Texts = {
   careNeeds: 'нужны имя ребёнка и камера',
   careTaskRequired: 'нужно назвать задачу присмотра',
   careOld: 'Этот сервер VION ещё не умеет присмотр: его нужно обновить.',
+  intercomMissing: 'Домофон VION не установлен или не запущен: визиты хранит он.',
+  intercomOld: 'Домофон VION ещё не отдаёт визиты: его нужно обновить.',
+  visitRequired: 'Нужен номер визита.',
+  timeFormat: 'Время — в формате ISO 8601 со смещением, например 2026-12-05T15:00:00+03:00.',
+  limitRange: 'Визитов — от 1 до 50.',
+  variantChoice: 'Вариант файла — full или small.',
   modelOffline: 'НИКА не подключена или не отдаёт свою модель и голос: VION говорит сам.',
 };
 
@@ -116,6 +129,12 @@ const EN: Texts = {
   careNeeds: 'the name of the child and the camera are needed',
   careTaskRequired: 'the care task must be named',
   careOld: 'This VION server cannot look after yet: it has to be updated.',
+  intercomMissing: 'The VION intercom is not installed or not running: it keeps the visits.',
+  intercomOld: 'The VION intercom does not give visits yet: it has to be updated.',
+  visitRequired: 'The id of a visit is needed.',
+  timeFormat: 'A time as ISO 8601 with an offset, e.g. 2026-12-05T15:00:00+03:00.',
+  limitRange: 'From 1 to 50 visits.',
+  variantChoice: 'The file is full or small.',
   modelOffline: 'NIKA is not connected or gives no model and voice: VION speaks itself.',
 };
 
@@ -150,6 +169,12 @@ const DE: Texts = {
   careNeeds: 'der Name des Kindes und die Kamera fehlen',
   careTaskRequired: 'die Aufsichtsaufgabe muss genannt werden',
   careOld: 'Dieser VION-Server kann noch keine Aufsicht: Er muss aktualisiert werden.',
+  intercomMissing: 'Die VION-Gegensprechanlage ist nicht installiert oder läuft nicht: Sie bewahrt die Besuche.',
+  intercomOld: 'Die VION-Gegensprechanlage gibt noch keine Besuche heraus: Sie muss aktualisiert werden.',
+  visitRequired: 'Die Kennung eines Besuchs fehlt.',
+  timeFormat: 'Eine Zeit im Format ISO 8601 mit Versatz, z. B. 2026-12-05T15:00:00+03:00.',
+  limitRange: 'Von 1 bis 50 Besuche.',
+  variantChoice: 'Die Datei ist full oder small.',
   modelOffline: 'NIKA ist nicht verbunden oder gibt kein Modell und keine Stimme: VION spricht selbst.',
 };
 

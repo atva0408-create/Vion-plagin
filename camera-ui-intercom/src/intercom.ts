@@ -43,7 +43,7 @@ import type { CurrentMode } from './modes.js';
 import type { Route } from './route.js';
 import type { IntercomSettings } from './settings.js';
 import type { VisitPage, VisitQuery, Store } from './store.js';
-import type { GuestCode, Identification, Instruction, ModeId, ModeState, Outcome, Panel, PanelDoor, Person, Visit } from './types.js';
+import type { GuestCode, Identification, Instruction, ModeId, ModeState, Outcome, Panel, PanelDoor, Person, Visit, VisitRecording } from './types.js';
 
 export { ALL_USERS };
 /** Ringing with no agent to take over ends as missed after this. */
@@ -53,6 +53,16 @@ export const ANSWERED_MAX_MS = 10 * 60_000;
 /** The recorder is asked for this many minutes, and again before they run out. */
 const RECORD_MINUTES = 5;
 const RECORD_EVERY_MS = 4 * 60_000;
+/** The sound heard at the panel through the visit, and the visit as one file (VisitRecording), in its folder. */
+export const SOUND_FILE = 'call.aac';
+export const RECORDING_FILE = 'visit.mp4';
+/**
+ * The file of a visit is made this long after it ended: the recorder closes its segment first (a minute by default) and
+ * the export finds only closed ones.
+ */
+export const CLIP_DELAY_MS = 75_000;
+/** The visit's file starts this much before the ring and ends this much after the end. */
+export const CLIP_MARGIN_MS = 2_000;
 /** Faces and plates seen this long before a press count for the visit. */
 const SEEN_BEFORE_MS = 60_000;
 /** "Rang and ran": this many visits with nobody within the window silence the panel for the next while. */
@@ -106,8 +116,13 @@ export interface NvrPort {
  * panel.
  */
 export interface DoorNotice {
-  /** `summary` follows `ended` once the owners' summary is written (the model may take seconds; the end does not wait) */
-  kind: 'ring' | 'answered' | 'ended' | 'summary';
+  /**
+   * `summary` follows `ended` once the owners' summary is written (the model may take seconds; the end does not wait);
+   * `recorded` comes last, when the visit's file is made or could not be: always, so the house never waits for it
+   */
+  kind: 'ring' | 'answered' | 'ended' | 'summary' | 'recorded';
+  /** of `recorded`: what the visit's file holds, or why it is not there */
+  recording?: Omit<VisitRecording, 'file'>;
   visitId: string;
   at: number;
   panel: Panel;
@@ -147,6 +162,10 @@ export interface IntercomHost {
   place?(panel: Panel): string | undefined;
   /** a voice message as a file */
   saveVoicemail(samples: Float32Array, file: string): Promise<void>;
+  /** the panel's sound from now on into `file`, until stopped; undefined when the panel gives no sound to take */
+  recordSound?(panel: Panel, file: string): Promise<SoundRecording | undefined>;
+  /** the visit as one file: the panel camera's recording of the time, with the sound laid in where it began */
+  makeClip?(request: ClipRequest): Promise<Omit<VisitRecording, 'file'>>;
   /** the result of an instruction, posted into the assistant's thread it was made in; false when it could not be */
   postToThread?(threadId: string, userId: string, text: string, visitId: string): Promise<boolean>;
   /** the panels changed: engines and own sensors follow */
@@ -156,6 +175,46 @@ export interface IntercomHost {
   timeZone(): string;
   log(message: string): void;
   warn(message: string): void;
+}
+
+/** The panel's sound being written for a visit (IntercomHost.recordSound). */
+export interface SoundRecording {
+  /** when the sound in the file begins (ms) */
+  startedAt: number;
+  /** ends the sound; how much was written, and why nothing when nothing was */
+  stop(): Promise<{ bytes: number; error?: string }>;
+}
+
+export interface ClipRequest {
+  cameraId: string;
+  fromMs: number;
+  toMs: number;
+  /** the sound of the visit and when it begins; absent when none was written */
+  sound?: { file: string; startedAt: number };
+  /** the file to make */
+  out: string;
+}
+
+/** A visit as the house (NIKA) reads it (DOOR.md 5a). */
+export interface HouseVisit {
+  visit: string;
+  at: string;
+  endedAt?: string;
+  panel: { id: string; name: string };
+  title?: string;
+  summary?: string;
+  who?: string[];
+  outcome?: string;
+  /** what the visit's file holds; null while it is being made (or for a visit from before files were made) */
+  recording: Omit<VisitRecording, 'file'> | null;
+  /** with one visit only: what was said at the door */
+  transcript?: { who: 'visitor' | 'agent' | 'owner'; text: string; at: string }[];
+}
+
+interface StoppedSound {
+  file?: string;
+  startedAt?: number;
+  error?: string;
 }
 
 interface Live {
@@ -184,6 +243,8 @@ interface Live {
   quiet?: boolean;
   /** the recorder is asked again every few minutes while the visit lasts; not a timer of the ringing */
   recordTimer?: unknown;
+  /** the panel's sound being written for the visit's file, from the ring on */
+  sound?: Promise<SoundRecording | undefined>;
   /** the house heard of the ring: its answers and its end follow (a visit over before its ring went says nothing) */
   toldHouse?: boolean;
 }
@@ -524,6 +585,8 @@ export class Intercom {
     const { panel, route: decided } = live;
     const port = this.host.port(panel);
     this.record(live);
+    // a code typed at the keypad is no call: nothing is said at the door to keep
+    if (!live.quiet) this.recordSound(live);
     const snapshot = port ? await this.withTimeout(port.snapshot(), 800).catch(() => undefined) : undefined;
     if (snapshot) void this.keepSnapshot(live, snapshot);
     if (live.call.state === 'ended') return;
@@ -1193,6 +1256,8 @@ export class Intercom {
     this.mergeAgent(live);
     const now = this.now();
     visit.endedAt = now;
+    // stopped with the call, not after the summary: the model may take seconds, the file of the visit ends at its end
+    const sound = this.stopSound(live);
     visit.outcome = visit.outcome === 'opened' && call.outcome !== 'answered' ? 'opened' : call.outcome;
     visit.answeredBy = call.answeredBy;
     visit.presses = live.quiet ? 0 : call.presses;
@@ -1252,6 +1317,7 @@ export class Intercom {
     await this.tellOwners(live, summary.needsAction);
     await this.linkRecording(live);
     this.timerFree(2 * 60_000, () => void this.linkRecording(live));
+    if (!live.quiet) this.timerFree(CLIP_DELAY_MS, () => void this.makeRecording(live, sound));
   }
 
   private timerFree(ms: number, run: () => void): void {
@@ -1309,6 +1375,71 @@ export class Intercom {
       if (this.store.visit(visit.id)) this.store.saveVisit(visit);
     } catch (error) {
       this.host.warn(`${live.panel.name}: recordings of the visit: ${(error as Error).message}`);
+    }
+  }
+
+  /** The panel's sound is written from the ring on, for the visit's file (VisitRecording). */
+  private recordSound(live: Live): void {
+    const host = this.host;
+    if (!host.recordSound) return;
+    const dir = this.visitDir(live.visit.id);
+    live.sound = mkdir(dir, { recursive: true })
+      .then(() => host.recordSound?.(live.panel, join(dir, SOUND_FILE)))
+      .catch((error: Error) => {
+        this.host.warn(`${live.panel.name}: the sound of the visit is not written: ${error.message}`);
+        return undefined;
+      });
+  }
+
+  private async stopSound(live: Live): Promise<StoppedSound> {
+    const recording = await live.sound;
+    if (!recording) return { error: this.host.recordSound ? 'the panel gave no sound' : undefined };
+    const done = await recording.stop().catch((error: Error) => ({ bytes: 0, error: error.message }));
+    if (!done.bytes) return { error: `the panel's sound: ${done.error ?? 'nothing came'}` };
+    return { file: join(this.visitDir(live.visit.id), SOUND_FILE), startedAt: recording.startedAt };
+  }
+
+  /**
+   * The visit as one file once the recorder has closed its segment: the panel camera's video with the sound heard at
+   * the door. The house is told what came of it in every case (DOOR.md 5a): it never waits for a file that will not be.
+   */
+  private async makeRecording(live: Live, stopped: Promise<StoppedSound>): Promise<void> {
+    const { visit, panel } = live;
+    const sound = await stopped;
+    let recording: VisitRecording;
+    if (!this.store.visit(visit.id)) {
+      recording = { video: false, audio: false, error: 'the visit was deleted' };
+    } else if (!this.host.makeClip) {
+      recording = { video: false, audio: false, error: 'this server cannot make the file of a visit' };
+    } else {
+      try {
+        const made = await this.host.makeClip({
+          cameraId: panel.cameraId,
+          fromMs: visit.startedAt - CLIP_MARGIN_MS,
+          toMs: (visit.endedAt ?? this.now()) + CLIP_MARGIN_MS,
+          ...(sound.file && sound.startedAt !== undefined ? { sound: { file: sound.file, startedAt: sound.startedAt } } : {}),
+          out: join(this.visitDir(visit.id), RECORDING_FILE),
+        });
+        const why = [made.error, made.audio ? undefined : sound.error].filter(Boolean).join('; ');
+        recording = { ...(made.video || made.audio ? { file: RECORDING_FILE } : {}), ...made, ...(why ? { error: why } : {}) };
+      } catch (error) {
+        recording = { video: false, audio: false, error: [(error as Error).message, sound.error].filter(Boolean).join('; ') };
+      }
+      // the sound is inside the file now: kept twice it would only take the room of other visits
+      if (recording.audio && sound.file) await rm(sound.file, { force: true }).catch(() => undefined);
+      if (this.store.visit(visit.id)) {
+        visit.recording = recording;
+        this.store.saveVisit(visit);
+      }
+    }
+    if (recording.error) this.host.warn(`${panel.name}: the file of the visit ${visit.id}: ${recording.error}`);
+    else this.host.log(`${panel.name}: the visit ${visit.id} is kept as ${RECORDING_FILE} (${recording.seconds ?? '?'} s, ${recording.bytes ?? 0} bytes)`);
+    if (live.toldHouse) {
+      const told: Omit<VisitRecording, 'file'> = { video: recording.video, audio: recording.audio };
+      if (recording.seconds !== undefined) told.seconds = recording.seconds;
+      if (recording.bytes !== undefined) told.bytes = recording.bytes;
+      if (recording.error) told.error = recording.error;
+      this.toHouse(live, { kind: 'recorded', recording: told });
     }
   }
 
@@ -1373,12 +1504,60 @@ export class Intercom {
   async visitFile(actor: Actor, visitId: string, name: string): Promise<{ data: Uint8Array; mimeType: string }> {
     const visit = this.store.visit(visitId);
     if (!visit || !this.seesVisit(actor, visit)) throw new IntercomError('not_found', 'no such visit');
-    const known = [...visit.snapshots, ...(visit.voiceMessage ? [visit.voiceMessage] : [])];
+    const known = [...visit.snapshots, ...(visit.voiceMessage ? [visit.voiceMessage] : []), ...(visit.recording?.file ? [visit.recording.file] : [])];
     if (!known.includes(name)) throw new IntercomError('not_found', 'no such file');
     const { readFile } = await import('node:fs/promises');
     const data = await readFile(join(this.visitDir(visitId), name)).catch(() => undefined);
     if (!data) throw new IntercomError('not_found', 'the file is gone');
-    return { data: new Uint8Array(data), mimeType: name.endsWith('.ogg') ? 'audio/ogg' : 'image/jpeg' };
+    return { data: new Uint8Array(data), mimeType: name.endsWith('.mp4') ? 'video/mp4' : name.endsWith('.ogg') ? 'audio/ogg' : 'image/jpeg' };
+  }
+
+  // ---- the house (NIKA, DOOR.md 5a): read only, for her plugin, never for a person ----
+
+  /** The visits the house heard of (calls, not a code typed at a keypad), newest first. */
+  houseVisits(query: { since?: number; until?: number; limit?: number }): HouseVisit[] {
+    const limit = Math.min(Math.max(Math.round(query.limit ?? 20), 1), 50);
+    const range = { ...(query.since !== undefined ? { from: query.since } : {}), ...(query.until !== undefined ? { to: query.until } : {}) };
+    const { visits } = this.store.queryVisits({ ...range, limit });
+    return visits.filter((visit) => visit.trigger !== 'code').map((visit) => this.houseVisitOf(visit));
+  }
+
+  /** One visit for the house, with what was said at the door line by line. */
+  houseVisit(visitId: string): HouseVisit {
+    const visit = this.store.visit(visitId);
+    if (!visit || visit.trigger === 'code') throw new IntercomError('not_found', 'no such visit');
+    return {
+      ...this.houseVisitOf(visit),
+      transcript: visit.transcript.map((line) => ({ who: line.from, text: line.text, at: new Date(line.at).toISOString() })),
+    };
+  }
+
+  /** Where the file of a visit is, for the house to fetch; why there is none when there is none. */
+  houseRecording(visitId: string): { path: string; seconds?: number } {
+    const visit = this.store.visit(visitId);
+    if (!visit || visit.trigger === 'code') throw new IntercomError('not_found', 'no such visit');
+    if (!visit.recording) throw new IntercomError('unavailable', 'the file of the visit is still being made');
+    if (!visit.recording.file) throw new IntercomError('not_found', `the visit has no file: ${visit.recording.error ?? 'none was made'}`);
+    return { path: join(this.visitDir(visit.id), visit.recording.file), ...(visit.recording.seconds !== undefined ? { seconds: visit.recording.seconds } : {}) };
+  }
+
+  private houseVisitOf(visit: Visit): HouseVisit {
+    let recording: HouseVisit['recording'] = null;
+    if (visit.recording) {
+      const { file: _file, ...told } = visit.recording;
+      recording = told;
+    }
+    return {
+      visit: visit.id,
+      at: new Date(visit.startedAt).toISOString(),
+      ...(visit.endedAt ? { endedAt: new Date(visit.endedAt).toISOString() } : {}),
+      panel: { id: visit.panelId, name: this.store.panel(visit.panelId)?.name ?? visit.panelId },
+      ...(visit.title ? { title: visit.title } : {}),
+      ...(visit.summary ? { summary: visit.summary } : {}),
+      ...(visit.who.name ? { who: [visit.who.name] } : {}),
+      ...(visit.outcome ? { outcome: visit.outcome } : {}),
+      recording,
+    };
   }
 
   // ---- the archive ----

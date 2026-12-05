@@ -2150,24 +2150,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     options: { timelapseIntervalSec?: number; sourceRole?: string; timeZone?: string } = {},
   ): Promise<{ url: string; filename: string; size: number; durationMs: number }> {
     await this.ready;
-    // a browser that played it made H.264 ('h264') exports it so: the lightest stream that covers the slice (not the
-    // old low copy cut where it ended, exportSegments), its H.265 made H.264
-    const asked264 = options.sourceRole === 'h264';
-    const segments = asked264
-      ? this.exportSegments(cameraId, startUs, endUs, 'smallest')
-      : this.store.segments(cameraId, this.resolveRole(cameraId, options.sourceRole), startUs, endUs);
-    const made = madeH264(segments, asked264) ? (await this.h264()).encoder : undefined;
     const filename = `${this.cameraSlug(cameraId)}_${fileStamp(startUs, this.zoneFormat(options.timeZone))}.mp4`;
-    const res = await exportClip({
-      ffmpegPath: this.ffmpegPath,
-      segments: segments.map((s) => this.store.located(s)),
-      startUs,
-      endUs,
-      outDir: join(this.dataDir, 'exports'),
-      filename,
-      timelapseIntervalSec: options.timelapseIntervalSec,
-      h264: made,
-    });
+    const res = await this.clipFile(cameraId, startUs, endUs, join(this.dataDir, 'exports'), filename, options);
     try {
       const dl = await this.api.downloadManager.createDownload({ filePath: res.path, filename, mimeType: 'video/mp4', ttlMs: 3 * 3600_000, cleanup: 'on-expiry' });
       return { url: dl.url, filename, size: res.size, durationMs: res.durationMs };
@@ -2176,6 +2160,49 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       await rm(res.path, { force: true }).catch((e: Error) => this.logger.warn(`Export cleanup: ${e.message}`));
       throw error;
     }
+  }
+
+  /**
+   * The clip of nvrExport as a file for another plugin of this server (the intercom keeps each visit as one file): no
+   * download is made, so nothing removes it when it expires: the caller moves or removes it.
+   */
+  public async nvrExportFile(
+    cameraId: string,
+    startUs: number,
+    endUs: number,
+    options: { sourceRole?: string } = {},
+  ): Promise<{ path: string; size: number; durationMs: number }> {
+    await this.ready;
+    // a folder of its own: two plugins asking for the same second of one camera would write over each other's file
+    const outDir = join(this.dataDir, 'exports', randomUUID());
+    return this.clipFile(cameraId, startUs, endUs, outDir, `${this.cameraSlug(cameraId)}.mp4`, options);
+  }
+
+  private async clipFile(
+    cameraId: string,
+    startUs: number,
+    endUs: number,
+    outDir: string,
+    filename: string,
+    options: { timelapseIntervalSec?: number; sourceRole?: string },
+  ): Promise<{ path: string; size: number; durationMs: number }> {
+    // a browser that played it made H.264 ('h264') exports it so: the lightest stream that covers the slice (not the
+    // old low copy cut where it ended, exportSegments), its H.265 made H.264
+    const asked264 = options.sourceRole === 'h264';
+    const segments = asked264
+      ? this.exportSegments(cameraId, startUs, endUs, 'smallest')
+      : this.store.segments(cameraId, this.resolveRole(cameraId, options.sourceRole), startUs, endUs);
+    const made = madeH264(segments, asked264) ? (await this.h264()).encoder : undefined;
+    return exportClip({
+      ffmpegPath: this.ffmpegPath,
+      segments: segments.map((s) => this.store.located(s)),
+      startUs,
+      endUs,
+      outDir,
+      filename,
+      timelapseIntervalSec: options.timelapseIntervalSec,
+      h264: made,
+    });
   }
 
   /**

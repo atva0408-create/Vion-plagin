@@ -1,3 +1,7 @@
+## [0.4.0]
+
+- NIKA reads the intercom's visits (DOOR.md 5a): the list, one visit with what was said at the door, and the address of a visit's file to fetch (15 minutes, the full file or a small one). Her own code asks them, her model does not see them; a file still being made, a visit without one and an intercom that is too old are told apart (`not_ready`, `not_found`, `unavailable`). The door event `recorded` reaches her with what the visit's file holds
+
 ## [0.3.1]
 
 - A request to NIKA's model says what it is for (`purpose`: the door agent's turn, the owner's words retold, the visit summary, a picture described, or anything else), so her door rule touches the agent's turns only; her voice takes the owner's words as the owner's (DOOR.md 3, 4)

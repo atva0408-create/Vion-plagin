@@ -181,7 +181,8 @@ export async function synthesize(link: NikaLink, request: SpeakRequest, timeoutM
 
 /** The ring for the house (DOOR.md 5): what goes to NIKA, the snapshot kept within the line. */
 export interface DoorEvent {
-  kind: 'ring' | 'answered' | 'ended' | 'summary';
+  /** `recorded` comes last: what the visit's file holds, or why there is none (DOOR.md 5a) */
+  kind: 'ring' | 'answered' | 'ended' | 'summary' | 'recorded';
   visit: string;
   at?: string;
   panel?: { id: string; name: string };
@@ -198,6 +199,8 @@ export interface DoorEvent {
   title?: string;
   summary?: string;
   spoke?: boolean;
+  /** with `recorded`: what the visit's file holds; door_clip gives its address */
+  recording?: { video: boolean; audio: boolean; seconds?: number; bytes?: number; error?: string };
 }
 
 const MAX_SNAPSHOT_BYTES = 150 * 1024;

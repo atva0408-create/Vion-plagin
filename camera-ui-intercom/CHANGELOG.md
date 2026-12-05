@@ -1,3 +1,8 @@
+## [0.3.0]
+
+- Every visit is kept as one file, `visit.mp4`: the panel camera's video of the visit (cut by the recorder, NVR 0.25.5 or later) with the sound heard at the panel from the ring to the end — the visitor, the agent and the owner who took the call by voice, since the panel's microphone hears its own speaker. Made about 75 s after the visit ends (the recorder closes its segment first), the movie header first so it starts playing at once; without video it is the sound alone, without sound the video alone, and the visit says why. It lives as long as the visit. A SIP panel's visits have no sound in it
+- NIKA hears «recorded» as the last word of every visit — what the file holds, or why there is none — and reads the visits (who came, when, what was said) and the visit's file on request: a 15-minute address, a small copy (at most 1280×720, ~20 MB for 3 minutes) for Telegram and a TV made once and kept
+
 ## [0.2.9]
 
 - The owner's words for the visitor (typed in the call card, or retold by the model) go to NIKA's voice marked as the owner's: her check of the agent's phrases («nothing more than needed») leaves them as written. Her phrases of the owner's words and of the agent's are kept apart

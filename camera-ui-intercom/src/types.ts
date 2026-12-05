@@ -247,7 +247,25 @@ export interface Visit {
   nvrEventIds: string[];
   snapshots: string[];
   voiceMessage?: string;
+  /** the visit as one file, made after it ended; absent while it is being made and for visits before 0.3.0 */
+  recording?: VisitRecording;
   seenBy: string[];
+}
+
+/**
+ * The visit as one file in its folder (`visit.mp4`): the panel camera's recording of the visit with the sound heard at
+ * the door laid in. The panel's microphone hears its own speaker, so the sound holds the visitor, the agent and the
+ * owner who took the call by voice (the owner's sound goes from the phone straight to the panel, past this plugin).
+ */
+export interface VisitRecording {
+  /** the file's name in the visit's folder; absent when nothing could be made */
+  file?: string;
+  video: boolean;
+  audio: boolean;
+  seconds?: number;
+  bytes?: number;
+  /** why the video, the sound or both are missing */
+  error?: string;
 }
 
 export interface DoorLogEntry {

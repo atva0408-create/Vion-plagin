@@ -4,7 +4,7 @@
 // Needs ffmpeg with libx264 on PATH (or CAMERAUI_FFMPEG_PATH). Run: npx tsx spec/archive.spec.ts
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -283,6 +283,19 @@ for (const [i, row] of cam.entries()) {
   const batch = await nvr.nvrExportBatch({ cameras: ['cam'], slices: [{ day: 'x', startUs: row.start_us, endUs: row.start_us + 3 * S }] });
   assert.match(batch.filename, /^cam_.*\.mp4$/);
   assert.ok(statSync(downloads.at(-1)!.filePath).size > 10_000, `file ${i + 1}: the export of the dialog has the video`);
+}
+{
+  // the clip as a file for another plugin (the intercom keeps each visit as one): no download is made, a folder of its
+  // own for each, so two asks for the same second do not write over each other
+  const made = downloads.length;
+  const row = cam[0];
+  const [one, two] = await Promise.all([nvr.nvrExportFile('cam', row.start_us, row.start_us + 3 * S), nvr.nvrExportFile('cam', row.start_us, row.start_us + 3 * S)]);
+  assert.equal(downloads.length, made, 'no download made');
+  assert.notEqual(dirname(one.path), dirname(two.path), 'a folder of its own');
+  assert.ok(one.size > 10_000 && statSync(one.path).size === one.size, `the clip has the video (${one.size} bytes)`);
+  assert.ok(Math.abs(one.durationMs - 3_000) < 100, `as long as asked (${one.durationMs} ms)`);
+  rmSync(dirname(one.path), { recursive: true });
+  rmSync(dirname(two.path), { recursive: true });
 }
 for (const [i, row] of cam.entries()) {
   // a visit seen by two cameras while the file was recorded; the other camera has no recording

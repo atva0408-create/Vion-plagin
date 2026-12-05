@@ -216,6 +216,10 @@ assert.match(await field(plugin, 'status').onGet(), /ещё не подключ�
       ['care_report', false],
       ['care_set', true],
       ['care_remove', true],
+      // the visits of the intercom (DOOR.md 5a): read by NIKA's code, they give nothing
+      ['door_visits', false],
+      ['door_visit', false],
+      ['door_clip', false],
     ],
   );
   assert.match(await field(plugin, 'status').onGet(), /Подключены:\n• Ника — Детская: на связи с/);

@@ -3,7 +3,7 @@
 // in without a ring, the assistant's tools, panels and their hook, the agent tried in text, the archive's age.
 // Run: npx tsx spec/intercom.spec.ts
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,7 +11,7 @@ import { Hearing } from '@vionvision/speech';
 
 import { FakeClock, flush, runTests, test } from '../../packages/vion-speech/spec/helpers.js';
 import { hashSecret } from '../src/codes.js';
-import { Intercom } from '../src/intercom.js';
+import { CLIP_DELAY_MS, CLIP_MARGIN_MS, Intercom, RECORDING_FILE, SOUND_FILE } from '../src/intercom.js';
 import { checkProfile } from '../src/panels/profile.js';
 import { placeOf } from '../src/place.js';
 import { asActor } from '../src/access.js';
@@ -22,9 +22,9 @@ import { purposeOf } from '../../camera-ui-nika/src/door.js';
 import type { AssistantToolContext, Notification } from '@camera.ui/sdk';
 import type { VoiceActivity } from '@vionvision/speech';
 import type { Actor } from '../src/access.js';
-import type { DoorNotice, DoorResult, IntercomHost } from '../src/intercom.js';
+import type { ClipRequest, DoorNotice, DoorResult, IntercomHost } from '../src/intercom.js';
 import type { PanelProfile } from '../src/panels/profile.js';
-import type { Panel } from '../src/types.js';
+import type { Panel, VisitRecording } from '../src/types.js';
 
 const NOW = Date.UTC(2026, 9, 13, 11, 5); // Tuesday 14:05 in Moscow
 const admin: Actor = { userId: 'admin', role: 'admin' };
@@ -390,6 +390,11 @@ test('a guest code: opening wants it, it is given once, typed at the panel it op
   assert.equal(w.calls().length, 0, 'a code typed with no call rings nobody');
   const entry = w.store.queryVisits({}).visits[0];
   assert.deepEqual([entry.trigger, entry.outcome, entry.title], ['code', 'opened', 'Вход по коду: сантехник']);
+  // nothing was said at the door: no file of it is made, and the house neither hears of it nor reads it
+  await w.pass(CLIP_DELAY_MS + 1_000);
+  assert.equal(entry.recording, undefined);
+  assert.deepEqual(w.intercom.houseVisits({}), [], 'no visit for the house');
+  assert.throws(() => w.intercom.houseVisit(entry.id), /not_found/);
   assert.equal(await w.intercom.panelInput('cam1', made.code.digits), false, 'used up');
   const wrong = made.code.digits === '000000' ? '111111' : '000000';
   assert.equal(await w.intercom.panelInput('cam1', wrong), false);
@@ -730,6 +735,170 @@ test('where a panel stands, from the floor plan: the rooms on both sides of its 
   assert.equal(placeOf(panel, plan), 'between "Улица" (outdoors) and "Двор"; почтовый ящик слева');
   assert.equal(placeOf(panel, { ...plan, plan: { ...plan.plan, sensors: [] } }), undefined, 'not on the plan');
   assert.equal(placeOf(panel, undefined), undefined);
+});
+
+test('a visit is kept as one file: the sound heard at the panel laid into its video; the house hears «recorded» last, every time', async () => {
+  // a world whose panel gives sound and whose recorder cuts a clip
+  const made: ClipRequest[] = [];
+  const soundStarts: number[] = [];
+  const kept = (w: World, clip: (request: ClipRequest) => Promise<Omit<VisitRecording, 'file'>>, sound = true) => {
+    w.host.recordSound = async (_panel, file) => {
+      if (!sound) return undefined;
+      writeFileSync(file, 'aac');
+      const startedAt = w.clock.now();
+      soundStarts.push(startedAt);
+      return { startedAt, stop: async () => ({ bytes: 3 }) };
+    };
+    w.host.makeClip = async (request) => {
+      made.push(request);
+      return clip(request);
+    };
+  };
+  const visitOf = (w: World) => w.store.queryVisits({}).visits[0];
+  const dirOf = (w: World) => join(w.dir, 'visits', visitOf(w).id);
+
+  const w = new World();
+  kept(w, async (request) => {
+    writeFileSync(request.out, 'mp4');
+    return { video: true, audio: true, seconds: 12, bytes: 3 };
+  });
+  w.intercom.press('gate');
+  await w.pass(100);
+  const rangAt = visitOf(w).startedAt;
+  w.intercom.answerCall(u1, w.callId());
+  await w.pass(2_000);
+  w.intercom.hangUpCall(u1, w.callId());
+  await w.pass(100);
+  assert.ok(existsSync(join(dirOf(w), SOUND_FILE)), 'the sound was written from the ring on');
+  // the recorder closes its segment first: no file and no word of it before that
+  await w.pass(CLIP_DELAY_MS - 1_000);
+  assert.equal(made.length, 0, 'not made before the recorder closed its segment');
+  assert.ok(!w.house.some((n) => n.kind === 'recorded'));
+  await w.pass(2_000);
+  assert.equal(made.length, 1);
+  const visit = visitOf(w);
+  assert.deepEqual([made[0].cameraId, made[0].fromMs, made[0].toMs], ['cam1', rangAt - CLIP_MARGIN_MS, visit.endedAt! + CLIP_MARGIN_MS], 'the visit with its margins');
+  assert.deepEqual([made[0].sound?.file, made[0].sound?.startedAt], [join(dirOf(w), SOUND_FILE), soundStarts[0]], 'the sound and when it began');
+  assert.ok(soundStarts[0] >= rangAt && soundStarts[0] < rangAt + 1_000, 'written from the ring on');
+  assert.equal(made[0].out, join(dirOf(w), RECORDING_FILE));
+  assert.deepEqual(visit.recording, { file: RECORDING_FILE, video: true, audio: true, seconds: 12, bytes: 3 }, 'kept with the visit');
+  assert.ok(!existsSync(join(dirOf(w), SOUND_FILE)), 'the sound is inside the file now: not kept twice');
+  const told = w.house.at(-1)!;
+  assert.equal(told.kind, 'recorded', 'the last word of a visit');
+  assert.deepEqual(told.recording, { video: true, audio: true, seconds: 12, bytes: 3 }, 'what the file holds, without the file');
+
+  // the recorder gave no clip: the sound alone is the file, and the house hears why there is no video
+  const s = new World();
+  kept(s, async (request) => {
+    writeFileSync(request.out, 'm4a');
+    return { video: false, audio: true, seconds: 4, bytes: 3, error: 'no video: no recordings in the selected range' };
+  });
+  s.intercom.press('gate');
+  await s.pass(100);
+  s.intercom.hangUpCall(admin, s.callId());
+  await s.pass(CLIP_DELAY_MS + 1_000);
+  assert.deepEqual(s.house.at(-1)?.recording, { video: false, audio: true, seconds: 4, bytes: 3, error: 'no video: no recordings in the selected range' });
+  assert.equal(visitOf(s).recording?.file, RECORDING_FILE);
+
+  // a panel without sound: the video alone, and why there is no sound
+  const n = new World();
+  kept(n, async (request) => {
+    writeFileSync(request.out, 'mp4');
+    return { video: true, audio: false, seconds: 3, bytes: 3 };
+  }, false);
+  n.intercom.press('gate');
+  await n.pass(100);
+  n.intercom.hangUpCall(admin, n.callId());
+  await n.pass(CLIP_DELAY_MS + 1_000);
+  assert.equal(made.at(-1)?.sound, undefined, 'no sound to lay in');
+  assert.deepEqual(n.house.at(-1)?.recording, { video: true, audio: false, seconds: 3, bytes: 3, error: 'the panel gave no sound' });
+
+  // the clip failed altogether: the house still hears it, the visit keeps the reason, the sound stays for later
+  const f = new World();
+  kept(f, async () => {
+    throw new Error('the disk is full');
+  });
+  f.intercom.press('gate');
+  await f.pass(100);
+  f.intercom.hangUpCall(admin, f.callId());
+  await f.pass(CLIP_DELAY_MS + 1_000);
+  assert.deepEqual(f.house.at(-1)?.recording, { video: false, audio: false, error: 'the disk is full' });
+  assert.deepEqual(visitOf(f).recording, { video: false, audio: false, error: 'the disk is full' });
+  assert.ok(existsSync(join(dirOf(f), SOUND_FILE)), 'the sound is not thrown away with a file that was not made');
+
+  // a server that cannot make it (an older VION): «recorded» with the reason all the same
+  const o = new World();
+  o.intercom.press('gate');
+  await o.pass(100);
+  o.intercom.hangUpCall(admin, o.callId());
+  await o.pass(CLIP_DELAY_MS + 1_000);
+  assert.deepEqual(o.house.at(-1)?.recording, { video: false, audio: false, error: 'this server cannot make the file of a visit' });
+
+  // the visit deleted meanwhile: nothing is made for it, and the house is not left waiting
+  const d = new World();
+  const before = made.length;
+  kept(d, async (request) => {
+    writeFileSync(request.out, 'mp4');
+    return { video: true, audio: true, seconds: 1, bytes: 3 };
+  });
+  d.intercom.press('gate');
+  await d.pass(100);
+  d.intercom.hangUpCall(admin, d.callId());
+  await d.pass(100);
+  await d.intercom.deleteVisit(admin, visitOf(d).id);
+  await d.pass(CLIP_DELAY_MS + 1_000);
+  assert.equal(made.length, before, 'nothing made for a deleted visit');
+  assert.deepEqual(d.house.at(-1)?.recording, { video: false, audio: false, error: 'the visit was deleted' });
+});
+
+test('the house reads the visits it heard of, one with what was said at the door, and where its file is', async () => {
+  const w = new World();
+  w.host.makeClip = async (request) => {
+    writeFileSync(request.out, 'mp4');
+    return { video: true, audio: true, seconds: 5, bytes: 3 };
+  };
+  // nobody answers: the agent greets (the world's agent has no microphone: it greets and ends the call)
+  w.intercom.press('gate');
+  await w.pass(27_000);
+  const id = w.store.queryVisits({}).visits[0].id;
+
+  // the file is not made yet: the house sees null and is told so when it asks for it
+  const before = w.intercom.houseVisits({});
+  assert.equal(before.length, 1);
+  assert.deepEqual([before[0].visit, before[0].panel, before[0].recording, before[0].outcome], [id, { id: 'gate', name: 'Калитка' }, null, 'agent']);
+  assert.equal(before[0].at, new Date(w.store.visit(id)!.startedAt).toISOString());
+  const stored = w.store.visit(id)!;
+  assert.deepEqual([before[0].title, before[0].summary], [stored.title || undefined, stored.summary || undefined], 'what the visit came to, as the archive has it');
+  assert.ok(before[0].title, 'a title');
+  assert.equal(before[0].transcript, undefined, 'the list carries no conversation');
+  assert.throws(() => w.intercom.houseRecording(id), /^Error: unavailable: the file of the visit is still being made$/);
+
+  await w.pass(CLIP_DELAY_MS + 1_000);
+  assert.deepEqual(w.intercom.houseVisits({})[0].recording, { video: true, audio: true, seconds: 5, bytes: 3 }, 'without the file name');
+  const one = w.intercom.houseVisit(id);
+  assert.ok(
+    one.transcript?.some((line) => line.who === 'agent' && line.text === GREETING),
+    `what the agent said (${JSON.stringify(one.transcript)})`,
+  );
+  assert.ok(one.transcript?.every((line) => !Number.isNaN(Date.parse(line.at))), 'each line with its time');
+  assert.deepEqual(w.intercom.houseRecording(id), { path: join(w.dir, 'visits', id, RECORDING_FILE), seconds: 5 });
+  // the visit's page plays it too
+  assert.equal((await w.intercom.visitFile(admin, id, RECORDING_FILE)).mimeType, 'video/mp4');
+
+  // the time asked: none after it, the one within it
+  assert.deepEqual(w.intercom.houseVisits({ since: w.clock.now() + 60_000 }), []);
+  assert.equal(w.intercom.houseVisits({ since: w.clock.now() - 10 * 60_000, until: w.clock.now() }).length, 1);
+  assert.throws(() => w.intercom.houseVisit('no-such-visit'), /not_found/);
+
+  // a visit whose file could not be made: the reason, not an address
+  const f = new World();
+  f.host.makeClip = async () => ({ video: false, audio: false, error: 'no video: the recorder is off' });
+  f.intercom.press('gate');
+  await f.pass(100);
+  f.intercom.hangUpCall(admin, f.callId());
+  await f.pass(CLIP_DELAY_MS + 1_000);
+  const failed = f.store.queryVisits({}).visits[0].id;
+  assert.throws(() => f.intercom.houseRecording(failed), /^Error: not_found: the visit has no file: no video: the recorder is off$/);
 });
 
 void runTests();
