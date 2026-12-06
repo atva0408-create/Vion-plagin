@@ -55,3 +55,37 @@ export interface AecConfig {
   openTxAEC: boolean;
   audioSource: number;
 }
+
+/**
+ * The VOIP DSP of the Tencent traE-voip library the talk audio rides — found as the `trae_voip_*` symbols of
+ * libiotvideomulti.so: noise suppression, automatic gain, voice activity and echo cancellation with its RNN
+ * policy. The noise suppression the app hides has no UI switch of its own — it is `trae_voip_ns_enable`,
+ * carried by the system VOICE_COMMUNICATION source and this DSP.
+ */
+export const VOIP_DSP = {
+  /** Noise suppression — trae_voip_ns_enable. */
+  NS: 'ns_enable',
+  /** Automatic gain control — trae_voip_agc_enable. */
+  AGC: 'agc_enable',
+  /** Voice activity detection — trae_voip_vad_enable. */
+  VAD: 'vad_enable',
+  /** Echo cancellation — trae_voip_aec_enable. */
+  AEC: 'aec_enable',
+} as const;
+
+/**
+ * The echo cancellation's tuning — the AEC's RNN policy (the trae_voip_aec_set_* knobs). The SDK carries
+ * them as the config the consumer hands the DSP; the values are the native's own.
+ */
+export interface AecRnnPolicy {
+  /** the RNN level — trae_voip_aec_set_rnn_level */
+  rnnLevel?: number;
+  /** the RNN mode — trae_voip_aec_set_rnn_mode */
+  rnnMode?: number;
+  /** the scene mode — trae_voip_aec_set_scene_mode */
+  sceneMode?: number;
+  /** the policy — trae_voip_aec_set_policy */
+  policy?: number;
+  /** the speaker switch — trae_voip_aec_set_speaker_switch */
+  speakerSwitch?: boolean;
+}

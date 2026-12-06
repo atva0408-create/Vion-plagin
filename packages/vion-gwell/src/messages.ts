@@ -169,3 +169,28 @@ export interface OnlineMsg {
   msg: string;
   topic: string;
 }
+
+/** A passthrough message the device pushes — the raw bytes and the device (onReceivePassthroughMsg). */
+export interface PassthroughMsg {
+  msg: Uint8Array;
+  deviceId: string;
+}
+
+/**
+ * The manager's five channels — MessageMgrInternal of the app runs the thing-model (nExecuteModelCmd), the
+ * device messages (nSendMsgToDevice with the domain and the built-in command), the raw data proxy
+ * (DevProxyMessageMgrInternal's nSendDataProxy), the HTTP proxy (nHttpProxyRequest) and the server messages
+ * (nSendMsgToServer), plus the offline push. The transport under them is a topic with a JSON payload — over
+ * the P2P link (the KCP user message on the MTP channel) or over HTTP; the model's own record names itself
+ * "msg type, target id, path, value, timeout" and is built with cJSON.
+ */
+export const MANAGER_CHANNEL = {
+  MODEL: 'model',
+  DEVICE_MSG: 'deviceMsg',
+  DATA_PROXY: 'dataProxy',
+  HTTP_PROXY: 'httpProxy',
+  SERVER_MSG: 'serverMsg',
+} as const;
+
+/** The transport the manager's messages ride — the P2P link or HTTP. */
+export const MESSAGE_TRANSPORT = { P2P: 'p2p', HTTP: 'http' } as const;

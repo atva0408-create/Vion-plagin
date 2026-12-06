@@ -6,7 +6,9 @@ import {
   AUDIO_MODE,
   AUDIO_MODE_NAMES,
   BUILT_IN_CMD,
+  MANAGER_CHANNEL,
   MESSAGE_DOMAIN,
+  MESSAGE_TRANSPORT,
   MODEL_CMD,
   buildHttpProxyResp,
   modelRequest,
@@ -71,6 +73,17 @@ test('the audio mode is hold-to-talk or tap-to-talk, with the app’s own names'
 test('the model request carries the native call’s arguments', () => {
   const r = modelRequest(MODEL_CMD.WRITE_PROPERTY, '5752186', 'audioMode', '"1"', 5000);
   assert.deepEqual(r, { cmd: 0, deviceId: '5752186', path: 'audioMode', json: '"1"', timeoutMs: 5000 });
+});
+
+test('the manager runs five channels over the P2P link or HTTP', () => {
+  assert.deepEqual({ ...MANAGER_CHANNEL }, {
+    MODEL: 'model',
+    DEVICE_MSG: 'deviceMsg',
+    DATA_PROXY: 'dataProxy',
+    HTTP_PROXY: 'httpProxy',
+    SERVER_MSG: 'serverMsg',
+  });
+  assert.deepEqual({ ...MESSAGE_TRANSPORT }, { P2P: 'p2p', HTTP: 'http' });
 });
 
 void runTests();

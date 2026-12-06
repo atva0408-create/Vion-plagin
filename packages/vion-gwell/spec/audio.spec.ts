@@ -17,6 +17,7 @@ import {
   MAX_AEC_DELAY,
   MAX_AEC_ERROR,
   SUPPORTED_SAMPLE_RATES,
+  VOIP_DSP,
   agcDbToGain,
 } from '../src/audio.js';
 import { runTests, test } from './helpers.js';
@@ -43,6 +44,10 @@ test('the AGC gain is 10^(dB/20)', () => {
   assert.equal(agcDbToGain(0), 1);
   assert.ok(Math.abs(agcDbToGain(6) - 1.9953) < 0.001);
   assert.ok(Math.abs(agcDbToGain(-6) - 0.5012) < 0.001);
+});
+
+test('the VOIP DSP knobs are the native’s own', () => {
+  assert.deepEqual({ ...VOIP_DSP }, { NS: 'ns_enable', AGC: 'agc_enable', VAD: 'vad_enable', AEC: 'aec_enable' });
 });
 
 void runTests();
