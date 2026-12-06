@@ -7,6 +7,7 @@
  * Gwell panel; it is not published.
  */
 export * from './account.js';
+export * from './audio.js';
 export * from './av.js';
 export * from './bytes.js';
 export * from './client.js';

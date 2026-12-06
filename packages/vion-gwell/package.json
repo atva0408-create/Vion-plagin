@@ -15,7 +15,7 @@
     "build": "tsc --noEmit",
     "format": "prettier --write \"src/\" --ignore-unknown --no-error-on-unmatched-pattern",
     "lint": "eslint --fix .",
-    "test": "tsx spec/crypto.spec.ts && tsx spec/gute.spec.ts && tsx spec/relay.spec.ts && tsx spec/cloud.spec.ts && tsx spec/account.spec.ts && tsx spec/lan.spec.ts && tsx spec/client.spec.ts && tsx spec/settings.spec.ts && tsx spec/commands.spec.ts && tsx spec/messages.spec.ts && tsx spec/kcp.spec.ts && tsx spec/mtp.spec.ts && tsx spec/av.spec.ts && tsx spec/media.spec.ts && tsx spec/player.spec.ts && tsx spec/light.spec.ts && tsx spec/video.spec.ts && tsx spec/netconfig.spec.ts"
+    "test": "tsx spec/crypto.spec.ts && tsx spec/gute.spec.ts && tsx spec/relay.spec.ts && tsx spec/cloud.spec.ts && tsx spec/account.spec.ts && tsx spec/lan.spec.ts && tsx spec/client.spec.ts && tsx spec/settings.spec.ts && tsx spec/commands.spec.ts && tsx spec/messages.spec.ts && tsx spec/kcp.spec.ts && tsx spec/mtp.spec.ts && tsx spec/av.spec.ts && tsx spec/media.spec.ts && tsx spec/player.spec.ts && tsx spec/light.spec.ts && tsx spec/video.spec.ts && tsx spec/audio.spec.ts && tsx spec/netconfig.spec.ts"
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "^5.10.0",
