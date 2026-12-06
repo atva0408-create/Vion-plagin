@@ -9,6 +9,7 @@ import { GwellClient, type GwellListener } from '../src/client.js';
 import { RC5, guteDecrypt, guteEncrypt, gwEncodePassword } from '../src/crypto.js';
 import * as C from '../src/cloud.js';
 import * as G from '../src/gute.js';
+import { buildSetSetting, CMD_SET_SETTINGS, CMD_SETTINGS_REPLY } from '../src/settings.js';
 import { flush, runTests, test } from './helpers.js';
 
 const DEV_ID = 7000123;
@@ -202,7 +203,12 @@ class FakeServer {
         assert.ok(p[0x16] & 1, 'the message carries the password flag');
         const payload = body.slice(20);
         this.mesgPayloads.push(Uint8Array.from(payload));
-        const rep = payload[0] === G.CMD_RECORD_LIST ? this.recordReply(payload) : this.dayReply();
+        const rep =
+          payload[0] === G.CMD_RECORD_LIST
+            ? this.recordReply(payload)
+            : payload[0] === CMD_SET_SETTINGS
+              ? this.settingsReply(payload)
+              : this.dayReply();
         const out = new Uint8Array(16 + rep.length);
         putU32(out, 0, src);
         putU32(out, 4, DEV_ID);
@@ -261,6 +267,17 @@ class FakeServer {
       putU16(out, o, r.duration);
       o += 2;
     }
+    return out;
+  }
+
+  /** The settings answer: the ack and the one entry the request carried, echoed back. */
+  private settingsReply(payload: Uint8Array): Uint8Array {
+    const out = new Uint8Array(12);
+    out[0] = CMD_SETTINGS_REPLY;
+    out[1] = 9997; // ACK.SUCCESS
+    out[2] = 1;
+    putU32(out, 4, u32(payload, 4));
+    putU32(out, 8, u32(payload, 8));
     return out;
   }
 
@@ -429,6 +446,26 @@ test('the volume and the buzzer refuse what the app does not carry', async () =>
   await assert.rejects(client.setVolume(1.5), RangeError);
   await assert.rejects(client.setBuzzer(4), RangeError);
   await assert.rejects(client.setBuzzer(-1), RangeError);
+});
+
+test('the lamp, the IR LED and the LED status write their settings', async () => {
+  const fake = new FakeServer(gwEncodePassword(864213579));
+  await fake.start();
+  const client = new GwellClient(ACCOUNT, DEV_ID, DEV_PW, {
+    hosts: ['p2p.test'],
+    listsrvPort: fake.port,
+    dns: async () => ['127.0.0.1'],
+    rand: fixedRand,
+  });
+  await client.start();
+  await flush();
+  await client.setLampStatus(true);
+  await client.setIRLed(false);
+  await client.setLedStatus(true);
+  const wire = fake.mesgPayloads.map((p) => hex(p));
+  assert.deepEqual(wire, [hex(buildSetSetting(34, 1)), hex(buildSetSetting(48, 0)), hex(buildSetSetting(49, 1))]);
+  await client.stop();
+  fake.stop();
 });
 
 void runTests();

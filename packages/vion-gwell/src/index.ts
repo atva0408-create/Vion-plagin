@@ -16,6 +16,7 @@ export * from './crypto.js';
 export * from './gute.js';
 export * from './kcp.js';
 export * from './lan.js';
+export * from './light.js';
 export * from './media.js';
 export * from './netconfig.js';
 export * from './messages.js';

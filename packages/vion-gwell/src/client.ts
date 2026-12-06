@@ -642,6 +642,22 @@ export class GwellClient {
     return this.setSetting(SETTING_TYPE.BUZZER, state);
   }
 
+  /** The lamp — the light control state; the app's vsetLampStatus writes it as the LAMP setting (34). */
+  async setLampStatus(on: boolean): Promise<SettingsReply> {
+    return this.setSetting(SETTING_TYPE.LAMP, on ? 1 : 0);
+  }
+
+  /** The IR LED — the manual night light; the app's setIRLed writes the value as the IRLED setting (48). */
+  async setIRLed(on: boolean): Promise<SettingsReply> {
+    return this.setSetting(SETTING_TYPE.IRLED_SUPPORT, on ? 1 : 0);
+  }
+
+  /** The LED status — the indicator light; the app's setLedStatus writes it as the LED setting (49, the
+   *  LED_TYPE after the old SDK's table). */
+  async setLedStatus(on: boolean): Promise<SettingsReply> {
+    return this.setSetting(SETTING_TYPE.LED_TYPE, on ? 1 : 0);
+  }
+
   /** The device's clock. */
   async getDeviceTime(): Promise<DeviceTime & { result: number }> {
     return parseTimeReply(await this.query(buildGetTime(), CMD_TIME_REPLY));
