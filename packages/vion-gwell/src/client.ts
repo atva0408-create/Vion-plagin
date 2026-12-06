@@ -1,14 +1,16 @@
 /**
  * The P2P session of one panel: the meeting with the servers, the certify and its key exchange, the heartbeat,
- * the device messages (queries with their answers, the presses and alarms the panel pushes), and the call
- * handshake. A port of the `gwell` package's client.py (ha-yoosee, MIT) on node:dgram; the media path (KCP over
- * the relay pings) is not ported yet — the call stops at the parameters the panel answers with.
+ * the device messages (queries with their answers, the presses and alarms the panel pushes), the call
+ * handshake and the media session over it. A port of the `gwell` package's client.py (ha-yoosee, MIT) on
+ * node:dgram; the media path lives in media.ts and kcp.ts/mtp.ts/av.ts.
  */
 import { randomFillSync } from 'node:crypto';
 import { createSocket, type RemoteInfo, type Socket } from 'node:dgram';
 import { lookup } from 'node:dns/promises';
 
 import { entryPwd, gwEncodePassword } from './crypto.js';
+import { GwellError, SessionExpired, TimedOut, deferred, raceAny, withTimeout, type Deferred, type RemoteAddr } from './util.js';
+import { MediaSession } from './media.js';
 import {
   HEARTBEAT_INTERVAL_MS,
   LISTSRV_PORT,
@@ -41,6 +43,7 @@ import {
   parseDetectReply,
   parseListsrfReply,
   parseRemoteMsg,
+  termId,
   type Frame,
   type P2PAccount,
   type Rand,
@@ -150,62 +153,12 @@ const CALL_TIMEOUT_MS = 10_000;
 const RECORD_PAGE = 64;
 const RECORD_MAX_PAGES = 30;
 
-interface RemoteAddr {
-  address: string;
-  port: number;
-}
+export { GwellError, SessionExpired } from './util.js';
+export type { RemoteAddr } from './util.js';
 
 const u32At = (b: Uint8Array, off: number): number => (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | ((b[off + 3] << 24) >>> 0)) >>> 0;
 
 const hexOf = (b: Uint8Array): string => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('hex');
-
-export class GwellError extends Error {}
-
-export class SessionExpired extends GwellError {}
-
-class TimedOut extends Error {}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const guard = new Promise<never>((_, rej) => {
-    timer = setTimeout(() => rej(new TimedOut()), ms);
-  });
-  return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
-}
-
-async function raceAny(promises: Promise<unknown>[], ms: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const guard = new Promise<void>((r) => {
-    timer = setTimeout(r, ms);
-  });
-  try {
-    await Promise.race([...promises, guard]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  done: boolean;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  const d: Deferred<T> = {
-    promise,
-    done: false,
-    resolve: (value: T) => {
-      d.done = true;
-      resolve(value);
-    },
-  };
-  return d;
-}
 
 const key = (sub: number, fid: number): string => `${sub}:${fid}`;
 
@@ -276,6 +229,7 @@ export class GwellClient {
   private detectFut: Deferred<RemoteAddr> | null = null;
   private readonly mesgWaiters = new Map<number, Deferred<Uint8Array>>();
   private readonly callWaiters = new Map<number, Deferred<CallParams>>();
+  private media: MediaSession | null = null;
   private mesgTail: Promise<unknown> = Promise.resolve();
   private heartbeat: Promise<void> | null = null;
   private sleepWake: (() => void) | null = null;
@@ -345,6 +299,9 @@ export class GwellClient {
     const hb = this.heartbeat;
     this.heartbeat = null;
     await hb?.catch(() => undefined);
+    const media = this.media;
+    this.media = null;
+    await media?.close().catch(() => undefined);
     this.acks.clear();
     this.resps.clear();
     this.mesgWaiters.clear();
@@ -510,6 +467,7 @@ export class GwellClient {
   private onDatagram(data: Uint8Array, addr: RemoteAddr): void {
     if (!data.length) return;
     if (data[0] === 0x7f) this.onGute(data, addr);
+    else if (data[0] & 0x80 && this.media) this.media.onFrame(data, addr);
   }
 
   private onGute(data: Uint8Array, addr: RemoteAddr): void {
@@ -801,7 +759,39 @@ export class GwellClient {
   /** Calls the panel and returns the parameters it answers with — the way to the media, before the media itself. */
   async callParams(): Promise<CallParams> {
     const link = u32At(this.rand(4), 0) >>> 0 || 1;
-    return this.call(link, this.devId, 'camera did not accept the call');
+    return this.callWait(link, this.devId, 'camera did not accept the call');
+  }
+
+  /**
+   * Calls the panel and returns the media session on its parameters — the way to the video and the audio.
+   * The path search runs inside `start`; the consumer then opens the stream — `openStream(CALL_LIVE,
+   * liveParam())` for the live one, `openPlayback(descriptor)` for a recording.
+   */
+  async call(): Promise<MediaSession> {
+    if (this.media && !this.media.closed) return this.media;
+    const cp = await this.callParams();
+    const media = new MediaSession(
+      {
+        send: (data, addr) => this.sendto(data, addr),
+        rand: (n) => this.rand(n),
+        devId: this.devId,
+        termId: termId(this.account),
+        passwordEnc: this.passwordEnc,
+        onEnd: () => {
+          if (this.media === media) this.media = null;
+        },
+      },
+      cp,
+    );
+    this.media = media;
+    try {
+      await media.start();
+    } catch (error) {
+      await media.close();
+      this.media = null;
+      throw error;
+    }
+    return media;
   }
 
   /**
@@ -810,10 +800,10 @@ export class GwellClient {
    * old library. The parameters arrive as the ST_CALL_PARAMS answer, keyed by the channel.
    */
   async answerCall(channel: number, devId: number = this.devId): Promise<CallParams> {
-    return this.call(channel >>> 0 || 1, devId, 'the panel did not confirm the answer');
+    return this.callWait(channel >>> 0 || 1, devId, 'the panel did not confirm the answer');
   }
 
-  private async call(link: number, devId: number, why: string): Promise<CallParams> {
+  private async callWait(link: number, devId: number, why: string): Promise<CallParams> {
     const d = deferred<CallParams>();
     this.callWaiters.set(link, d);
     try {
