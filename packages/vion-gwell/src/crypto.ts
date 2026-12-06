@@ -175,7 +175,7 @@ const XORTAB = [0x177bce1f, 0x4208abfb, 0xbf50695e, 0x5c04bb9a, 0x13ecf425, 0x76
 const GWC = -0x5d1c6027 & M;
 
 function mod999(x: number): number {
-  return ((x >>> 0) % 999999999);
+  return (x >>> 0) % 999999999;
 }
 
 /** A value the firmware treats as weak: shorter than 6 digits, an arithmetic progression, or one repeated digit. */

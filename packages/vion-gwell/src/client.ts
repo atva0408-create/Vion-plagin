@@ -57,6 +57,92 @@ import {
   type Recording,
 } from './gute.js';
 import { parseCallParams, type CallParams } from './relay.js';
+import {
+  EXT_ALARM_CENTRE_REPLY,
+  EXT_DELETE_ALARM_ID_REPLY,
+  EXT_GPIO_REPLY,
+  EXT_LANGUAGE_REPLY,
+  EXT_SD_FORMAT,
+  EXT_SD_INFO,
+  EXT_SENSOR,
+  buildAlarmCentreGet,
+  buildAlarmCentreSet,
+  buildCustomCommand,
+  buildDoorOpen,
+  buildGpioGet,
+  buildGpioSet,
+  buildLanguageGet,
+  buildLanguageSet,
+  buildMessage,
+  buildSensorSwitches,
+  buildSetReceiveDoorbell,
+  buildSdFormat,
+  buildSdInfo,
+  parseAlarmCentreReply,
+  parseDeleteAlarmIdReply,
+  parseGpioReply,
+  parseLanguageReply,
+  parseSensorReply,
+  parseSdInfo,
+  type AlarmCentreReply,
+  type LanguageReply,
+  type SdInfo,
+} from './commands.js';
+import {
+  buildCancelUpdate,
+  buildCheckUpdate,
+  buildClearDefenceGroup,
+  buildDoUpdate,
+  buildGetAlarmAccounts,
+  buildGetDefence,
+  buildGetEmail,
+  buildGetSettings,
+  buildGetTime,
+  buildGetVersion,
+  buildGetWifiList,
+  buildSetAlarmAccounts,
+  buildSetDefence,
+  buildSetEmail,
+  buildSetSetting,
+  buildSetTime,
+  buildSetWifi,
+  deviceStatusFromReply,
+  parseAlarmAccountsReply,
+  parseCustomCmd,
+  parseDefenceReply,
+  parseEmailReply,
+  parseMessagePush,
+  parseSettingsReply,
+  parseSimpleResult,
+  parseTimeReply,
+  parseUpdateCheckReply,
+  parseUpdateDoReply,
+  parseVersionReply,
+  parseWifiListReply,
+  CMD_ALARM_ACCOUNTS_REPLY,
+  CMD_CANCEL_UPDATE_REPLY,
+  CMD_DEFENCE_REPLY,
+  CMD_CHECK_UPDATE_REPLY,
+  CMD_CUSTOM_REPLY,
+  CMD_DO_UPDATE_REPLY,
+  CMD_EMAIL_REPLY,
+  CMD_MESSAGE_PUSH,
+  CMD_SETTINGS_REPLY,
+  CMD_TIME_REPLY,
+  CMD_VERSION_REPLY,
+  CMD_WIFI_LIST_REPLY,
+  type AlarmAccountsReply,
+  type DefenceReply,
+  type DeviceStatus,
+  type DeviceTime,
+  type EmailReply,
+  type MessagePush,
+  type SettingsReply,
+  type UpdateCheckReply,
+  type UpdateDoReply,
+  type VersionReply,
+  type WifiListReply,
+} from './settings.js';
 
 const RETRY_MS = 1000;
 const MESG_TIMEOUT_MS = 8000;
@@ -64,7 +150,10 @@ const CALL_TIMEOUT_MS = 10_000;
 const RECORD_PAGE = 64;
 const RECORD_MAX_PAGES = 30;
 
-interface RemoteAddr { address: string; port: number }
+interface RemoteAddr {
+  address: string;
+  port: number;
+}
 
 const u32At = (b: Uint8Array, off: number): number => (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | ((b[off + 3] << 24) >>> 0)) >>> 0;
 
@@ -124,8 +213,13 @@ const key = (sub: number, fid: number): string => `${sub}:${fid}`;
 export interface GwellListener {
   /** A message the panel pushed: payload[0] is its command byte. The query answers arrive here too. */
   mesg(devId: number, payload: Uint8Array): void;
-  /** The panel is calling — the doorbell button usually arrives as this. */
-  calling(devId: number): void;
+  /**
+   * The panel is calling — the doorbell button usually arrives as this. `channel` is the link the panel
+   * assigned to the call; `answerCall` picks the call up with it.
+   */
+  calling(devId: number, channel?: number): void;
+  /** The answer to an incoming call arrived with the media parameters — the auto-answer path ends here. */
+  callAnswered?(params: CallParams): void;
   /** A frame the server forwarded from the panel (SRV_FORWARD), the raw body. */
   forward?(devId: number, body: Uint8Array): void;
   /** The session is up or down again. */
@@ -141,6 +235,8 @@ export interface GwellClientOptions {
   rand?: Rand;
   dns?: (host: string) => Promise<string[]>;
   log?: (message: string) => void;
+  /** When the panel calls on its own — the doorbell — answer for it instead of waiting for the owner. */
+  autoAnswer?: boolean;
 }
 
 export interface ReliableOptions {
@@ -167,6 +263,7 @@ export class GwellClient {
   private readonly rand: Rand;
   private readonly dnsFn: (host: string) => Promise<string[]>;
   private readonly logFn: (message: string) => void;
+  private readonly autoAnswer: boolean;
   private readonly listener: GwellListener;
 
   private server: RemoteAddr | null = null;
@@ -197,10 +294,12 @@ export class GwellClient {
     this.rand = options.rand ?? ((n: number) => randomFillSync(new Uint8Array(n)));
     this.dnsFn = options.dns ?? (async (host: string) => (await lookup(host, { family: 4, all: true })).map((a) => a.address));
     this.logFn = options.log ?? (() => undefined);
+    this.autoAnswer = options.autoAnswer ?? false;
     const noop = (): void => undefined;
     this.listener = {
       mesg: options.listener?.mesg ?? noop,
       calling: options.listener?.calling ?? noop,
+      callAnswered: options.listener?.callAnswered ?? noop,
       forward: options.listener?.forward ?? noop,
       online: options.listener?.online ?? noop,
     };
@@ -458,8 +557,16 @@ export class GwellClient {
       return;
     }
     if (f.subtype === ST_CALLING) {
-      // a calling frame from the device is the button press of a doorbell
-      this.listener.calling(f.body.length >= 16 ? u32At(f.body, 12) : f.termId);
+      // a calling frame from the device is the button press of a doorbell: its first word is the channel
+      // the panel assigned to the call — answerCall picks the call up with it
+      const channel = f.body.length >= 16 ? u32At(f.body, 0) : 0;
+      const devId = f.body.length >= 16 ? u32At(f.body, 12) : f.termId;
+      this.listener.calling(devId, channel);
+      if (this.autoAnswer && channel) {
+        this.answerCall(channel, devId)
+          .then((params) => this.listener.callAnswered?.(params))
+          .catch((error: unknown) => this.logFn(`auto-answer: ${error instanceof Error ? error.message : String(error)}`));
+      }
       return;
     }
     if (f.subtype === ST_SRV_FORWARD) this.listener.forward?.(f.termId, f.body);
@@ -537,16 +644,183 @@ export class GwellClient {
     return [...found.values()];
   }
 
+  // ---- the settings and the device commands (settings.ts, commands.ts) ----
+
+  /**
+   * One raw device query: the payload out, the answer back keyed by its command byte. Public so a consumer can
+   * drive a command this file does not wrap yet — the tables of settings.ts and commands.ts name every one.
+   */
+  send(payload: Uint8Array, replyCmd: number): Promise<Uint8Array> {
+    return this.query(payload, replyCmd);
+  }
+
+  /** Everything the device answers about its settings, by name; `raw` keeps the rest by type number. */
+  async getDeviceStatus(): Promise<DeviceStatus> {
+    return deviceStatusFromReply(await this.query(buildGetSettings(), CMD_SETTINGS_REPLY));
+  }
+
+  /** One setting by its number — the ack carries the result code (ACK.SUCCESS when it took). */
+  async setSetting(type: number, value: number): Promise<SettingsReply> {
+    return parseSettingsReply(await this.query(buildSetSetting(type, value), CMD_SETTINGS_REPLY));
+  }
+
+  /** The device's clock. */
+  async getDeviceTime(): Promise<DeviceTime & { result: number }> {
+    return parseTimeReply(await this.query(buildGetTime(), CMD_TIME_REPLY));
+  }
+
+  /** Sets the device's clock; the answer carries the result of the write. */
+  async setDeviceTime(when: Date): Promise<number> {
+    const p = await this.query(
+      buildSetTime({ year: when.getFullYear(), month: when.getMonth() + 1, day: when.getDate(), hour: when.getHours(), minute: when.getMinutes() }),
+      CMD_TIME_REPLY,
+    );
+    return parseTimeReply(p).result;
+  }
+
+  /** The alarm email the device sends its snapshots to. */
+  async getAlarmEmail(): Promise<EmailReply> {
+    return parseEmailReply(await this.query(buildGetEmail(), CMD_EMAIL_REPLY));
+  }
+
+  async setAlarmEmail(address: string): Promise<EmailReply> {
+    return parseEmailReply(await this.query(buildSetEmail(address), CMD_EMAIL_REPLY));
+  }
+
+  /** The wifi networks around the device and the one it joined. */
+  async getWifiList(): Promise<WifiListReply> {
+    return parseWifiListReply(await this.query(buildGetWifiList(), CMD_WIFI_LIST_REPLY));
+  }
+
+  /** Joins the device to a wifi — the same reply shape the list answer uses. */
+  async setWifi(wifiType: number, ssid: string, pass: string): Promise<WifiListReply> {
+    return parseWifiListReply(await this.query(buildSetWifi(wifiType, ssid, pass), CMD_WIFI_LIST_REPLY));
+  }
+
+  /** The defence areas: the membership key and one byte per area. */
+  async getDefenceAreas(): Promise<DefenceReply> {
+    return parseDefenceReply(await this.query(buildGetDefence(), CMD_DEFENCE_REPLY));
+  }
+
+  /** Sets (or learns) the defence areas — the pairs of group and item numbers. */
+  async setDefenceArea(type: number, op: number, areas: readonly [number, number][]): Promise<DefenceReply> {
+    return parseDefenceReply(await this.query(buildSetDefence(type, op, areas), CMD_DEFENCE_REPLY));
+  }
+
+  async clearDefenceGroup(group: number): Promise<{ result: number }> {
+    return parseSimpleResult(await this.query(buildClearDefenceGroup(group), 0x2a), 0x2a, 'a defence-group clear');
+  }
+
+  /** The accounts the device pushes its alarms to. */
+  async getAlarmAccounts(): Promise<AlarmAccountsReply> {
+    return parseAlarmAccountsReply(await this.query(buildGetAlarmAccounts(), CMD_ALARM_ACCOUNTS_REPLY));
+  }
+
+  async setAlarmAccounts(ids: readonly number[]): Promise<AlarmAccountsReply> {
+    return parseAlarmAccountsReply(await this.query(buildSetAlarmAccounts(ids), CMD_ALARM_ACCOUNTS_REPLY));
+  }
+
+  /** The firmware the device runs and the one the server offers. */
+  async getDeviceVersion(): Promise<VersionReply> {
+    return parseVersionReply(await this.query(buildGetVersion(), CMD_VERSION_REPLY));
+  }
+
+  async checkUpdate(): Promise<UpdateCheckReply> {
+    return parseUpdateCheckReply(await this.query(buildCheckUpdate(), CMD_CHECK_UPDATE_REPLY));
+  }
+
+  async doUpdate(): Promise<UpdateDoReply> {
+    return parseUpdateDoReply(await this.query(buildDoUpdate(), CMD_DO_UPDATE_REPLY));
+  }
+
+  async cancelUpdate(): Promise<{ result: number }> {
+    return parseSimpleResult(await this.query(buildCancelUpdate(), CMD_CANCEL_UPDATE_REPLY), CMD_CANCEL_UPDATE_REPLY, 'an update cancel');
+  }
+
+  /** The text message to the device — the panel's messages come back through the message push (cmd 5). */
+  async sendMessage(text: string): Promise<MessagePush> {
+    return parseMessagePush(await this.query(buildMessage(text), CMD_MESSAGE_PUSH), this.devId);
+  }
+
+  /** The custom command to the device; its answer is the custom-command reply (cmd 0x1c). */
+  async sendCustomCommand(command: string | Uint8Array): Promise<{ srcId: number; data: Uint8Array }> {
+    return parseCustomCmd(await this.query(buildCustomCommand(command), CMD_CUSTOM_REPLY), this.devId);
+  }
+
+  /** The SD card: whether it is there, its kind and its totals. */
+  async getSdCardInfo(): Promise<SdInfo> {
+    return parseSdInfo(await this.query(buildSdInfo(), EXT_SD_INFO));
+  }
+
+  async formatSdCard(sdId: number): Promise<{ result: number }> {
+    return parseSimpleResult(await this.query(buildSdFormat(sdId), EXT_SD_FORMAT), EXT_SD_FORMAT, 'an SD format');
+  }
+
+  /** One GPIO pin: the read when asked, the write result when set. */
+  async getGpio(group: number, pin: number): Promise<{ mode: 'set' | 'get'; value: number }> {
+    return parseGpioReply(await this.query(buildGpioGet(group, pin), EXT_GPIO_REPLY));
+  }
+
+  async setGpio(group: number, pin: number, values: readonly number[]): Promise<{ mode: 'set' | 'get'; value: number }> {
+    return parseGpioReply(await this.query(buildGpioSet(group, pin, values), EXT_GPIO_REPLY));
+  }
+
+  /** Opens the door — the doorbell's lock pulse on GPIO 1.0, the app's own open-button command. */
+  async openDoor(): Promise<{ mode: 'set' | 'get'; value: number }> {
+    return parseGpioReply(await this.query(buildDoorOpen(), EXT_GPIO_REPLY));
+  }
+
+  /** The sensor switches — one byte per eight slots, MSB first. */
+  async getSensorSwitches(): Promise<{ op: number; switches: number[] }> {
+    return parseSensorReply(await this.query(buildSensorSwitches(1), EXT_SENSOR));
+  }
+
+  /** The alarm centre the device reports to: its state, address, port and user. */
+  async getAlarmCentre(): Promise<AlarmCentreReply> {
+    return parseAlarmCentreReply(await this.query(buildAlarmCentreGet(), EXT_ALARM_CENTRE_REPLY));
+  }
+
+  async setAlarmCentre(state: number, ip: string, port: number, userId: number): Promise<AlarmCentreReply> {
+    return parseAlarmCentreReply(await this.query(buildAlarmCentreSet(state, ip, port, userId), EXT_ALARM_CENTRE_REPLY));
+  }
+
+  /** The device's languages and which one it speaks. */
+  async getLanguage(): Promise<LanguageReply> {
+    return parseLanguageReply(await this.query(buildLanguageGet(), EXT_LANGUAGE_REPLY));
+  }
+
+  async setLanguage(index: number): Promise<LanguageReply> {
+    return parseLanguageReply(await this.query(buildLanguageSet(index), EXT_LANGUAGE_REPLY));
+  }
+
+  /** Tells the device to ring the bell for this account — the doorbell receive of the app. */
+  async setReceiveDoorbell(): Promise<{ result: number; flag: number }> {
+    return parseDeleteAlarmIdReply(await this.query(buildSetReceiveDoorbell(), EXT_DELETE_ALARM_ID_REPLY));
+  }
+
   /** Calls the panel and returns the parameters it answers with — the way to the media, before the media itself. */
   async callParams(): Promise<CallParams> {
     const link = u32At(this.rand(4), 0) >>> 0 || 1;
+    return this.call(link, this.devId, 'camera did not accept the call');
+  }
+
+  /**
+   * Answers an incoming call with the channel the panel assigned it: the same CALLING frame the outgoing
+   * call sends, with the panel's channel in its link word — the answer vP2PLinkAcceptCalling raises in the
+   * old library. The parameters arrive as the ST_CALL_PARAMS answer, keyed by the channel.
+   */
+  async answerCall(channel: number, devId: number = this.devId): Promise<CallParams> {
+    return this.call(channel >>> 0 || 1, devId, 'the panel did not confirm the answer');
+  }
+
+  private async call(link: number, devId: number, why: string): Promise<CallParams> {
     const d = deferred<CallParams>();
     this.callWaiters.set(link, d);
     try {
-      const calling = buildCalling(this.codec, link, this.devId, this.passwordEnc);
+      const calling = buildCalling(this.codec, link, devId, this.passwordEnc);
       await this.sendReliable(calling[0], calling[1], { needAck: true, tries: 3 });
       return await withTimeout(d.promise, CALL_TIMEOUT_MS).catch((error: unknown) => {
-        if (error instanceof TimedOut) throw new GwellError('camera did not accept the call');
+        if (error instanceof TimedOut) throw new GwellError(why);
         throw error;
       });
     } finally {

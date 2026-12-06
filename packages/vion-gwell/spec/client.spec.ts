@@ -367,4 +367,58 @@ test('the whole session: the meeting, the certify, the queries, the pushes and t
   fake.stop();
 });
 
+test('the auto-answer: the panel rings and the client picks up on its own', async () => {
+  const fake = new FakeServer(gwEncodePassword(864213579));
+  await fake.start();
+  const ringing: [number, number | undefined][] = [];
+  const answered: number[] = [];
+  const client = new GwellClient(ACCOUNT, DEV_ID, DEV_PW, {
+    hosts: ['p2p.test'],
+    listsrvPort: fake.port,
+    dns: async () => ['127.0.0.1'],
+    rand: fixedRand,
+    autoAnswer: true,
+    listener: {
+      calling: (devId, channel) => ringing.push([devId, channel]),
+      callAnswered: (params) => answered.push(params.linkId),
+    },
+  });
+  await client.start();
+  await flush();
+  fake.pushCalling(0x77);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(ringing, [[DEV_ID, 0x77]], 'the owner hears the ring with its channel');
+  assert.deepEqual(answered, [0x77], 'the auto-answer resolved the call parameters');
+  assert.equal(fake.calls, 1, 'the answer travelled as a calling frame');
+  await client.stop();
+  fake.stop();
+});
+
+test('the manual answer: the owner takes the channel from the ring and answers', async () => {
+  const fake = new FakeServer(gwEncodePassword(864213579));
+  await fake.start();
+  let ringed: [number, number | undefined] | null = null;
+  const client = new GwellClient(ACCOUNT, DEV_ID, DEV_PW, {
+    hosts: ['p2p.test'],
+    listsrvPort: fake.port,
+    dns: async () => ['127.0.0.1'],
+    rand: fixedRand,
+    listener: {
+      calling: (devId, channel) => {
+        ringed = [devId, channel];
+      },
+    },
+  });
+  await client.start();
+  await flush();
+  fake.pushCalling(0x77);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(ringed, [DEV_ID, 0x77], 'the ring carries the channel');
+  const params = await client.answerCall(0x77);
+  assert.equal(params.linkId, 0x77, 'the parameters come back keyed by the channel');
+  assert.equal(params.calleeId, DEV_ID);
+  await client.stop();
+  fake.stop();
+});
+
 void runTests();
