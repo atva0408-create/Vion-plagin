@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { RingWatcher } from '../src/ring.js';
 import type { SpawnedPipeline } from '../src/sound.js';
 
-const PANEL_RTSP = 'rtsp://192.168.1.184:554/onvif1';
+const PANEL_RTSP = 'rtsp://192.168.10.214:554/onvif1';
 
 function ffmpegSpawn(): SpawnedPipeline {
   const child = spawn('ffmpeg', [
