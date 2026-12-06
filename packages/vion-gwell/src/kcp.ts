@@ -172,6 +172,11 @@ export class Kcp {
     return this.rcvQueue.length;
   }
 
+  /** The messages waiting in the send queue — the backpressure guard of a fast sender. */
+  sendQueueLength(): number {
+    return this.sndQueue.length;
+  }
+
   private moveToQueue(): void {
     while (this.rcvBuf.has(this.rcvNxt) && this.rcvQueue.length < this.rcvQueueLimit) {
       this.rcvQueue.push(this.rcvBuf.get(this.rcvNxt)!);

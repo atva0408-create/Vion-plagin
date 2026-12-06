@@ -25,5 +25,6 @@ export * from './mtp.js';
 export * from './player.js';
 export * from './relay.js';
 export * from './rsa.js';
+export * from './server.js';
 export * from './settings.js';
 export * from './video.js';

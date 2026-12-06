@@ -279,18 +279,18 @@ class FakeServer {
   private settingsReply(payload: Uint8Array): Uint8Array {
     const out = new Uint8Array(12);
     out[0] = CMD_SETTINGS_REPLY;
-    out[1] = 9997; // ACK.SUCCESS
+    out[1] = 1; // the result byte of a taken setting
     out[2] = 1;
     putU32(out, 4, u32(payload, 4));
     putU32(out, 8, u32(payload, 8));
     return out;
   }
 
-  /** The bare result answer: the command byte and the ACK.SUCCESS. */
+  /** The bare result answer: the command byte and the result byte. */
   private simpleReply(cmd: number): Uint8Array {
     const out = new Uint8Array(2);
     out[0] = cmd;
-    out[1] = 9997;
+    out[1] = 1;
     return out;
   }
 
