@@ -16,7 +16,11 @@ export const MESSAGE_DOMAIN = {
   USER: 1,
 } as const;
 
-/** The thing-model commands — the native encodes them; the app passes a path and a JSON value. */
+/**
+ * The thing-model commands — the native encodes them; the app passes a path and a JSON value. The manager's own
+ * log names the message record they build: "msg type:%d, target id:%s, path:%s, value:%s, timeout" — the
+ * ordinal, the device, the property path, the value and the timeout of the call.
+ */
 export const MODEL_CMD = {
   WRITE_PROPERTY: 0,
   READ_PROPERTY: 1,
@@ -24,6 +28,36 @@ export const MODEL_CMD = {
   ADD_PROPERTY: 3,
   DELETE_PROPERTY: 4,
 } as const;
+
+/** The model command request — the arguments MessageMgrInternal.nExecuteModelCmd takes. */
+export interface ModelRequest {
+  /** the MODEL_CMD ordinal */
+  cmd: number;
+  deviceId: string;
+  /** the property path, empty for the commands that carry none */
+  path: string;
+  /** the JSON value, empty when there is none */
+  json: string;
+  timeoutMs: number;
+}
+
+export function modelRequest(cmd: number, deviceId: string, path: string, json: string, timeoutMs: number): ModelRequest {
+  return { cmd, deviceId, path, json, timeoutMs };
+}
+
+/**
+ * The audio mode of the doorbell's talk — AudioModeVM of the app writes it as the "audioMode" property, the
+ * strings "0" and "1". Mode 0 is hold-to-talk, mode 1 tap-to-talk; the names and the details are the app's own.
+ */
+export const AUDIO_MODE = {
+  HOLD_TO_TALK: 0,
+  TAP_TO_TALK: 1,
+} as const;
+
+export const AUDIO_MODE_NAMES: Record<number, { name: string; detail: string }> = {
+  0: { name: 'Hold to Talk', detail: 'Press and hold to speak, release to end' },
+  1: { name: 'Tap to Talk', detail: 'Tap to start the call, tap again to end it' },
+};
 
 /**
  * The built-in command bytes (BuiltInCmd of the app). The RES_* ones take the values of the ad SDK's error

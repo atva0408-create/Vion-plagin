@@ -3,10 +3,13 @@
 import assert from 'node:assert/strict';
 
 import {
+  AUDIO_MODE,
+  AUDIO_MODE_NAMES,
   BUILT_IN_CMD,
   MESSAGE_DOMAIN,
   MODEL_CMD,
   buildHttpProxyResp,
+  modelRequest,
   parseHttpProxyMsg,
 } from '../src/messages.js';
 import { runTests, test } from './helpers.js';
@@ -56,6 +59,18 @@ test('the HTTP-proxy answer builds back to the native JSON', () => {
   assert.deepEqual(JSON.parse(s), { msgId: 9, msgType: 1, msgContent: 'ok' });
   const withEvent = buildHttpProxyResp({ msgId: 9, msgType: 2, msgContent: '', eventType: 3 });
   assert.deepEqual(JSON.parse(withEvent), { msgId: 9, msgType: 2, msgContent: '', eventType: 3 });
+});
+
+test('the audio mode is hold-to-talk or tap-to-talk, with the app’s own names', () => {
+  assert.equal(AUDIO_MODE.HOLD_TO_TALK, 0);
+  assert.equal(AUDIO_MODE.TAP_TO_TALK, 1);
+  assert.deepEqual(AUDIO_MODE_NAMES[0], { name: 'Hold to Talk', detail: 'Press and hold to speak, release to end' });
+  assert.deepEqual(AUDIO_MODE_NAMES[1], { name: 'Tap to Talk', detail: 'Tap to start the call, tap again to end it' });
+});
+
+test('the model request carries the native call’s arguments', () => {
+  const r = modelRequest(MODEL_CMD.WRITE_PROPERTY, '5752186', 'audioMode', '"1"', 5000);
+  assert.deepEqual(r, { cmd: 0, deviceId: '5752186', path: 'audioMode', json: '"1"', timeoutMs: 5000 });
 });
 
 void runTests();
