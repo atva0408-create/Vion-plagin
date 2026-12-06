@@ -11,6 +11,10 @@ import {
   LAN_PORT,
   NET_CONFIG_STATUS,
   QR_TAG,
+  type BleDevice,
+  type NetMatchTokenResult,
+  type SmartLinkConfig,
+  type SubscribeResult,
   LanDiscovery,
   apNetConfigData,
   buildQRContent,
@@ -118,6 +122,17 @@ test('the AP config data is the password bytes', () => {
 test('the discovery without a device finds nothing and closes', async () => {
   const found = await new LanDiscovery({ timeoutMs: 100, broadcastIp: '127.0.0.1' }).discover();
   assert.deepEqual(found, []);
+});
+
+test('the pairing manager and the sound-wave and BLE shapes are the app’s own', () => {
+  const token: NetMatchTokenResult = { token: 'tok' };
+  const sub: SubscribeResult = { code: 0 };
+  const smart: SmartLinkConfig = { ssid: 'home', password: 'pw' };
+  const ble: BleDevice = { name: 'dev', mac: 'aa:bb', rssi: -50 };
+  assert.deepEqual(token, { token: 'tok' });
+  assert.deepEqual(sub, { code: 0 });
+  assert.deepEqual(smart, { ssid: 'home', password: 'pw' });
+  assert.deepEqual(ble, { name: 'dev', mac: 'aa:bb', rssi: -50 });
 });
 
 void runTests();

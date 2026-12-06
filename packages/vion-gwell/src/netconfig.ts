@@ -304,3 +304,40 @@ export class LanDiscovery {
     return [...found.values()];
   }
 }
+
+// ---- the pairing manager ----
+
+/**
+ * The pairing manager's surface — DevNetConfigMgr of the app: the LAN search (the LanDiscovery above, which
+ * is its searchLanDevs) and the device subscription that binds a found device to the account. The
+ * subscription is the native's (nSubscribeDevice): a token and a device id in, an integer result out.
+ */
+
+/** The net-match token the QR or AP pairing produces — NetMatchTokenResult of the app. */
+export interface NetMatchTokenResult {
+  token: string;
+}
+
+/** The subscription's answer — the integer nSubscribeDevice returns; 0 binds the device to the account. */
+export interface SubscribeResult {
+  code: number;
+}
+
+// ---- the sound-wave and BLE pairing ----
+
+/**
+ * The smart-link (sound-wave) pairing — SmartlinkNetConfig.startSmartLink of the app. Its Java side is
+ * empty: the sound-wave protocol is the native's, and the SDK carries the shape — the ssid and the password
+ * the device pairs over sound.
+ */
+export interface SmartLinkConfig {
+  ssid: string;
+  password: string;
+}
+
+/** A device the BLE scan finds — BLENetConfig of the app; its scan, connect and disconnect are native too. */
+export interface BleDevice {
+  name: string;
+  mac: string;
+  rssi: number;
+}
