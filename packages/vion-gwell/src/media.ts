@@ -139,6 +139,7 @@ export class MediaSession {
   private tickTimer: NodeJS.Timeout | null = null;
   /** The session is over — its close record went out, the timers are cleared. */
   closed = false;
+  private recvPaused = false;
 
   constructor(ports: MediaPorts, cp: CallParams) {
     this.ports = ports;
@@ -292,7 +293,7 @@ export class MediaSession {
         this.streamId = null;
         this.avQ.push(null);
       }
-    } else if (rec.type === TYPE_AV && !control && this.streamId !== null) {
+    } else if (rec.type === TYPE_AV && !control && this.streamId !== null && !this.recvPaused) {
       this.avQ.push(rec.body);
     }
   }
@@ -343,8 +344,18 @@ export class MediaSession {
 
   /** Jumps a playback file switch to the 8-byte descriptor at the offset in seconds. */
   switchFile(descriptor: Uint8Array, offsetS = 0): void {
+    this.sendUserDataRecord(buildSwitchFile(descriptor, offsetS));
+  }
+
+  /** Sends a user-data block on the media conversation — the playback commands ride as these records. */
+  sendUserDataRecord(userData: Uint8Array): void {
     const nonce = this.ports.rand(1)[0] & 0x0f;
-    this.kcpMedia.send(buildUserDataRecord(buildSwitchFile(descriptor, offsetS), nonce));
+    this.kcpMedia.send(buildUserDataRecord(userData, nonce));
+  }
+
+  /** Pauses the data reception — the app's vSetPauseRecvData: the frames stop entering the queue. */
+  setRecvPaused(paused: boolean): void {
+    this.recvPaused = paused;
   }
 
   /** Closes the open stream, keeping the session for another one. */

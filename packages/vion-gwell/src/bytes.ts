@@ -39,6 +39,20 @@ export function putU32(b: Uint8Array, off: number, v: number): void {
   b[off + 3] = (x >>> 24) & 0xff;
 }
 
+export function u64(b: Uint8Array, off: number): bigint {
+  let v = 0n;
+  for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[off + i]);
+  return v;
+}
+
+export function putU64(b: Uint8Array, off: number, v: bigint): void {
+  let x = v < 0n ? v + (1n << 64n) : v;
+  for (let i = 0; i < 8; i++) {
+    b[off + i] = Number(x & 0xffn);
+    x >>= 8n;
+  }
+}
+
 export const hex = (b: Uint8Array): string => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('hex');
 
 export function unhex(s: string): Uint8Array {

@@ -20,6 +20,7 @@ export * from './media.js';
 export * from './netconfig.js';
 export * from './messages.js';
 export * from './mtp.js';
+export * from './player.js';
 export * from './relay.js';
 export * from './rsa.js';
 export * from './settings.js';
