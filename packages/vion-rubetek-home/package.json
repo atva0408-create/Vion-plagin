@@ -1,0 +1,40 @@
+{
+  "name": "@vionvision/rubetek-home",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Rubetek smart-home SDK for VION plugins: the CCC and IOT clouds of rubetek.com — the account sign-in with its token refresh, the house devices with their states and custom data, the relays and their unlock, the parameter writes and the device watch. The home half of the Rubetek ecosystem next to the panel SDK (@vionvision/gwell). The consumers bundle it; it is not published.",
+  "author": "VION (https://vionvision.tech)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "format": "prettier --write \"src/\" --ignore-unknown --no-error-on-unmatched-pattern",
+    "lint": "eslint --fix .",
+    "test": "tsx spec/models.spec.ts && tsx spec/auth.spec.ts && tsx spec/client.spec.ts"
+  },
+  "devDependencies": {
+    "@stylistic/eslint-plugin": "^5.10.0",
+    "@types/node": "26.6.2",
+    "@typescript-eslint/parser": "^8.70.1",
+    "eslint": "9.39.2",
+    "globals": "^17.12.0",
+    "prettier": "^3.9.9",
+    "tsx": "^4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.70.1"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atva0408-create/Vion-plagin.git",
+    "directory": "packages/vion-rubetek-home"
+  }
+}
