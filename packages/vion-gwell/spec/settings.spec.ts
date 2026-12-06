@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 
 import { putU16, putU32, u32 } from '../src/bytes.js';
 import {
+  BUZZER,
   SETTING_TYPE,
+  VOLUME_MAX,
+  VOLUME_MIN,
   buildCheckUpdate,
   buildClearDefenceGroup,
   buildGetAlarmAccounts,
@@ -54,6 +57,13 @@ test('the settings get is four zero bytes and the set carries type and value as 
   assert.deepEqual([...buildGetDefence()], [0x13, 0]);
   assert.deepEqual([...buildGetAlarmAccounts()], [0x16, 0]);
   assert.deepEqual([...buildGetVersion()], [0x27]);
+});
+
+test('the buzzer states and the volume scale are the app’s own', () => {
+  assert.deepEqual({ ...BUZZER }, { OFF: 0, ONE_MIN: 1, TWO_MIN: 2, THREE_MIN: 3 });
+  assert.equal(VOLUME_MIN, 0);
+  assert.equal(VOLUME_MAX, 9);
+  assert.deepEqual([...buildSetSetting(SETTING_TYPE.BUZZER, BUZZER.TWO_MIN)], [1, 0, 1, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
 });
 
 test('the device time set packs the year as a word and the four fields as bytes', () => {

@@ -421,4 +421,14 @@ test('the manual answer: the owner takes the channel from the ring and answers',
   fake.stop();
 });
 
+test('the volume and the buzzer refuse what the app does not carry', async () => {
+  // the validation lives before the wire — an unstarted client throws on the bad values alone
+  const client = new GwellClient(ACCOUNT, DEV_ID, DEV_PW, { hosts: ['p2p.test'], dns: async () => ['127.0.0.1'] });
+  await assert.rejects(client.setVolume(10), RangeError);
+  await assert.rejects(client.setVolume(-1), RangeError);
+  await assert.rejects(client.setVolume(1.5), RangeError);
+  await assert.rejects(client.setBuzzer(4), RangeError);
+  await assert.rejects(client.setBuzzer(-1), RangeError);
+});
+
 void runTests();

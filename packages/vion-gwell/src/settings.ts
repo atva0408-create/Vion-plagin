@@ -101,6 +101,16 @@ export const SETTING_TYPE = {
 /** The answer codes of the acks — P2PConstants.ACK_RET_TYPE. */
 export const ACK = { SUCCESS: 9997, INSUFFICIENT_PERMISSIONS: 9996, NET_ERROR: 9998, PWD_ERROR: 9999 } as const;
 
+/** The volume scale of the app — silent (0) to the loudest (9); the iOS setDeviceVolume range. */
+export const VOLUME_MIN = 0;
+export const VOLUME_MAX = 9;
+
+/**
+ * The buzzer states of the alarm control — the app's own four: silent, then a ring of one, two or three
+ * minutes. The app's smart-alert carries the same four as guardParm.soundEn, in seconds: 0, 60, 120, 180.
+ */
+export const BUZZER = { OFF: 0, ONE_MIN: 1, TWO_MIN: 2, THREE_MIN: 3 } as const;
+
 // ---- the builders ----
 
 const bytes = (...values: number[]): Uint8Array => Uint8Array.from(values);

@@ -92,6 +92,10 @@ import {
   type SdInfo,
 } from './commands.js';
 import {
+  BUZZER,
+  SETTING_TYPE,
+  VOLUME_MAX,
+  VOLUME_MIN,
   buildCancelUpdate,
   buildCheckUpdate,
   buildClearDefenceGroup,
@@ -620,6 +624,22 @@ export class GwellClient {
   /** One setting by its number — the ack carries the result code (ACK.SUCCESS when it took). */
   async setSetting(type: number, value: number): Promise<SettingsReply> {
     return parseSettingsReply(await this.query(buildSetSetting(type, value), CMD_SETTINGS_REPLY));
+  }
+
+  /** The speaker volume — VOLUME_MIN (silent) through VOLUME_MAX (the loudest); getDeviceStatus reads it back. */
+  async setVolume(level: number): Promise<SettingsReply> {
+    if (!Number.isInteger(level) || level < VOLUME_MIN || level > VOLUME_MAX) {
+      throw new RangeError(`the volume is ${VOLUME_MIN}..${VOLUME_MAX}, got ${level}`);
+    }
+    return this.setSetting(SETTING_TYPE.VOLUME, level);
+  }
+
+  /** The buzzer of the alarm control — BUZZER.OFF for silence, or the ring of one, two or three minutes. */
+  async setBuzzer(state: number): Promise<SettingsReply> {
+    if (!Number.isInteger(state) || state < BUZZER.OFF || state > BUZZER.THREE_MIN) {
+      throw new RangeError(`the buzzer state is ${BUZZER.OFF}..${BUZZER.THREE_MIN}, got ${state}`);
+    }
+    return this.setSetting(SETTING_TYPE.BUZZER, state);
   }
 
   /** The device's clock. */
