@@ -42,9 +42,11 @@ import {
   parseCertifyResp,
   parseDetectReply,
   parseListsrfReply,
+  parseQueryFriendsResp,
   parseRemoteMsg,
   termId,
   type Frame,
+  type FriendStatus,
   type P2PAccount,
   type Rand,
 } from './cloud.js';
@@ -680,6 +682,13 @@ export class GwellClient {
       EXT_VIDEO_COLOR_SET,
       'a video colour',
     );
+  }
+
+  /** The friends of the device — who it is shared with: the query-friends answer, parsed. */
+  async friends(): Promise<FriendStatus[]> {
+    const f = buildQueryFriends(this.codec, [this.devId]);
+    const resp = await this.sendReliable(f[0], f[1], { needResp: ST_QUERY_FRIENDS_RESP, tries: 2 });
+    return resp !== null ? parseQueryFriendsResp(resp) : [];
   }
 
   /** The device's clock. */
