@@ -17,6 +17,7 @@ export * from './gute.js';
 export * from './kcp.js';
 export * from './lan.js';
 export * from './media.js';
+export * from './netconfig.js';
 export * from './messages.js';
 export * from './mtp.js';
 export * from './relay.js';
