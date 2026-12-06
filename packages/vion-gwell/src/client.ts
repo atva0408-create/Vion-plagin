@@ -68,6 +68,8 @@ import {
   EXT_SD_FORMAT,
   EXT_SD_INFO,
   EXT_SENSOR,
+  EXT_VIDEO_COLOR_SET,
+  EXT_VIDEO_QUALITY_REPLY,
   buildAlarmCentreGet,
   buildAlarmCentreSet,
   buildCustomCommand,
@@ -81,6 +83,8 @@ import {
   buildSetReceiveDoorbell,
   buildSdFormat,
   buildSdInfo,
+  buildVideoColorSet,
+  buildVideoQualitySet,
   parseAlarmCentreReply,
   parseDeleteAlarmIdReply,
   parseGpioReply,
@@ -91,6 +95,7 @@ import {
   type LanguageReply,
   type SdInfo,
 } from './commands.js';
+import { COLOR_MODE } from './light.js';
 import {
   BUZZER,
   SETTING_TYPE,
@@ -656,6 +661,25 @@ export class GwellClient {
    *  LED_TYPE after the old SDK's table). */
   async setLedStatus(on: boolean): Promise<SettingsReply> {
     return this.setSetting(SETTING_TYPE.LED_TYPE, on ? 1 : 0);
+  }
+
+  /** The video quality — RECORD_QUALITY 0 through 4 (TopSpeed to SuperDefinition); the answer is the
+   *  quality reply (241) of the extended command. */
+  async setVideoQuality(level: number): Promise<{ result: number }> {
+    return parseSimpleResult(
+      await this.query(buildVideoQualitySet(level), EXT_VIDEO_QUALITY_REPLY),
+      EXT_VIDEO_QUALITY_REPLY,
+      'a video quality',
+    );
+  }
+
+  /** The video colour — black-and-white (the IR LED on) or colour (it off); the app's colour mode. */
+  async setVideoColor(colorful: boolean): Promise<{ result: number }> {
+    return parseSimpleResult(
+      await this.query(buildVideoColorSet(colorful ? COLOR_MODE.COLORFUL : COLOR_MODE.BLACK_WHITE), EXT_VIDEO_COLOR_SET),
+      EXT_VIDEO_COLOR_SET,
+      'a video colour',
+    );
   }
 
   /** The device's clock. */

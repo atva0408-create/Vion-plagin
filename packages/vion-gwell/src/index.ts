@@ -25,3 +25,4 @@ export * from './player.js';
 export * from './relay.js';
 export * from './rsa.js';
 export * from './settings.js';
+export * from './video.js';
