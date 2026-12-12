@@ -37,7 +37,9 @@ const CATEGORY_OVERRIDES: Record<string, Category> = {
   'camera-ui-audio-yamnet': 'detection',
   'camera-ui-coral': 'ai-model',
   'camera-ui-coreml': 'ai-model',
+  'camera-ui-dahua': 'camera-source',
   'camera-ui-eufy': 'camera-source',
+  'camera-ui-hikvision': 'camera-source',
   'camera-ui-homeassistant': 'automation',
   'camera-ui-homekit': 'automation',
   'camera-ui-ncnn': 'ai-model',
@@ -211,6 +213,13 @@ async function main(): Promise<void> {
   for (const folder of folders) {
     const { name, entry } = buildEntry(folder);
     catalog[name] = entry;
+  }
+
+  // These two release packages have native video helpers built outside this repository.
+  // A full source checkout uses buildEntry above. The public catalog carries their signed-off release metadata.
+  for (const folder of ['camera-ui-dahua', 'camera-ui-hikvision']) {
+    const name = '@vionvision/' + folder;
+    if (!catalog[name]) catalog[name] = JSON.parse(readFileSync(resolve(ROOT, folder, 'catalog-entry.json'), 'utf-8')) as CatalogEntry;
   }
 
   for (const [name, entry] of Object.entries(EXTERNAL_PLUGINS)) {

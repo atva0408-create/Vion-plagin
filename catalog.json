@@ -93,6 +93,39 @@
       "node": ">=22.0.0"
     }
   },
+  "@vionvision/camera-ui-dahua": {
+    "displayName": "Dahua",
+    "category": "camera-source",
+    "featured": false,
+    "tagline": "Dahua cameras and recorders via P2P by serial number or local RTSP.",
+    "i18n": {
+      "en": {
+        "tagline": "Dahua cameras and recorders via P2P by serial number or local RTSP."
+      },
+      "ru": {
+        "tagline": "Камеры и регистраторы Dahua по серийному номеру через P2P или по локальному RTSP."
+      },
+      "de": {
+        "tagline": "Dahua-Kameras und -Rekorder über P2P per Seriennummer oder lokales RTSP."
+      }
+    },
+    "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/camera-ui-dahua/logo.png",
+    "screenshots": [],
+    "protocolLevel": 2,
+    "os": [
+      "linux",
+      "win32",
+      "darwin"
+    ],
+    "cpu": [
+      "x64",
+      "arm64"
+    ],
+    "engines": {
+      "camera.ui": ">=2.2.11",
+      "node": ">=22.0.0"
+    }
+  },
   "@vionvision/camera-ui-eufy": {
     "displayName": "Eufy",
     "category": "camera-source",
@@ -117,6 +150,39 @@
     "engines": {
       "camera.ui": ">=2.2.5",
       "node": ">=24.5.0"
+    }
+  },
+  "@vionvision/camera-ui-hikvision": {
+    "displayName": "Hikvision",
+    "category": "camera-source",
+    "featured": false,
+    "tagline": "Hikvision cameras and recorders via Hik-Connect or local RTSP.",
+    "i18n": {
+      "en": {
+        "tagline": "Hikvision cameras and recorders via Hik-Connect or local RTSP."
+      },
+      "ru": {
+        "tagline": "Камеры и регистраторы Hikvision через Hik-Connect или по локальному RTSP."
+      },
+      "de": {
+        "tagline": "Hikvision-Kameras und -Rekorder über Hik-Connect oder lokales RTSP."
+      }
+    },
+    "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/camera-ui-hikvision/logo.png",
+    "screenshots": [],
+    "protocolLevel": 2,
+    "os": [
+      "linux",
+      "win32",
+      "darwin"
+    ],
+    "cpu": [
+      "x64",
+      "arm64"
+    ],
+    "engines": {
+      "camera.ui": ">=2.2.11",
+      "node": ">=22.0.0"
     }
   },
   "@vionvision/camera-ui-homeassistant": {
