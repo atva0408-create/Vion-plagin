@@ -33,6 +33,8 @@ const SKIP_FILE_MARK = 'i18n-skip-file';
 // The legacy variants take their code and build config from the regular plugin when they are built (their
 // scripts/sync.mjs), and neither is in the repository: both are read from where they come from.
 const BUILT_FROM: Record<string, string> = {
+  'camera-ui-dahua': 'packages/camera-link',
+  'camera-ui-hikvision': 'packages/camera-link',
   'camera-ui-onnx-legacy': 'camera-ui-onnx',
   'camera-ui-openvino-legacy': 'camera-ui-openvino',
 };
@@ -210,6 +212,11 @@ export function pluginTexts(pluginDir: string): string[] {
   const description = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8')).description;
   if (typeof description === 'string' && description.trim()) texts.add(description);
   const code = codeDir(pluginDir);
+  // Errors and conditional titles are not literal schema fields.
+  const messages = join(code, 'settings-messages.json');
+  if (existsSync(messages)) {
+    for (const text of JSON.parse(readFileSync(messages, 'utf8')) as string[]) texts.add(text);
+  }
   for (const file of sourceFiles(code)) {
     // the build config and the contract describe the plugin to the build, not to people
     if (['cameraui.config.ts', 'contract.ts', 'eslint.config.js'].includes(relative(code, file))) continue;
@@ -298,7 +305,8 @@ export function check(pluginDir: string): string[] {
     }
   }
 
-  const config = join(codeDir(pluginDir), 'cameraui.config.ts');
+  const localConfig = join(pluginDir, 'cameraui.config.ts');
+  const config = existsSync(localConfig) ? localConfig : join(codeDir(pluginDir), 'cameraui.config.ts');
   if (!existsSync(config) || !/additionalFiles:\s*\[[^\]]*['"]i18n['"]/s.test(readFileSync(config, 'utf8'))) {
     problems.push(`cameraui.config.ts: 'i18n' is not in additionalFiles, the translations would not be shipped`);
   }

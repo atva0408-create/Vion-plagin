@@ -4,6 +4,8 @@ export const NODE = {
   'camera-ui-ring': 'externals/ring',
   'camera-ui-eufy': 'externals/eufy-sdk',
   'camera-ui-apple-llm': '',
+  'camera-ui-dahua': '',
+  'camera-ui-hikvision': '',
   'camera-ui-homeassistant': '',
   'camera-ui-nvr': '',
   'camera-ui-pamdiff': '',
