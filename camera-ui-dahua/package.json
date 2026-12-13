@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && npm test",
     "lint": "eslint src",
     "test": "tsx spec/plugin.spec.ts",
+    "bridge": "node ../packages/camera-link/build.mjs",
     "bundle": "npm run build && cui bundle",
     "prepublishOnly": "node -e \"if(!process.env.SAFE_PUBLISH){console.error('Error: Please use @camera.ui/cli to publish the plugin:\\n  npm run publish:alpha\\n  npm run publish:beta\\n  npm run publish:latest\\n');process.exit(1)}\""
   },
