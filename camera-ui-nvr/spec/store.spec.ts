@@ -101,6 +101,19 @@ function planOf(store: Store, run: () => unknown, values: number[] = [1]): strin
 }
 
 {
+  const store = new Store(join(dir, 'next.db'));
+  const later = store.addSegment(segment('a', 2000));
+  const first = store.addSegment(segment('a', 1000));
+  const second = store.addSegment({ ...segment('a', 1000), path: join(dir, 'same-time.ts') });
+  store.addSegment(segment('a', 500));
+  assert.equal(store.nextSegment('a', 'high', first, 1000)?.id, second);
+  assert.equal(store.nextSegment('a', 'high', second, 1000)?.id, later);
+  assert.equal(store.nextSegment('a', 'high', later, 2000), undefined);
+  assert.match(planOf(store, () => store.nextSegment('a', 'high', first, 1000)), /start_us>/);
+  store.close();
+}
+
+{
   const store = new Store(join(dir, 'segments.db'));
   for (let i = 0; i < 50; i++) store.addSegment(segment(`cam${i % 5}`, (50 - i) * 60_000_000));
   assert.equal(store.oldestSegments(1)[0].start_us, 60_000_000, 'the oldest file of all cameras');

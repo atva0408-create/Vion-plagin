@@ -31,7 +31,7 @@ type Stats = Awaited<ReturnType<VionNvr['getEventStats']>>;
 interface Internals {
   cameras: Map<string, unknown>;
   store: Store;
-  queryEvents(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number, scanRows: number): { events: RecordedEvent[]; hasMore: boolean };
+  queryEvents(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number, scanRows: number): Promise<{ events: RecordedEvent[]; hasMore: boolean }>;
 }
 function start(cameras: Record<string, string[]>): { nvr: VionNvr; internals: Internals } {
   const api = {
@@ -167,7 +167,7 @@ const BEFORE: Stats[] = [
   { total: 869, segments: 2039, episodes: 0, byType: { vehicle: 203, person: 443, motion: 166, animal: 165 }, capped: false },
   { total: 5006, segments: 8863, episodes: 0, byType: { person: 2865, vehicle: 1422, animal: 737, motion: 730 }, capped: true },
   { total: 359, segments: 602, episodes: 0, byType: { animal: 48, person: 191, vehicle: 89, motion: 61 }, capped: false },
-  { total: 0, segments: 0, episodes: 0, byType: {}, capped: false },
+  { total: 5006, segments: 8863, episodes: 0, byType: { person: 2865, vehicle: 1422, animal: 737, motion: 730 }, capped: true },
   { total: 344, segments: 593, episodes: 0, byType: { person: 164, vehicle: 75, motion: 69, animal: 48 }, capped: false },
   { total: 167, segments: 257, episodes: 0, byType: { motion: 11, animal: 28, vehicle: 59, person: 59 }, capped: false },
   // the events still going on (2% of the fixture) reach now: they are in a range that began after them (nvr 0.15.0)
@@ -204,7 +204,7 @@ const CASES: [string, 'counted' | 'parsed', string[], GetEventsOptions][] = [
   ['with detections, very confident', 'parsed', ['a', 'b'], { hasDetections: true, minConfidence: 0.95 }],
   ['with a recording', 'counted', [], { hasRecording: true }],
   ['with a recording, the low stream of d', 'counted', ['d'], { hasRecording: true, withRecordingInfo: true }],
-  ['with a recording that is not looked up', 'counted', [], { hasRecording: true, withRecordingInfo: false }],
+  ['with a recording, omit the field in the response', 'counted', [], { hasRecording: true, withRecordingInfo: false }],
   ['favourites', 'counted', [], { favoritesOnly: true }],
   ['still going on, with a recording', 'counted', [], { state: 'active', hasRecording: true }],
   ['two hours', 'counted', ['a'], afternoon],
@@ -241,12 +241,15 @@ const big = start({ x: ['high'] });
     const startTime = B0 + (fromNewest >= 1997 && fromNewest <= 2001 ? 101_499 - 1997 : i) * 1000;
     const segments = i % 4000 === 7 ? [{ firstSeen: startTime, lastSeen: startTime, detections: [{ label: 'person', score: 0.9 }], attributes: [] }] : [];
     const event = { id: `x${i}`, cameraId: 'x', state: 'ended', startTime, endTime: startTime + 500, lastUpdate: startTime + 500, types: ['motion'], triggers: [], segments };
+    if (fromNewest === 20_000) Object.assign(event, { ai: { title: 'rare-query-hit', description: '', tags: [] } });
     insert.run(event.id, 'x', startTime, event.endTime, 'ended', JSON.stringify(event));
     // and one in 4000 a recording, which the three events next to it share
     if (i % 4000 === 11) recording(big.internals.store, 'x', 'high', startTime - 1000, startTime + 2000);
   }
   big.internals.store.sql.exec('COMMIT');
 }
+const rare = await big.nvr.getEvents({ limit: 50, search: 'rare-query-hit' });
+assert.deepEqual(rare.events.map((e) => e.id), ['x81499'], 'the first hit on row 20,001 survives the scan budget');
 const BIG_CASES: [string, GetEventsOptions][] = [
   ['everything', {}],
   ['the few with a detection', { hasDetections: true }],
@@ -300,10 +303,37 @@ if (PRINT) process.exit(0);
   const listed = await nvr.getEvents({ limit: 40, withRecordingInfo: true });
   assert.equal(listed.events.length >= 40 && calls.segments === 0, true, 'a page of events is told about its recordings by the index alone');
   assert.ok(listed.events.some((e) => e.hasRecording) && listed.events.some((e) => !e.hasRecording));
+  const visible = await nvr.getEvents({ limit: 40, hasRecording: true });
+  const hidden = await nvr.getEvents({ limit: 40, hasRecording: true, withRecordingInfo: false });
+  assert.ok(visible.events.length && visible.events.every((e) => e.hasRecording));
+  assert.deepEqual(hidden.events.map((e) => e.id), visible.events.map((e) => e.id));
+  assert.ok(hidden.events.every((e) => !('hasRecording' in e)));
+  let yielded = false;
+  setImmediate(() => (yielded = true));
+  assert.deepEqual(await nvr.getEvents({ search: 'no-such-event-in-this-fixture' }), { events: [], hasMore: false });
+  assert.ok(yielded, 'a search miss lets the recorder run between batches');
   // the archive is summed once for the storage page
   await nvr.getStorageStats();
   assert.equal(calls.totalBytes, 0, 'the storage statistics sum the archive in the pass that reads the cameras');
 }
 
-console.log('stats.spec: event counts, recording lookups and storage statistics answer what they did before; recordings found by the index, plain counts made by the database — ok');
+{
+  const { nvr, internals } = start({});
+  const store = internals.store;
+  const from = NOW - 900_000;
+  for (let i = 0; i < 15; i++) recording(store, 'cam', 'high', from + i * 60_000, from + (i + 1) * 60_000);
+  const liveSegmentId = store.segments('cam', 'high', from * 1000, NOW * 1000).at(-1)!.id;
+  internals.cameras.set('cam', { recorders: new Map([['high', { liveSegmentId, isRecording: true }]]) });
+  const coverage = await nvr.getRecordingCoverage('cam', from, NOW);
+  assert.equal(coverage.union.length, 1);
+  assert.equal(coverage.union[0].liveTip, true);
+  assert.equal(coverage.lastClosedMs, NOW - 60_000);
+  assert.equal((await nvr.getRecordingCoverage('cam', NOW - 30_000, NOW)).lastClosedMs, 0);
+  await assert.rejects(nvr.setEventFavorite('unknown', true), /not saved/);
+  await assert.rejects(nvr.setEpisodeFavorite('unknown', true), /not saved/);
+  store.cameraStats = () => assert.fail('passive inventory scanned the archive');
+  assert.deepEqual(await nvr.getStorageStats(undefined, true), { paused: false, cameras: { cam: { isRecording: true } } });
+}
+
+console.log('stats.spec: event counts, recording filters, coverage and passive storage status — ok');
 process.exit(0);

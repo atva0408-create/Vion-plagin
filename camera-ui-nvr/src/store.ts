@@ -152,6 +152,14 @@ export class Store {
         PRIMARY KEY (episode_id, event_id)
       );
       CREATE INDEX IF NOT EXISTS episode_members_event ON episode_members (event_id);
+      -- Only relative identifiers, so a pending job survives a restart and an archive move.
+      CREATE TABLE IF NOT EXISTS pending_cleanup (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        camera_id TEXT NOT NULL,
+        UNIQUE (kind, item_id, camera_id)
+      );
       CREATE TABLE IF NOT EXISTS crossings (
         camera_id TEXT NOT NULL,
         line TEXT NOT NULL,
@@ -368,7 +376,7 @@ export class Store {
 
   public nextSegment(cameraId: string, role: string, afterId: number, afterStartUs: number): SegmentRow | undefined {
     return (this.db
-      .prepare('SELECT * FROM segments WHERE camera_id = ? AND role = ? AND (start_us > ? OR (start_us = ? AND id > ?)) ORDER BY start_us, id LIMIT 1')
+      .prepare('SELECT * FROM segments WHERE camera_id = ? AND role = ? AND start_us >= ? AND (start_us > ? OR id > ?) ORDER BY start_us, id LIMIT 1')
       .get(cameraId, role, afterStartUs, afterStartUs, afterId) ?? undefined) as SegmentRow | undefined;
   }
 
@@ -635,6 +643,20 @@ export class Store {
   public deleteEvent(id: string): void {
     this.db.prepare('DELETE FROM events WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM event_trace WHERE event_id = ?').run(id);
+  }
+
+  public queueCleanup(kind: 'event' | 'episode' | 'face', id: string, cameraId = ''): void {
+    this.db.prepare('INSERT OR IGNORE INTO pending_cleanup(kind, item_id, camera_id) VALUES (?, ?, ?)').run(kind, id, cameraId);
+  }
+
+  public pendingCleanup(after: number): { seq: number; kind: string; item_id: string; camera_id: string }[] {
+    return this.db.prepare('SELECT * FROM pending_cleanup WHERE seq > ? ORDER BY seq LIMIT 100').all(after) as unknown as {
+      seq: number; kind: string; item_id: string; camera_id: string;
+    }[];
+  }
+
+  public finishCleanup(seq: number): void {
+    this.db.prepare('DELETE FROM pending_cleanup WHERE seq = ?').run(seq);
   }
 
   /** The start of the oldest video left of each camera that has any (ms). */

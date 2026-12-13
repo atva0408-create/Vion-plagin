@@ -388,6 +388,8 @@ function clearedTo(json: string | undefined): Map<string, number> {
   return new Map(Object.entries(kept).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] >= 0));
 }
 
+type RecordingStatus = { paused: boolean; cameras: Record<string, { isRecording: boolean }> };
+
 export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private store!: Store;
   private semantic!: SemanticIndex;
@@ -461,6 +463,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private retentionTimer: NodeJS.Timeout | undefined;
   /** The retention pass that runs: the next tick of the timer waits for it instead of starting a second one over it. */
   private retaining: Promise<void> | undefined;
+  private cleanup = Promise.resolve();
   /**
    * Recorded files the retention could not delete, by the id of their row: when it last tried and their size. Told
    * once, tried again an hour later, and out of the quota: the recorder cannot make room with them.
@@ -509,7 +512,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     // the host awaits configureCameras() before FINISH_LAUNCHING: the store must be usable right away
     this.init();
     this.api.on(API_EVENT.FINISH_LAUNCHING, () => void this.start());
-    this.api.on(API_EVENT.SHUTDOWN, () => void this.stop());
+    this.api.on(API_EVENT.SHUTDOWN, () => this.stop());
   }
 
   get storageSchema(): JsonSchema[] {
@@ -1085,6 +1088,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
             problem ??= error.message;
             return undefined;
           });
+          if (this.stopping) return;
           if (last === undefined || last >= row.end_us) continue;
           if (this.store.endSegmentAt(row.id, last, row.end_us)) ended++;
         }
@@ -1115,6 +1119,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     for (const timer of this.externalTimers) clearTimeout(timer);
     this.externalTimers.clear();
     this.playback?.stopAll();
+    // Let an unlink already in flight finish its matching database update before closing SQLite.
+    await this.retaining;
+    await this.cleanup;
     await Promise.all([...this.cameras.keys()].map((id) => this.releaseCamera(id)));
     this.store?.close();
   }
@@ -1463,9 +1470,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * with `before` = the start of the last event it got, so a page never ends between events that started
    * in the same millisecond: it takes them all, even past `limit`.
    */
-  private queryEvents(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number, scanRows: number): { events: RecordedEvent[]; hasMore: boolean } {
+  private async queryEvents(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number, scanRows: number): Promise<{ events: RecordedEvent[]; hasMore: boolean }> {
     const batch = Math.min(Math.max(limit * 2 + 1, 200), 2000);
-    const withRecording = opts.withRecordingInfo ?? opts.hasRecording;
     const out: RecordedEvent[] = [];
     let before = opts.before;
     let scanned = 0;
@@ -1485,8 +1491,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         const raw = JSON.parse(row.data) as RecordedEvent;
         if (!matchesEvent(raw, opts)) continue;
         // the recording lookup costs a query: only for events the other filters let through
-        const ev = this.decorate(raw, row.favorite === 1, withRecording);
-        if (opts.hasRecording && !ev.hasRecording) continue;
+        const ev = this.filteredEvent(raw, row.favorite === 1, opts);
+        if (!ev) continue;
         if (out.length >= limit && row.start_ms !== lastMs) return { events: out, hasMore: true };
         out.push(ev);
         lastMs = row.start_ms;
@@ -1495,7 +1501,14 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       if (rows.length < batch) return { events: out, hasMore: false };
       if (out.length > 0 && scanned >= scanRows) return { events: out, hasMore: true };
       before = rows.at(-1)!.start_ms;
+      await this.nextScanBatch();
     }
+  }
+
+  private async nextScanBatch(): Promise<void> {
+    // A miss must scan to the end. Let recorders and pending RPC calls run between batches.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (this.stopping) throw new Error('NVR is stopping');
   }
 
   /**
@@ -1577,9 +1590,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   ): Promise<{ total: number; segments: number; episodes: number; byType: Record<string, number>; capped: boolean }> {
     await this.ready;
     const scope = cameraIds?.length ? cameraIds : undefined;
-    let counts = this.eventCounts(scope, opts);
+    let counts = await this.eventCounts(scope, opts);
     if (!counts) {
-      const { events, hasMore } = this.queryEvents(scope, { ...opts, before: undefined }, STATS_CAP, STATS_SCAN_ROWS);
+      const { events, hasMore } = await this.queryEvents(scope, { ...opts, before: undefined }, STATS_CAP, STATS_SCAN_ROWS);
       counts = { total: events.length, segments: 0, byType: {}, capped: hasMore };
       for (const ev of events) {
         for (const t of ev.types ?? []) counts.byType[t] = (counts.byType[t] ?? 0) + 1;
@@ -1603,15 +1616,14 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * nothing that needs the event itself: no detections or confidence, no search, no chosen types, triggers or
    * attributes, no hidden types; otherwise there is no answer here and the events are parsed as before.
    */
-  private eventCounts(
+  private async eventCounts(
     cameraIds: string[] | undefined,
     opts: GetEventsOptions,
-  ): { total: number; segments: number; byType: Record<string, number>; capped: boolean } | undefined {
+  ): Promise<{ total: number; segments: number; byType: Record<string, number>; capped: boolean } | undefined> {
     const inEvent = [opts.hasDetections, opts.minConfidence, opts.search].some(Boolean);
     const chosen = [opts.triggers, opts.triggerLabels, opts.types, opts.attributes, opts.levels, ...Object.values(opts.hiddenTypes ?? {})].some((list) => list?.length);
     if (inEvent || chosen) return undefined;
     const batch = Math.min(Math.max(STATS_CAP * 2 + 1, 200), 2000);
-    const withRecording = opts.withRecordingInfo ?? opts.hasRecording;
     const counts = { total: 0, segments: 0, byType: {} as Record<string, number>, capped: false };
     let before: number | undefined;
     let scanned = 0;
@@ -1628,7 +1640,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         limit: batch,
       });
       for (const row of rows) {
-        if (opts.hasRecording && !(withRecording && this.hasRecording(row.camera_id, row.start_ms, row.end_ms))) continue;
+        if (opts.hasRecording && !this.hasRecording(row.camera_id, row.start_ms, row.end_ms)) continue;
         if (counts.total >= STATS_CAP && row.start_ms !== lastMs) return { ...counts, capped: true };
         counts.total++;
         lastMs = row.start_ms;
@@ -1639,6 +1651,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       if (rows.length < batch) return counts;
       if (counts.total > 0 && scanned >= STATS_SCAN_ROWS) return { ...counts, capped: true };
       before = rows.at(-1)!.start_ms;
+      await this.nextScanBatch();
     }
   }
 
@@ -1669,21 +1682,15 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   public async deleteEvents(eventIds: string[]): Promise<void> {
     await this.ready;
-    const deleted: string[] = [];
-    for (const id of eventIds) {
-      const row = this.store.event(id);
-      if (!row) continue;
-      this.store.deleteEvent(id);
-      await rm(this.thumbDir(row.camera_id, id), { recursive: true, force: true });
-      deleted.push(id);
-    }
-    this.forgetEvents(deleted);
-    if (deleted.length) for (const cb of this.deletedListeners) this.safeCall(this.deletedListeners, cb, deleted);
+    if (this.stopping) throw new Error('NVR is stopping');
+    const rows = [...new Set(eventIds)].map((id) => this.store.event(id)).filter((row): row is EventRow => !!row);
+    await this.removeEvents(rows);
   }
 
   public async setEventFavorite(eventId: string, favorite: boolean): Promise<void> {
     await this.ready;
     this.store.setFavorite(eventId, favorite);
+    if (this.store.event(eventId)?.favorite !== (favorite ? 1 : 0)) throw new Error('Event favorite was not saved');
   }
 
   public async onDetectionEvent(callback: (message: DetectionEventMessage) => void): Promise<Unsubscribe> {
@@ -1731,14 +1738,21 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return this.merged(cameraId, this.primaryRole(cameraId), startMs, endMs);
   }
 
-  public async getRecordingCoverage(cameraId: string, startMs: number, endMs: number): Promise<{ roles: Record<string, RecordingSegment[]>; union: RecordingSegment[] }> {
+  public async getRecordingCoverage(
+    cameraId: string,
+    startMs: number,
+    endMs: number,
+  ): Promise<{ roles: Record<string, RecordingSegment[]>; union: RecordingSegment[]; lastClosedMs: number }> {
     await this.ready;
     const roles: Record<string, RecordingSegment[]> = {};
+    let lastClosedMs = 0;
     for (const role of ['high', 'mid', 'low']) {
-      const segs = this.merged(cameraId, role, startMs, endMs);
+      const segs = this.merged(cameraId, role, startMs, endMs, (end) => {
+        lastClosedMs = Math.max(lastClosedMs, end);
+      });
       if (segs.length) roles[role] = segs;
     }
-    return { roles, union: mergeRanges(Object.values(roles).flat()) };
+    return { roles, union: mergeRanges(Object.values(roles).flat()), lastClosedMs };
   }
 
   /**
@@ -2384,8 +2398,16 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   // ----------------------------------------------------------------- storage
 
   /** `timeZone`: the zone the first and the last day of each camera's archive are named in (the server's without it). */
-  public async getStorageStats(timeZone?: string): Promise<StorageStats> {
+  public async getStorageStats(timeZone?: string): Promise<StorageStats>;
+  public async getStorageStats(timeZone: undefined, statusOnly: true): Promise<RecordingStatus>;
+  public async getStorageStats(timeZone?: string, statusOnly = false): Promise<StorageStats | RecordingStatus> {
     await this.ready;
+    // Passive inventory needs only live recorder state. Older plugins ignore the extra argument.
+    if (statusOnly) {
+      const cameras: RecordingStatus['cameras'] = {};
+      for (const [id, managed] of this.cameras) cameras[id] = { isRecording: [...managed.recorders.values()].some((r) => r.isRecording) };
+      return { paused: this.paused, cameras };
+    }
     const zone = this.zoneFormat(timeZone);
     const fs = await statfs(this.recordingsDir);
     const total = fs.blocks * fs.bsize;
@@ -2449,6 +2471,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * failing disk can take longer than that: a second one went over the same files beside it.
    */
   private enforceRetention(): Promise<void> {
+    if (this.stopping) return Promise.resolve();
     this.retaining ??= this.retain().finally(() => (this.retaining = undefined));
     return this.retaining;
   }
@@ -2662,13 +2685,19 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       let kept: SegmentRow | undefined;
       for (let batch = this.store.segmentsBefore(cutoffUs, 200); batch.length && !pass.refused; batch = this.store.segmentsBefore(cutoffUs, 200, kept)) {
         for (const seg of batch) {
+          if (this.stopping) return;
           if (pass.refused) break;
+          if (this.isLiveSegment(seg.id)) {
+            kept = seg;
+            continue;
+          }
           if (!this.waitsForRetry(seg) && (await this.deleteSegmentFile(seg, pass))) removed++;
           else kept = seg;
         }
         await new Promise((resolve) => setImmediate(resolve));
       }
 
+      if (this.stopping) return;
       // quota and free-space guard: drop the oldest files first
       const GB = 1024 ** 3;
       // Files that cannot be deleted are out of the quota: counted, the guard went on past them to the next oldest, and
@@ -2701,6 +2730,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       const refusedByDays = pass.refused;
       Object.assign(pass, { inARow: 0, refused: false });
       for (let tries = 0; tries < 10_000 && !pass.refused;) {
+        if (this.stopping) return;
         // a disk that says nothing of its size (no blocks) has no free share to keep: the quota alone decides. Read as
         // a share it was NaN, never enough, and the guard deleted up to 10 000 of the oldest files at every pass
         const freePct = freePercent(disk);
@@ -2720,6 +2750,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
           disk = await statfs(this.recordingsDir);
           continue;
         }
+        if (this.stopping) return;
         const oldest = nextRow();
         if (!oldest || this.isLiveSegment(oldest.id)) {
           await pauseIfFull(freePct);
@@ -2744,8 +2775,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         const could = room.failed ? `; ${room.failed} could not be deleted, looked for again at the next look` : '';
         this.logger.log(`Retention: ${room.count} recorded file(s) without a row deleted first for room (${round2(room.bytes / GB)} GB)${could}`);
       }
+      if (this.stopping) return;
       if (this.paused) {
         const freePct = freePercent(await statfs(this.recordingsDir));
+        if (this.stopping) return;
         if (freePct !== undefined && freePct >= s.minFreePercent) {
           this.paused = false;
           this.pushSystemEvent({ type: 'storage', severity: 'success', message: 'Место на диске освободилось: запись возобновлена' });
@@ -2790,18 +2823,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
       // events and their thumbnails follow the same retention (favorites are kept)
       const expired: EventRow[] = this.store.eventsBefore(Date.now() - s.retentionDays * 86_400_000, 1000);
-      for (const row of expired) {
-        this.store.deleteEvent(row.id);
-        await rm(this.thumbDir(row.camera_id, row.id), { recursive: true, force: true });
-      }
-      this.forgetEvents(expired.map((e) => e.id));
-      if (expired.length)
-        for (const cb of this.deletedListeners)
-          this.safeCall(
-            this.deletedListeners,
-            cb,
-            expired.map((e) => e.id),
-          );
+      await this.removeEvents(expired);
       if (removed) this.logger.debug(`Retention removed ${removed} segment(s)`);
     } catch (error) {
       this.logger.warn(`Retention failed: ${(error as Error).message}`);
@@ -3041,7 +3063,6 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     if (cameraIds?.size === 0) return { mode: 'person', label, matches: [], events: [], indexedSince: this.people.oldest(), scoreBand: PERSON_SCORE_BAND };
 
     const filter = opts.filter ?? {};
-    const withRecording = filter.withRecordingInfo ?? filter.hasRecording;
     const matches: SimilarMatch[] = [];
     const events = new Map<string, RecordedEvent>();
     // the filter thins the hits after the ranking: twice the limit is asked for, so a full page usually stays full
@@ -3053,8 +3074,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         if (!row || !inEventRange(row, filter)) continue;
         const raw = JSON.parse(row.data) as RecordedEvent;
         if (!matchesEvent(raw, filter)) continue;
-        event = this.decorate(raw, row.favorite === 1, withRecording);
-        if (filter.hasRecording && !event.hasRecording) continue;
+        event = this.filteredEvent(raw, row.favorite === 1, filter);
+        if (!event) continue;
         events.set(hit.eventId, event);
       }
       matches.push({ eventId: hit.eventId, cameraId: hit.cameraId, segment: hit.seg, trackId: hit.trackId, time: hit.ts, score: hit.score, kind: 'person' });
@@ -3207,6 +3228,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     if (!pictures.length) return undefined;
     try {
       const jpeg = await mosaic(this.ffmpegPath, pictures);
+      if (this.stopping || !this.store.episode(episodeId)) return undefined;
       mkdirSync(dir, { recursive: true });
       await writeFile(join(dir, 'mosaic.jpg'), jpeg);
       await writeFile(join(dir, 'mosaic.key'), key);
@@ -3235,7 +3257,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   public async setEpisodeFavorite(episodeId: string, favorite: boolean): Promise<void> {
     await this.ready;
     const episode = this.episodes.setFavorite(episodeId, favorite === true);
-    if (!episode) return;
+    if (!episode || this.store.episode(episodeId)?.favorite !== (favorite ? 1 : 0)) throw new Error('Episode favorite was not saved');
     // other open views learn it the way they learn any episode change
     const row = this.store.event(episode.members[0]?.eventId ?? '');
     if (row) {
@@ -3358,24 +3380,64 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     }
   }
 
-  private forgetEvents(ids: string[]): void {
-    if (!ids.length) return;
-    try {
-      this.semantic.deleteEvents(ids);
-      this.people.deleteEvents(ids);
-      this.faces.deleteForEvents(ids);
-      this.describer.deleteEvents(ids);
-    } catch (error) {
-      this.logger.warn(`Index cleanup: ${(error as Error).message}`);
-    }
-    // on its own: a failed index cleanup must not leave episodes pointing at deleted events
-    try {
-      for (const episodeId of this.episodes.forgetEvents(ids)) {
-        void rm(join(this.dataDir, 'episodes', episodeId), { recursive: true, force: true }).catch((error: Error) => this.logger.warn(`Episode files: ${error.message}`));
+  /** No asynchronous work inside the transaction. Only publish deletions that actually committed. */
+  private removeEvents(rows: EventRow[]): Promise<void> {
+    if (rows.length) {
+      const ids = rows.map((row) => row.id);
+      const afterCommit: (() => void)[] = [];
+      const db = this.store.sql;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const row of rows) {
+          this.store.deleteEvent(row.id);
+          this.store.queueCleanup('event', row.id, row.camera_id);
+        }
+        this.semantic.deleteEvents(ids, afterCommit);
+        this.people.deleteEvents(ids, afterCommit);
+        this.faces.deleteForEvents(ids, (id) => this.store.queueCleanup('face', id));
+        this.describer.deleteEvents(ids);
+        for (const id of this.episodes.forgetEvents(ids, afterCommit)) this.store.queueCleanup('episode', id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
       }
-    } catch (error) {
-      this.logger.warn(`Episode cleanup: ${(error as Error).message}`);
+      for (const apply of afterCommit) apply();
+      for (const cb of this.deletedListeners) this.safeCall(this.deletedListeners, cb, ids);
     }
+    // Even an empty pass retries previous failures. Serialise manual and scheduled passes.
+    this.cleanup = this.cleanup.then(() => this.drainCleanup()).catch((error: Error) => {
+      this.logger.warn(`File cleanup deferred: ${error.message}`);
+    });
+    return this.cleanup;
+  }
+
+  private async drainCleanup(): Promise<void> {
+    let after = 0;
+    let failed = 0;
+    let reason = '';
+    while (!this.stopping) {
+      const batch = this.store.pendingCleanup(after);
+      if (!batch.length) break;
+      for (const { seq, kind, item_id: id, camera_id: camera } of batch) {
+        if (this.stopping) return;
+        after = seq;
+        try {
+          if (kind === 'event' && camera && id) {
+            if (!this.store.event(id)) await rm(this.thumbDir(camera, id), { recursive: true, force: true });
+          } else if (kind === 'episode' && /^[\w-]+$/.test(id)) {
+            if (!this.store.episode(id)) await rm(join(this.dataDir, 'episodes', id), { recursive: true, force: true });
+          } else if (kind === 'face' && id) {
+            await rm(this.faces.unknownPath(id), { force: true });
+          } else throw new Error('Invalid cleanup item');
+          this.store.finishCleanup(seq);
+        } catch (error) {
+          failed++;
+          reason = (error as Error).message;
+        }
+      }
+    }
+    if (failed) this.logger.warn(`File cleanup deferred for ${failed} item(s), will retry: ${reason}`);
   }
 
   /** RPC proxies of the plugins implementing an interface (CLIP, face embedding), cached per plugin. */
@@ -3546,7 +3608,6 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const filter = opts.filter ?? {};
     const cameras = Array.isArray(opts.cameraIds) ? new Set(opts.cameraIds) : undefined;
     if (cameras?.size === 0) return { matches: [], events: [], hasMore: false };
-    const withRecording = filter.withRecordingInfo ?? filter.hasRecording;
     const matches: ClipSearchResult[] = [];
     const events: RecordedEvent[] = [];
     let passed = 0;
@@ -3566,8 +3627,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       if (!row || !inEventRange(row, filter)) continue;
       const raw = JSON.parse(row.data) as RecordedEvent;
       if (!matchesEvent(raw, filter)) continue;
-      const ev = this.decorate(raw, row.favorite === 1, withRecording);
-      if (filter.hasRecording && !ev.hasRecording) continue;
+      const ev = this.filteredEvent(raw, row.favorite === 1, filter);
+      if (!ev) continue;
       if (passed++ < offset) continue;
       if (matches.length === limit) return { matches, events, hasMore: true };
       matches.push(match);
@@ -4630,13 +4691,15 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return this.primaryRole(cameraId);
   }
 
-  private merged(cameraId: string, role: string, startMs: number, endMs: number): RecordingSegment[] {
+  private merged(cameraId: string, role: string, startMs: number, endMs: number, closed?: (endMs: number) => void): RecordingSegment[] {
     const live = new Set([...(this.cameras.get(cameraId)?.recorders.values() ?? [])].map((r) => r.liveSegmentId).filter((v): v is number => v !== undefined));
     const out: RecordingSegment[] = [];
     for (const seg of this.store.segments(cameraId, role, startMs * 1000, endMs * 1000)) {
       if (!parseKeyframes(seg.keyframes).length && !live.has(seg.id)) continue;
       const startTime = Math.round(seg.start_us / 1000);
       const endTime = Math.round((live.has(seg.id) ? Math.max(seg.end_us, Date.now() * 1000) : seg.end_us) / 1000);
+      // A live tip can absorb all preceding files when the timeline is merged.
+      if (!live.has(seg.id) && endTime > startTime && endTime >= startMs && endTime <= endMs) closed?.(endTime);
       const last = out.at(-1);
       if (last && startTime - last.endTime <= MERGE_GAP_US / 1000) {
         last.endTime = Math.max(last.endTime, endTime);
@@ -4646,6 +4709,13 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       }
     }
     return out;
+  }
+
+  private filteredEvent(event: RecordedEvent, favorite: boolean, opts: GetEventsOptions): RecordedEvent | undefined {
+    const result = this.decorate(event, favorite, opts.hasRecording || opts.withRecordingInfo);
+    if (opts.hasRecording && !result.hasRecording) return undefined;
+    if (opts.withRecordingInfo === false) delete result.hasRecording;
+    return result;
   }
 
   private decorate(event: RecordedEvent, favorite: boolean, withRecording?: boolean): RecordedEvent {

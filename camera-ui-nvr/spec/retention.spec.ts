@@ -14,6 +14,7 @@ import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import VionNvr from '../src/index.js';
 
@@ -57,8 +58,7 @@ const noop = () => undefined;
 const HOUR = 3_600_000;
 const GB = 1024 ** 3;
 
-function plugin(name: string, values: Record<string, unknown>) {
-  const storagePath = mkdtempSync(join(tmpdir(), `nvr-retention-${name}-`));
+function plugin(name: string, values: Record<string, unknown>, storagePath = mkdtempSync(join(tmpdir(), `nvr-retention-${name}-`))) {
   const warnings: string[] = [];
   const logger = { log: noop, warn: (m: string) => warnings.push(m), error: console.error, debug: noop, attention: noop, trace: noop };
   const api = {
@@ -72,7 +72,7 @@ function plugin(name: string, values: Record<string, unknown>) {
   };
   const storage = { values, getValue: async () => undefined, setValue: async () => undefined };
   const nvr = new VionNvr(logger as never, api as never, storage as never);
-  const internals = nvr as unknown as { store: Store; enforceRetention(): Promise<void>; ready: Promise<void>; paused: boolean; systemEvents: SystemEvent[] };
+  const internals = nvr as unknown as { store: Store; enforceRetention(): Promise<void>; stop(): Promise<void>; ready: Promise<void>; paused: boolean; systemEvents: SystemEvent[] };
   const dir = join(storagePath, 'files');
   mkdirSync(dir, { recursive: true });
   const segment = (startMs: number, bytes = 1) => {
@@ -99,7 +99,7 @@ function plugin(name: string, values: Record<string, unknown>) {
   const gone = (seg: { id: number; path: string }) => internals.store.segment(seg.id) === undefined && !existsSync(seg.path);
   const told = () => warnings.filter((w) => w.includes('could not be deleted') || w.includes('refused in a row'));
   const events = () => internals.systemEvents.filter((e) => e.type === 'storage');
-  return { internals, segment, kept, gone, told, events, warnings };
+  return { nvr, storagePath, internals, segment, kept, gone, told, events, warnings };
 }
 
 // ------------------------------------------------------------------ by days: past the files that stay
@@ -306,6 +306,75 @@ for (const code of ['EROFS', 'EPERM']) {
   const late = segment(old + 10 * 60_000);
   await internals.enforceRetention();
   assert.ok(gone(late), 'a pass after the one that ran');
+}
+
+for (const manual of [true, false]) {
+  const settings = { retentionDays: 1, quotaGB: 0, minFreePercent: 5 };
+  const { nvr, internals, storagePath, warnings } = plugin('pictures', settings);
+  await internals.ready;
+  const { store } = internals;
+  const deleted: string[] = [];
+  await nvr.onEventsDeleted((ids) => { deleted.push(...ids); });
+  const startTime = Date.now() - 48 * HOUR;
+  const endTime = startTime + 500;
+  const members = ['one', 'two'].map((eventId) => ({ eventId, cameraId: 'cam-' + eventId }));
+  const dirs = members.map(({ eventId: id, cameraId }) => {
+    store.upsertEvent({ id, cameraId, startTime, endTime, lastUpdate: endTime, state: 'ended', triggers: [], types: [], segments: [] } as never);
+    const path = join(storagePath, 'thumbs', cameraId, id);
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, 'event.jpg'), 'fixture');
+    return path;
+  });
+  const episode = { id: 'ep', startTime, endTime, members };
+  const data = JSON.stringify({ episode, links: [], members });
+  store.upsertEpisode({ id: 'ep', start_ms: startTime, end_ms: endTime, favorite: 0, data }, ['one', 'two']);
+  if (manual) {
+    store.sql.exec("CREATE TRIGGER refused BEFORE DELETE ON episodes BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+    await assert.rejects(nvr.deleteEvents(['one', 'two']), /fixture/);
+    assert.ok(store.event('one') && store.event('two') && store.episode('ep'));
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(store.pendingCleanup(0), []);
+    assert.ok(dirs.every((path) => existsSync(path)));
+    store.sql.exec('DROP TRIGGER refused');
+  }
+  locked.set(dirs[0], 'EACCES');
+  if (manual) await nvr.deleteEvents(['one', 'one', 'two']);
+  else await internals.enforceRetention();
+  assert.deepEqual(deleted.sort(), ['one', 'two']);
+  assert.ok(!store.event('one') && !store.event('two') && !store.episode('ep'));
+  assert.deepEqual(store.episodeIdsOfEvents(['one', 'two']), []);
+  assert.deepEqual(store.pendingCleanup(0).map((row) => row.item_id), ['one']);
+  assert.ok(existsSync(dirs[0]) && !existsSync(dirs[1]));
+  assert.ok(warnings.some((m) => m.includes('EACCES')));
+  locked.delete(dirs[0]);
+  await internals.stop();
+  const restarted = plugin('pictures', settings, storagePath);
+  await restarted.internals.ready;
+  await restarted.internals.enforceRetention();
+  assert.equal(existsSync(dirs[0]), false);
+  assert.deepEqual(restarted.internals.store.pendingCleanup(0), []);
+  await restarted.internals.stop();
+}
+
+{
+  const { internals, storagePath, segment, warnings } = plugin('shutdown', { retentionDays: 1, quotaGB: 0, minFreePercent: 5 });
+  await internals.ready;
+  const file = segment(Date.now() - 48 * HOUR);
+  let release!: () => void;
+  gate = new Promise<void>((resolve) => (release = resolve));
+  const pass = internals.enforceRetention();
+  for (let i = 0; i < 100 && !calls.includes(file.path); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(calls.includes(file.path));
+  const stopped = internals.stop();
+  await new Promise((resolve) => setImmediate(resolve));
+  gate = undefined;
+  release();
+  await Promise.all([pass, stopped]);
+  const db = new DatabaseSync(join(storagePath, 'nvr.db'), { readOnly: true });
+  assert.equal(db.prepare('SELECT id FROM segments WHERE id=?').get(file.id), undefined);
+  db.close();
+  assert.equal(existsSync(file.path), false);
+  assert.ok(!warnings.some((m) => m.includes('database is not open')));
 }
 
 Date.now = realNow;

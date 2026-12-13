@@ -272,27 +272,31 @@ export class Episodes {
   }
 
   /** Removes deleted events from their episodes; an episode left with fewer than two cameras is deleted (its id is returned). */
-  public forgetEvents(eventIds: string[]): string[] {
+  public forgetEvents(eventIds: string[], afterCommit: (() => void)[]): string[] {
     const deleted: string[] = [];
     if (!eventIds.length) return deleted;
     const gone = new Set(eventIds);
     const keep = (l: EpisodeLink) => !gone.has(l.from) && !gone.has(l.to);
-    for (const [id, candidate] of this.candidates) {
-      let changed = false;
-      for (const eventId of gone) changed = candidate.members.delete(eventId) || changed;
-      if (!changed) continue;
-      candidate.links = candidate.links.filter(keep);
-      if (!candidate.members.size) this.candidates.delete(id);
+    const updated = new Map<string, Candidate>();
+    for (const [id, original] of this.candidates) {
+      const members = new Map([...original.members].filter(([eventId]) => !gone.has(eventId)));
+      if (members.size === original.members.size) continue;
+      const candidate = { ...original, members, links: original.links.filter(keep) };
+      updated.set(id, candidate);
+      afterCommit.push(() => {
+        if (members.size) this.candidates.set(id, candidate);
+        else this.candidates.delete(id);
+      });
     }
     for (const episodeId of this.store.episodeIdsOfEvents(eventIds)) {
       const row = this.store.episode(episodeId);
       const stored = row && parse(row);
       if (!row || !stored) continue;
-      const candidate = this.candidates.get(episodeId);
+      const candidate = updated.get(episodeId);
       const members = candidate ? sortedMembers(candidate) : stored.members.filter((m) => !gone.has(m.eventId)).map(stateOfStored);
       if (new Set(members.map((m) => m.cameraId)).size < 2) {
         this.store.deleteEpisode(episodeId);
-        this.candidates.delete(episodeId);
+        afterCommit.push(() => this.candidates.delete(episodeId));
         deleted.push(episodeId);
         continue;
       }

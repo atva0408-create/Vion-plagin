@@ -1,3 +1,9 @@
+## [0.25.7]
+
+- Deleting events now updates their indexes and episodes together. Locked pictures are retried across restarts. Shutdown waits for ongoing file removal before closing the archive.
+- Coverage reports the last closed file even when the timeline joins it to a live recording. Passive inventory reads recorder state without scanning the archive.
+- Filtering by recording works when the response omits recording details. Long searches yield between batches and playback can seek directly to the next segment.
+
 ## [0.25.5]
 
 - Another plugin of the server can take a clip as a file (`nvrExportFile`), with no download made: the intercom keeps each visit as one file. Each clip gets a folder of its own, so two asks for the same second do not write over each other

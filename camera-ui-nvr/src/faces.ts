@@ -484,15 +484,20 @@ export class FaceStore {
     this.deleteUnknown(ids);
   }
 
-  public deleteForEvents(eventIds: string[]): void {
+  /** Queue the pictures in the same transaction. An unlink cannot be rolled back with SQLite. */
+  public deleteForEvents(eventIds: string[], queue: (id: string) => void): void {
+    const del = this.db.prepare('DELETE FROM unknown_faces WHERE id = ?');
     for (const eventId of eventIds) {
       this.db.prepare('DELETE FROM face_sightings WHERE event_id = ?').run(eventId);
       const ids = (this.db.prepare('SELECT id FROM unknown_faces WHERE event_id = ? AND ignored = 0').all(eventId) as { id: string }[]).map((r) => r.id);
-      this.deleteUnknown(ids);
+      for (const id of ids) {
+        del.run(id);
+        queue(id);
+      }
     }
   }
 
-  private unknownPath(id: string): string {
+  public unknownPath(id: string): string {
     return join(this.unknownDir, `${id.replace(/[^\w-]/g, '_')}.jpg`);
   }
 

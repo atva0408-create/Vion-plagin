@@ -267,12 +267,16 @@ export class PersonIndex {
     return Number((this.db.prepare('SELECT COUNT(*) AS n FROM person_vectors').get() as { n: number }).n);
   }
 
-  public deleteEvents(ids: string[]): void {
+  public deleteEvents(ids: string[], afterCommit?: (() => void)[]): void {
     if (!ids.length) return;
     const del = this.db.prepare('DELETE FROM person_vectors WHERE event_id = ?');
     const rows = this.indexes.size ? this.db.prepare('SELECT rowid AS id, model FROM person_vectors WHERE event_id = ?') : undefined;
     for (const id of ids) {
-      for (const row of (rows?.all(id) ?? []) as { id: number | bigint; model: string }[]) this.indexes.get(row.model)?.remove(Number(row.id));
+      for (const row of (rows?.all(id) ?? []) as { id: number | bigint; model: string }[]) {
+        const remove = () => this.indexes.get(row.model)?.remove(Number(row.id));
+        if (afterCommit) afterCommit.push(remove);
+        else remove();
+      }
       del.run(id);
     }
   }

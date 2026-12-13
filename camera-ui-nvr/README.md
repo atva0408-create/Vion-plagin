@@ -21,3 +21,7 @@ VION's own video recorder: it records your cameras and keeps the archive on your
 - "Keep recordings, days": older video and events are deleted automatically; not longer than the plan allows.
 - "Archive limit, GB" and "Minimum free space, %": when the archive exceeds the limit or less space is free, the oldest recordings are deleted.
 - "Record audio": saves the sound of the cameras in the archive; off by default.
+
+## Checking an older archive
+
+Run `node scripts/check-archive.mjs "path/to/nvr.db"` on a consistent backup. The command opens SQLite read-only and reports how many episode links reference missing events or episodes. It also reports episodes without members and the number of pending file removals, if the archive has a cleanup queue. It leaves records and files unchanged.

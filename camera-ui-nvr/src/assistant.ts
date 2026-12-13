@@ -39,7 +39,7 @@ export interface UnknownSighting {
 
 /** What the tools need from the NVR; kept narrow so they are testable without a running plugin. */
 export interface AssistantHost {
-  events(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number): { events: RecordedEvent[]; hasMore: boolean };
+  events(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number): Promise<{ events: RecordedEvent[]; hasMore: boolean }>;
   /**
    * Every event of a range through the same filters, newest first, one at a time and not kept; stops after `maxRows`
    * rows read (`capped`, `oldestMs` the start of the last row read: the events before it were not read).
@@ -632,7 +632,7 @@ export async function callAssistantTool(host: AssistantHost, name: string, input
 
 // ------------------------------------------------------------------ tools
 
-function queryEvents(host: AssistantHost, input: Input, ctx: AssistantToolContext): AssistantToolResult {
+async function queryEvents(host: AssistantHost, input: Input, ctx: AssistantToolContext): Promise<AssistantToolResult> {
   const range = timeRange(input, DAY_MS, ctx.timezone);
   if ('error' in range) return range;
   const camera = resolveCamera(host, input.camera);
@@ -664,7 +664,7 @@ function queryEvents(host: AssistantHost, input: Input, ctx: AssistantToolContex
 
   // plate, face and an answer are matched here: the store filter knows attribute types, not their values
   const narrowed = !!plate || !!face || !!attribute;
-  const { events, hasMore } = host.events(
+  const { events, hasMore } = await host.events(
     camera.ids,
     {
       startMs: range.from,
@@ -704,7 +704,7 @@ function queryEvents(host: AssistantHost, input: Input, ctx: AssistantToolContex
   };
 }
 
-function summarizeDay(host: AssistantHost, input: Input, ctx: AssistantToolContext): AssistantToolResult {
+async function summarizeDay(host: AssistantHost, input: Input, ctx: AssistantToolContext): Promise<AssistantToolResult> {
   const today = dateIn(Date.now(), ctx.timezone);
   const last = typeof input.date === 'string' && input.date.trim() ? input.date.trim() : today;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(last) || Number.isNaN(Date.parse(`${last}T00:00:00Z`))) return { error: `date must be YYYY-MM-DD, got "${String(input.date)}"` };
@@ -719,7 +719,7 @@ function summarizeDay(host: AssistantHost, input: Input, ctx: AssistantToolConte
     const date = shiftDate(last, -i);
     const from = startOfDay(date, ctx.timezone);
     const to = startOfDay(shiftDate(date, 1), ctx.timezone) - 1;
-    const { events, hasMore } = host.events(camera.ids, { startMs: from, endMs: to, limit: SUMMARY_SCAN }, SUMMARY_SCAN);
+  const { events, hasMore } = await host.events(camera.ids, { startMs: from, endMs: to, limit: SUMMARY_SCAN }, SUMMARY_SCAN);
     const byCamera: Record<string, number> = {};
     const byLabel: Record<string, number> = {};
     const plates = new Set<string>();
@@ -1488,13 +1488,13 @@ async function searchByText(host: AssistantHost, input: Input, ctx: AssistantToo
   };
 }
 
-function listPlates(host: AssistantHost, input: Input, ctx: AssistantToolContext): AssistantToolResult {
+async function listPlates(host: AssistantHost, input: Input, ctx: AssistantToolContext): Promise<AssistantToolResult> {
   const range = timeRange(input, 7 * DAY_MS, ctx.timezone);
   if ('error' in range) return range;
   const camera = resolveCamera(host, input.camera);
   if ('error' in camera) return camera;
   const names = cameraNames(host);
-  const { events, hasMore } = host.events(camera.ids, { startMs: range.from, endMs: range.to, attributes: ['license_plate'], limit: SUMMARY_SCAN }, SUMMARY_SCAN);
+  const { events, hasMore } = await host.events(camera.ids, { startMs: range.from, endMs: range.to, attributes: ['license_plate'], limit: SUMMARY_SCAN }, SUMMARY_SCAN);
   const plates = new Map<string, { plate: string; events: number; first: number; last: number; cameras: Set<string> }>();
   for (const ev of events) {
     for (const text of new Set(platesOf(ev).map(normalizePlate).filter(Boolean))) {
@@ -1889,7 +1889,7 @@ async function deleteRecordings(host: AssistantHost, input: Input, preview: bool
   if (to <= from) return { error: 'to must be after from.' };
   if (to - from > MAX_DELETE_MS) return { error: 'At most 24 hours of one camera per call. Deleting everything is not possible here.' };
 
-  const favorites = host.events([camera.id], { startMs: from, endMs: to, favoritesOnly: true, limit: MAX_EVENTS }, MAX_EVENTS).events;
+  const favorites = (await host.events([camera.id], { startMs: from, endMs: to, favoritesOnly: true, limit: MAX_EVENTS }, MAX_EVENTS)).events;
   if (favorites.length && input.includeFavorites !== true)
     return {
       error:
@@ -2159,9 +2159,9 @@ async function objectGone(host: AssistantHost, input: Input, ctx: AssistantToolC
       break;
   }
   // the events around the moment: who was by the thing when it went
-  const around = host
-    .events([cameraId], { startMs: answer.lastSeenMs! - 60_000, endMs: answer.goneMs! + 60_000 }, MAX_EVENTS)
-    .events.sort((a, b) => a.startTime - b.startTime);
+  const around = (await host.events([cameraId], { startMs: answer.lastSeenMs! - 60_000, endMs: answer.goneMs! + 60_000 }, MAX_EVENTS)).events.sort(
+    (a, b) => a.startTime - b.startTime,
+  );
   const images = [
     ...jpeg(answer.before, `${cameraName} · before · ${clock(answer.lastSeenMs!)}`),
     ...jpeg(answer.after, `${cameraName} · after · ${clock(answer.goneMs!)}`),
@@ -2283,7 +2283,7 @@ async function markedThing(host: AssistantHost, input: Input, ctx: AssistantTool
   // the events by the moment it went: who was there (a button each)
   const around =
     answer.state === 'gone'
-      ? host.events([camera.id], { startMs: answer.lastThereMs! - 60_000, endMs: answer.goneMs! + 60_000 }, MAX_EVENTS).events.sort((a, b) => a.startTime - b.startTime)
+    ? (await host.events([camera.id], { startMs: answer.lastThereMs! - 60_000, endMs: answer.goneMs! + 60_000 }, MAX_EVENTS)).events.sort((a, b) => a.startTime - b.startTime)
       : [];
   const momentLabel = new Intl.DateTimeFormat(ctx.language || 'en', {
     timeZone: safeZone(ctx.timezone),
@@ -2434,7 +2434,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
   const around: RecordedEvent[] = [];
   for (const p of answer.pictures) {
     const change = answer.changes[p.change];
-    const found = host.events([camera.id], { startMs: change.beforeMs - 60_000, endMs: change.afterMs + 60_000 }, MAX_EVENTS).events;
+    const found = (await host.events([camera.id], { startMs: change.beforeMs - 60_000, endMs: change.afterMs + 60_000 }, MAX_EVENTS)).events;
     for (const ev of found) if (!around.some((a) => a.id === ev.id)) around.push(ev);
   }
   around.sort((a, b) => a.startTime - b.startTime);

@@ -1,3 +1,13 @@
+## [0.25.7]
+
+- Ereignisse, Indizes und Episoden werden gemeinsam gelöscht. Der Rekorder versucht gesperrte Dateien nach einem Neustart erneut zu löschen und wartet beim Herunterfahren auf laufende Löschvorgänge.
+- Der Bericht erfasst die letzte abgeschlossene Datei auch bei laufender Aufnahme. Die Statusabfrage durchsucht das Archiv nicht mehr.
+- Der Aufnahmefilter und der Sprung zum nächsten Abschnitt wurden korrigiert. Lange Suchvorgänge werden in Abschnitten verarbeitet.
+
+## [0.25.5]
+
+- Die Türsprechanlage kann mit `nvrExportFile` einen Besuch als einzelne Datei speichern.
+
 ## [0.25.4]
 
 - Eine Aufnahme, deren Ton ausbleibt, während das Video weiterläuft, startet ihren Stream neu und bekommt den Ton zurück. Der Ton ist ein zweiter Eingang von ffmpeg, den go2rtc fallen lässt, wenn die Kamera sich neu verbindet, während das Video weiterläuft: die Aufnahme lief mit leerem Ton weiter, für immer (die Türsprechanlage des Prüfstands, 26 Stunden). Einmal je Verbindung und nur für Ton, der kam: eine Kamera ohne Ton, abgeschalteter Ton und ein Stillstand des ganzen Streams starten nichts
