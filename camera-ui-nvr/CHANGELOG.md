@@ -1,3 +1,7 @@
+## [0.25.5]
+
+- Another plugin of the server can take a clip as a file (`nvrExportFile`), with no download made: the intercom keeps each visit as one file. Each clip gets a folder of its own, so two asks for the same second do not write over each other
+
 ## [0.25.4]
 
 - A recording whose sound stopped while its video went on starts its stream again and gets the sound back. The sound is a second input of ffmpeg that go2rtc drops when the camera reconnects, while the video goes on: the recording went on with an empty sound, for good (the door panel of the bench, 26 hours). Once per connection and only for sound that came: a camera without sound, sound switched off and a stall of the whole stream start nothing
