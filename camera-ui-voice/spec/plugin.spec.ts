@@ -324,7 +324,16 @@ test('13d. voice_report: the days asked of the child asked, the zone of the time
   engine.state.history['2026-10-10'] = 40;
   engine.state.log = { '2026-10-10': { sessions: [{ from: at('15:00:00'), to: at('15:40:00') }], reminders: [] } };
 
-  const result = await s.plugin.callAssistantTool('voice_report', { date: '2026-10-10', days: 3 }, ctx);
+  // Keep the fixture within the journal's retention window regardless of the CI runner's date.
+  const realNow = Date.now;
+  const result = await (async () => {
+    try {
+      Date.now = () => at('18:00:00');
+      return await s.plugin.callAssistantTool('voice_report', { date: '2026-10-10', days: 3 }, ctx);
+    } finally {
+      Date.now = realNow;
+    }
+  })();
   assert.equal(result.error, undefined, result.error);
   const content = result.content as any;
   assert.equal(content.timezone, 'Asia/Vladivostok');

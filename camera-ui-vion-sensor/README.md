@@ -45,9 +45,8 @@ A board can run ESPectre (by Francesco Pace, free software under GPLv3)
 instead of the VION Sensor firmware: its official release, as is. ESPectre finds motion with a statistical detector or
 with a small neural network trained by its authors. This plugin only talks to the board over the network.
 
-1. Flash the official **Native** firmware for the chip of the board over USB at
-   [espectre.dev/tools/flash](https://espectre.dev/tools/flash/) (desktop Chrome) and set the Wi-Fi there: the board has
-   no Wi-Fi network of its own.
+1. Open the ESPectre web flasher in desktop Chrome. Flash the official **Native** firmware for the chip of the board
+   over USB and set the Wi-Fi there. The board has no Wi-Fi network of its own.
 2. In VION open **Sensors**, **Found** and add the board (maker ESPectre). It is found by mDNS; if not, type its address
    in the settings of this plugin.
 3. The settings of the sensor: **Detection** (Lightweight, or High accuracy — the neural network, no calibration),

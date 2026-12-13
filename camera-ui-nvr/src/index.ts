@@ -388,7 +388,7 @@ function clearedTo(json: string | undefined): Map<string, number> {
   return new Map(Object.entries(kept).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] >= 0));
 }
 
-type RecordingStatus = { paused: boolean; cameras: Record<string, { isRecording: boolean }> };
+interface RecordingStatus { paused: boolean; cameras: Record<string, { isRecording: boolean }> }
 
 export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private store!: Store;
@@ -1470,7 +1470,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * with `before` = the start of the last event it got, so a page never ends between events that started
    * in the same millisecond: it takes them all, even past `limit`.
    */
-  private async queryEvents(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number, scanRows: number): Promise<{ events: RecordedEvent[]; hasMore: boolean }> {
+  private async queryEvents(
+    cameraIds: string[] | undefined,
+    opts: GetEventsOptions,
+    limit: number,
+    scanRows: number,
+  ): Promise<{ events: RecordedEvent[]; hasMore: boolean }> {
     const batch = Math.min(Math.max(limit * 2 + 1, 200), 2000);
     const out: RecordedEvent[] = [];
     let before = opts.before;
@@ -4712,7 +4717,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   private filteredEvent(event: RecordedEvent, favorite: boolean, opts: GetEventsOptions): RecordedEvent | undefined {
-    const result = this.decorate(event, favorite, opts.hasRecording || opts.withRecordingInfo);
+    const result = this.decorate(event, favorite, opts.hasRecording ? true : opts.withRecordingInfo);
     if (opts.hasRecording && !result.hasRecording) return undefined;
     if (opts.withRecordingInfo === false) delete result.hasRecording;
     return result;

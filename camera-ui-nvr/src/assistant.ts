@@ -719,7 +719,7 @@ async function summarizeDay(host: AssistantHost, input: Input, ctx: AssistantToo
     const date = shiftDate(last, -i);
     const from = startOfDay(date, ctx.timezone);
     const to = startOfDay(shiftDate(date, 1), ctx.timezone) - 1;
-  const { events, hasMore } = await host.events(camera.ids, { startMs: from, endMs: to, limit: SUMMARY_SCAN }, SUMMARY_SCAN);
+    const { events, hasMore } = await host.events(camera.ids, { startMs: from, endMs: to, limit: SUMMARY_SCAN }, SUMMARY_SCAN);
     const byCamera: Record<string, number> = {};
     const byLabel: Record<string, number> = {};
     const plates = new Set<string>();
@@ -2283,7 +2283,9 @@ async function markedThing(host: AssistantHost, input: Input, ctx: AssistantTool
   // the events by the moment it went: who was there (a button each)
   const around =
     answer.state === 'gone'
-    ? (await host.events([camera.id], { startMs: answer.lastThereMs! - 60_000, endMs: answer.goneMs! + 60_000 }, MAX_EVENTS)).events.sort((a, b) => a.startTime - b.startTime)
+      ? (await host.events([camera.id], { startMs: answer.lastThereMs! - 60_000, endMs: answer.goneMs! + 60_000 }, MAX_EVENTS)).events.sort(
+          (a, b) => a.startTime - b.startTime,
+        )
       : [];
   const momentLabel = new Intl.DateTimeFormat(ctx.language || 'en', {
     timeZone: safeZone(ctx.timezone),

@@ -47,9 +47,8 @@ Francesco Pace, freie Software unter GPLv3): die offizielle Version, unveränder
 statistischen Detektor oder einem kleinen neuronalen Netz, das seine Autoren trainiert haben. Dieses Plugin spricht mit
 der Platine nur über das Netzwerk.
 
-1. Flashen Sie die offizielle **Native**-Firmware für den Chip der Platine per USB auf
-   [espectre.dev/tools/flash](https://espectre.dev/tools/flash/) (Chrome am Computer) und richten Sie dort das WLAN ein:
-   die Platine hat kein eigenes WLAN.
+1. Öffnen Sie den ESPectre Web Flasher in Chrome am Computer. Flashen Sie die offizielle **Native**-Firmware für den Chip
+   der Platine per USB und richten Sie dort das WLAN ein. Die Platine hat kein eigenes WLAN.
 2. Öffnen Sie in VION **Sensoren**, **Gefunden** und fügen Sie die Platine hinzu (Hersteller ESPectre). Sie wird per
    mDNS gefunden; sonst tragen Sie ihre Adresse in den Einstellungen dieses Plugins ein.
 3. Die Einstellungen des Sensors: **Erkennung** (Leicht oder Hohe Genauigkeit — das neuronale Netz, ohne Kalibrierung),

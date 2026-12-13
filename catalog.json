@@ -317,7 +317,7 @@
       "arm64"
     ],
     "engines": {
-      "camera.ui": ">=2.2.5",
+      "camera.ui": ">=2.4.2",
       "node": ">=22.0.0"
     }
   },
@@ -348,7 +348,7 @@
       "x64"
     ],
     "engines": {
-      "camera.ui": ">=2.2.5",
+      "camera.ui": ">=2.4.2",
       "node": ">=22.0.0"
     }
   },
@@ -458,7 +458,7 @@
       "arm64"
     ],
     "engines": {
-      "camera.ui": ">=2.2.5",
+      "camera.ui": ">=2.4.2",
       "node": ">=22.0.0"
     }
   },
@@ -490,7 +490,7 @@
       "arm64"
     ],
     "engines": {
-      "camera.ui": ">=2.2.5",
+      "camera.ui": ">=2.4.2",
       "node": ">=22.0.0"
     }
   },
@@ -783,16 +783,16 @@
     "displayName": "Xiaomi",
     "category": "camera-source",
     "featured": false,
-    "tagline": "Connects Xiaomi Mi Home cameras to VION: sign-in to the Mi account, camera discovery and live view over the local network.",
+    "tagline": "Connects Xiaomi Mi Home cameras to VION: Mi account sign-in, camera discovery and live video over the local network or remote P2P.",
     "i18n": {
       "en": {
-        "tagline": "Connects Xiaomi Mi Home cameras to VION: sign-in to the Mi account, camera discovery and live view over the local network."
+        "tagline": "Connects Xiaomi Mi Home cameras to VION: Mi account sign-in, camera discovery and live video over the local network or remote P2P."
       },
       "ru": {
-        "tagline": "Подключает камеры Xiaomi Mi Home к VION: вход в аккаунт Mi, поиск камер и прямой эфир по локальной сети."
+        "tagline": "Подключает камеры Xiaomi Mi Home к VION: вход в аккаунт Mi, поиск камер и прямой эфир по локальной сети или удалённому P2P."
       },
       "de": {
-        "tagline": "Verbindet Kameras von Xiaomi Mi Home mit VION: Anmeldung beim Mi-Konto, Kamerasuche und Livebild über das lokale Netzwerk."
+        "tagline": "Verbindet Xiaomi Mi Home-Kameras mit VION: Anmeldung beim Mi-Konto, Kamerasuche und Livebild über das lokale Netzwerk oder P2P-Fernzugriff."
       }
     },
     "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/camera-ui-xiaomi/logo.png",
