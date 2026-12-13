@@ -1,3 +1,7 @@
+## [0.25.8]
+
+- Preserve the per-camera audio selection on recorders with global audio disabled. This release also includes the archive fixes in 0.25.7.
+
 ## [0.25.7]
 
 - Deleting events now updates their indexes and episodes together. Locked pictures are retried across restarts. Shutdown waits for ongoing file removal before closing the archive.

@@ -54,5 +54,8 @@
   "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.": "Prüft ihre Stimme für die Tür: Sie erzeugt Ihren Satz für eine Türstation (8 kHz); Sie sehen, wie lang der Ton ist und wie lange es gedauert hat. Es wird nichts abgespielt.",
   "Question": "Frage",
   "What a visitor says at the door.": "Was ein Besucher an der Tür sagt.",
-  "What the agent says at the door.": "Was der Agent an der Tür sagt."
+  "What the agent says at the door.": "Was der Agent an der Tür sagt.",
+  "Visits at the door: the list": "Besuche an der Tür: die Liste",
+  "Visits at the door: one with what was said": "Besuche an der Tür: einer, mit dem Gespräch",
+  "Visits at the door: the file of a visit": "Besuche an der Tür: die Datei eines Besuchs"
 }

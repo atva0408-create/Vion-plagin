@@ -65,7 +65,14 @@ const detection = (data: Record<string, unknown>): Record<string, unknown> => ({
   licensePlateFilter: [],
   ...data,
 });
-const notification = (data: Record<string, unknown>): Record<string, unknown> => ({ title: '', body: '', severity: 'info', deepLink: '', targets: [], ...data });
+const notification = (data: Record<string, unknown>): Record<string, unknown> => ({
+  title: '',
+  body: '',
+  severity: 'info',
+  deepLink: '',
+  targets: [],
+  ...data,
+});
 const snapshot = (): NodeSpec => ({ id: 'snapshot', type: 'action-snapshot', data: { cameraId: CAMERA, forceNew: true } });
 const PICTURE = '{{snapshot.base64}}';
 
@@ -217,7 +224,11 @@ const TEMPLATES: Template[] = [
         id: 'notify',
         type: 'action-notification',
         data: notification({
-          title: t({ en: 'Alarming sound: {{event.cameraName}}', ru: 'Тревожный звук: {{event.cameraName}}', de: 'Alarmierendes Geräusch: {{event.cameraName}}' }),
+          title: t({
+            en: 'Alarming sound: {{event.cameraName}}',
+            ru: 'Тревожный звук: {{event.cameraName}}',
+            de: 'Alarmierendes Geräusch: {{event.cameraName}}',
+          }),
           body: t({
             en: 'The camera heard an alarming sound. Check the live view.',
             ru: 'Камера услышала тревожный звук. Проверьте прямой эфир.',
@@ -250,7 +261,11 @@ const TEMPLATES: Template[] = [
         id: 'notify',
         type: 'action-notification',
         data: notification({
-          title: t({ en: 'Camera offline: {{system.cameraName}}', ru: 'Камера отключилась: {{system.cameraName}}', de: 'Kamera offline: {{system.cameraName}}' }),
+          title: t({
+            en: 'Camera offline: {{system.cameraName}}',
+            ru: 'Камера отключилась: {{system.cameraName}}',
+            de: 'Kamera offline: {{system.cameraName}}',
+          }),
           body: t({
             en: 'The camera stopped responding. Check its power and network.',
             ru: 'Камера перестала отвечать. Проверьте её питание и сеть.',
@@ -354,6 +369,145 @@ const TEMPLATES: Template[] = [
     ],
     edges: [{ source: 'trigger', target: 'notify' }],
   },
+  {
+    id: 'night-person-alice',
+    category: 'notification',
+    featured: true,
+    tags: ['person', 'night', 'alice', 'snapshot'],
+    requiredPlugins: ['ObjectDetection'],
+    title: { en: 'Person at night — Alice and the phone', ru: 'Человек ночью — Алиса и телефон', de: 'Person in der Nacht — Alice und das Telefon' },
+    description: {
+      en: 'Says it urgently on the Alice stations and sends a picture to the phone when the camera sees a person between 22:00 and 06:00; when neither got it, to Telegram. Urgent comes in the quiet hours too unless a channel is silent at night.',
+      ru: 'Срочно говорит на станциях Алисы и присылает на телефон снимок, когда камера видит человека с 22:00 до 06:00; если ни туда, ни туда не дошло — в Telegram. Срочное проходит и в тихие часы, если канал ночью не молчит.',
+      de: 'Sagt es dringend auf den Alice-Stationen und schickt ein Bild aufs Telefon, wenn die Kamera zwischen 22:00 und 06:00 Uhr eine Person sieht; kam es nirgends an, an Telegram. Dringendes kommt auch in den Ruhezeiten, sofern der Kanal nachts nicht stumm ist.',
+    },
+    inputs: [CAMERA_INPUT],
+    suppressDuplicates: true,
+    nodes: (t) => [
+      {
+        id: 'trigger',
+        type: 'trigger-detection',
+        data: {
+          cameraId: '{{input:camera}}',
+          eventPhase: ['segment-start'],
+          detectionLabels: ['person'],
+          confidenceThreshold: 0,
+          audioLabels: [],
+          faceFilter: [],
+          licensePlateFilter: [],
+        },
+      },
+      { id: 'night', type: 'condition-time', data: { startTime: '22:00', endTime: '06:00', days: [] } },
+      snapshot(),
+      {
+        id: 'notify',
+        type: 'action-notification',
+        data: notification({
+          title: t({ en: 'Person at night: {{event.cameraName}}', ru: 'Человек ночью: {{event.cameraName}}', de: 'Person in der Nacht: {{event.cameraName}}' }),
+          body: t({ en: 'The camera sees a person.', ru: 'Камера видит человека.', de: 'Die Kamera sieht eine Person.' }),
+          severity: 'critical',
+          route: { channels: ['station', 'phone'], fallback: ['telegram'] },
+          image: '{{snapshot.base64}}',
+        }),
+      },
+    ],
+    edges: [
+      { source: 'trigger', target: 'night' },
+      { source: 'night', target: 'snapshot', sourceHandle: 'true' },
+      { source: 'snapshot', target: 'notify' },
+    ],
+  },
+  {
+    id: 'nobody-home-person',
+    category: 'notification',
+    featured: true,
+    tags: ['person', 'away', 'home', 'snapshot'],
+    requiredPlugins: ['ObjectDetection'],
+    title: { en: 'Person while nobody is home', ru: 'Человек, пока никого нет дома', de: 'Person, solange niemand zu Hause ist' },
+    description: {
+      en: 'Sends an urgent notification with a picture to the phone when the camera sees a person while nobody is at home (by the phones or as set by hand); when it did not get there, to Telegram.',
+      ru: 'Присылает на телефон срочное уведомление со снимком, когда камера видит человека, а дома никого нет (по телефонам или как задано вручную); если не дошло — в Telegram.',
+      de: 'Schickt eine dringende Benachrichtigung mit Bild aufs Telefon, wenn die Kamera eine Person sieht, während niemand zu Hause ist (nach den Telefonen oder von Hand gesetzt); kam sie nicht an, an Telegram.',
+    },
+    inputs: [CAMERA_INPUT],
+    suppressDuplicates: true,
+    nodes: (t) => [
+      {
+        id: 'trigger',
+        type: 'trigger-detection',
+        data: {
+          cameraId: '{{input:camera}}',
+          eventPhase: ['segment-start'],
+          detectionLabels: ['person'],
+          confidenceThreshold: 0,
+          audioLabels: [],
+          faceFilter: [],
+          licensePlateFilter: [],
+        },
+      },
+      { id: 'away', type: 'condition-home', data: { expect: 'away' } },
+      snapshot(),
+      {
+        id: 'notify',
+        type: 'action-notification',
+        data: notification({
+          title: t({
+            en: 'Nobody home: a person at {{event.cameraName}}',
+            ru: 'Пока никого нет: человек у {{event.cameraName}}',
+            de: 'Niemand da: eine Person bei {{event.cameraName}}',
+          }),
+          body: t({
+            en: 'Nobody is at home and the camera sees a person.',
+            ru: 'Дома никого нет, а камера видит человека.',
+            de: 'Niemand ist zu Hause und die Kamera sieht eine Person.',
+          }),
+          severity: 'critical',
+          route: { channels: ['phone'], fallback: ['telegram'] },
+          image: '{{snapshot.base64}}',
+        }),
+      },
+    ],
+    edges: [
+      { source: 'trigger', target: 'away' },
+      { source: 'away', target: 'snapshot', sourceHandle: 'true' },
+      { source: 'snapshot', target: 'notify' },
+    ],
+  },
+  {
+    id: 'camera-offline-telegram',
+    category: 'notification',
+    featured: true,
+    tags: ['camera', 'offline', 'telegram'],
+    title: { en: 'Camera gone — to Telegram', ru: 'Камера пропала — в Telegram', de: 'Kamera weg — an Telegram' },
+    description: {
+      en: 'Writes to Telegram when a camera stops responding; when Telegram did not take it, to the phone.',
+      ru: 'Пишет в Telegram, когда камера перестаёт отвечать; если Telegram не принял — на телефон.',
+      de: 'Schreibt an Telegram, wenn eine Kamera nicht mehr antwortet; nahm Telegram es nicht an, aufs Telefon.',
+    },
+    suppressDuplicates: true,
+    nodes: (t) => [
+      { id: 'trigger', type: 'trigger-system', data: { category: 'camera', eventType: 'camera:disconnected', targetId: '' } },
+      {
+        id: 'notify',
+        type: 'action-notification',
+        data: notification({
+          title: t({
+            en: 'Camera not responding: {{system.cameraName}}',
+            ru: 'Камера не отвечает: {{system.cameraName}}',
+            de: 'Kamera antwortet nicht: {{system.cameraName}}',
+          }),
+          body: t({
+            en: 'Check the power and the network of the camera.',
+            ru: 'Проверьте питание и сеть камеры.',
+            de: 'Prüfen Sie Strom und Netzwerk der Kamera.',
+          }),
+          severity: 'warn',
+          route: { channels: ['telegram'], fallback: ['phone'] },
+        }),
+      },
+    ],
+    edges: [{ source: 'trigger', target: 'notify' }],
+  },
 ];
 
 // where the editor puts the nodes of an automation it lays out itself: the trigger on top, one row per step
@@ -416,7 +570,10 @@ export function build(): Map<string, string> {
       ...(template.inputs ? { requiredInputs: [{ type: 'camera', count: template.inputs.length }] } : {}),
       blueprint: file(template.id, base),
       i18n: Object.fromEntries(
-        others.map((language) => [language, { title: template.title[language], description: template.description[language], blueprint: file(template.id, language) }]),
+        others.map((language) => [
+          language,
+          { title: template.title[language], description: template.description[language], blueprint: file(template.id, language) },
+        ]),
       ),
     };
   }

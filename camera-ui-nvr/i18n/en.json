@@ -40,5 +40,7 @@
   "Больше этого — стираются следы обнаружений (рамки поверх записи) самых старых событий. События и записи остаются. 0 — без предела.": "Above this, the detection traces (the boxes over the recording) of the oldest events are erased. The events and recordings stay. 0 means no limit.",
   "Движок поиска по картинкам": "Engine of the search in pictures",
   "Какой движок распознавания ищет слова в кадрах архива. «Автоматически» — первый ответивший; выбранный, если он недоступен, заменяет другой.": "Which recognition engine looks for words in the frames of the archive. \"Automatically\": the first that answers; a chosen one that is not available is replaced by another.",
-  "Автоматически": "Automatically"
+  "Автоматически": "Automatically",
+  "Записывать звук с отдельных камер": "Record audio from selected cameras",
+  "Если общая запись звука выключена, перечислите имена или идентификаторы камер через запятую. Убедитесь, что камеры передают звук и у вас есть разрешение на его запись.": "When global audio recording is off, enter camera names or IDs separated by commas. Make sure the cameras send audio and you have permission to record it."
 }

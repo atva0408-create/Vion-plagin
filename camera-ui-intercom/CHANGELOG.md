@@ -1,3 +1,21 @@
+## [0.3.3]
+
+- The agent answers the panel before speaking. Taking over a call shares the answer already in progress. Dismissing another monitor no longer cuts off an active conversation.
+
+## [0.3.2]
+
+- The agent is louder at the door, in NIKA's voice and the server's: its phrases are no longer only raised until their peak reaches full scale (which left speech 15–20 dB under it, «тихо слышно» at an RV-3430), but cut under 300 Hz (a panel's small speaker plays nothing there), brought to a speech level of −9 dBFS and held under −1 dBFS by a limiter that looks 1 ms ahead: about 6 dB louder where such a speaker plays, 0.4 % of the sound at the limit
+
+## [0.3.1]
+
+- The agent reads what is said at the door with GigaAM v3 instead of the small zipformer: on a panel's narrow-band sound (8 kHz G.711) it gets about half as many words wrong (10–14 % against 25–29 %), and «Ника, передай привет» of the visit of 2026-12-05 19:01 is read right (the zipformer heard «никак передай привет»). Its pack is 163 MB from the VION models mirror, fetched when the plugin starts (with the agent's voice), not at the first visitor
+- NIKA busy saying something of her own (in the home mode she still announces the ring when the agent answers) is asked again every 0.5 s for up to 4 s, and the phrase is hers; only if she is still busy it goes in the server's voice, and the next phrase asks her again. Before, one «busy» put the whole visit in the server's voice for a minute
+
+## [0.3.0]
+
+- Every visit is kept as one file, `visit.mp4`: the panel camera's video of the visit (cut by the recorder, NVR 0.25.5 or later) with the sound heard at the panel from the ring to the end — the visitor, the agent and the owner who took the call by voice, since the panel's microphone hears its own speaker. Made about 75 s after the visit ends (the recorder closes its segment first), the movie header first so it starts playing at once; without video it is the sound alone, without sound the video alone, and the visit says why. It lives as long as the visit. A SIP panel's visits have no sound in it
+- NIKA hears «recorded» as the last word of every visit — what the file holds, or why there is none — and reads the visits (who came, when, what was said) and the visit's file on request: a 15-minute address, a small copy (at most 1280×720, ~20 MB for 3 minutes) for Telegram and a TV made once and kept
+
 ## [0.2.9]
 
 - The owner's words for the visitor (typed in the call card, or retold by the model) go to NIKA's voice marked as the owner's: her check of the agent's phrases («nothing more than needed») leaves them as written. Her phrases of the owner's words and of the agent's are kept apart

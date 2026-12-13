@@ -1,3 +1,15 @@
+## [0.4.2]
+
+- NIKA kündigt jeden Türruf nur einmal an. Ist sie nicht verbunden, kommt die Meldung über einen anderen Kanal.
+
+## [0.4.1]
+
+- Neue Lesebefehle sind auch bei älteren Einstellungen verfügbar. Weitere Befehle brauchen eine Freigabe. NIKA liest keine Wartungshinweise des Servers mehr vor.
+
+## [0.4.0]
+
+- NIKA kann die Besuchsliste, Details und einen zeitlich begrenzten Link zur Aufzeichnung abrufen.
+
 ## [0.3.1]
 
 - Eine Anfrage an NIKAs Modell sagt, wofür sie ist (`purpose`: Zug des Türagenten, nacherzählte Worte des Besitzers, Zusammenfassung des Besuchs, beschriebenes Bild oder anderes), damit ihre Türregel nur die Züge des Agenten betrifft; ihre Stimme bekommt die Worte des Besitzers als solche (DOOR.md 3, 4)

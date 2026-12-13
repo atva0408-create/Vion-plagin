@@ -3,7 +3,7 @@
 // the voice as a setting. Run: npx tsx spec/voice.spec.ts
 import assert from 'node:assert/strict';
 
-import { SPEECH_PEAK } from '@vionvision/speech';
+import { SPEECH_PEAK, louder } from '@vionvision/speech';
 
 import { FakeClock, runTests, test } from '../../packages/vion-speech/spec/helpers.js';
 import { cameraStreams, houseEvent } from '../src/house.js';
@@ -14,16 +14,30 @@ import type { Audio, SpeechEngine } from '@vionvision/speech';
 import type { DoorNotice } from '../src/intercom.js';
 import type { Panel } from '../src/types.js';
 
-const serverVoice = (text: string): Audio => ({ samples: Float32Array.of(text.length), sampleRate: 16000 });
-const herVoice = (text: string): Audio => ({ samples: Float32Array.of(-text.length), sampleRate: 8000 });
+/** A phrase as a voice makes it: a tone told apart by the text's length, the server's positive, hers negative. */
+const sound = (text: string, sign: number, sampleRate: number): Audio => ({
+  samples: Float32Array.from({ length: 400 }, (_, i) => sign * 0.3 * Math.sin(i * (0.05 + text.length * 0.01))),
+  sampleRate,
+});
+const serverSound = (text: string) => sound(text, 1, 16000);
+const herSound = (text: string) => sound(text, -1, 8000);
+/** The phrase as the cache keeps it: made loud for the panel's speaker. */
+const kept = (audio: Audio): Audio => ({ samples: louder(audio.samples, audio.sampleRate), sampleRate: audio.sampleRate });
+const serverVoice = (text: string) => kept(serverSound(text));
+const herVoice = (text: string) => kept(herSound(text));
 
-function rig(nikaFails = () => false, timing?: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number }, nikaHangs = () => false) {
+/** `nikaFails`: true fails her as «offline», a text fails her with it (her plugin's refusal). */
+function rig(
+  nikaFails: () => boolean | string = () => false,
+  timing?: { nikaTimeoutMs: number; nikaPauseMs: number; now: () => number; busyWaitMs?: number; busyRetryMs?: number },
+  nikaHangs = () => false,
+) {
   const asked = { server: [] as string[], nika: [] as string[], purposes: [] as string[] };
   const warnings: string[] = [];
   const engine = {
     synthesize: async (text: string) => {
       asked.server.push(text);
-      return serverVoice(text);
+      return serverSound(text);
     },
   } as unknown as SpeechEngine;
   const cache = new PhraseCache(
@@ -32,8 +46,9 @@ function rig(nikaFails = () => false, timing?: { nikaTimeoutMs: number; nikaPaus
       asked.nika.push(text);
       asked.purposes.push(purpose);
       if (nikaHangs()) return new Promise<Audio>(() => undefined);
-      if (nikaFails()) throw new Error('offline');
-      return herVoice(text);
+      const failure = nikaFails();
+      if (failure) throw new Error(failure === true ? 'offline' : failure);
+      return herSound(text);
     },
     (message) => warnings.push(message),
     timing,
@@ -68,6 +83,39 @@ test('NIKA cannot say a phrase: the server says it, with a warning; she is not a
   assert.deepEqual(asked.nika, ['Минуту', 'Минуту']);
 });
 
+test('NIKA busy saying something of her own: she is asked again until she is free, the phrase is hers, no warning', async () => {
+  let busyFor = 3;
+  const { cache, asked, warnings } = rig(() => (busyFor-- > 0 ? 'Ника: busy: Ника говорит' : false), {
+    nikaTimeoutMs: 1_000,
+    nikaPauseMs: 60_000,
+    now: () => 0,
+    busyWaitMs: 100,
+    busyRetryMs: 10,
+  });
+  assert.deepEqual(await cache.get('Привет, я Ника', 'ru', 1, 'nika'), herVoice('Привет, я Ника'));
+  assert.equal(asked.nika.length, 4, 'three busy answers, then her phrase');
+  assert.deepEqual([asked.server, warnings], [[], []]);
+});
+
+test('NIKA busy for longer than the wait: this phrase in the server voice, and she is asked again for the next one', async () => {
+  let busy = true;
+  const { cache, asked, warnings } = rig(() => (busy ? 'Ника: busy: Ника говорит' : false), {
+    nikaTimeoutMs: 1_000,
+    nikaPauseMs: 60_000,
+    now: () => 0,
+    busyWaitMs: 60,
+    busyRetryMs: 10,
+  });
+  const started = Date.now();
+  assert.deepEqual(await cache.get('Минуту', 'ru', 1, 'nika'), serverVoice('Минуту'));
+  assert.ok(Date.now() - started >= 50, `waited ${Date.now() - started} ms`);
+  assert.equal(asked.nika.length, 7, 'asked at once, then every 10 ms for 60 ms');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /busy: Ника говорит for 0\.1 s; this phrase in the server's voice/);
+  busy = false;
+  assert.deepEqual(await cache.get('Да', 'ru', 1, 'nika'), herVoice('Да'), 'busy is no failure: no pause of a minute');
+});
+
 test('a NIKA that never answers is waited for no longer than the timeout; her phrases made before are still hers', async () => {
   let hangs = false;
   const { cache, warnings } = rig(() => false, { nikaTimeoutMs: 50, nikaPauseMs: 60_000, now: () => 0 }, () => hangs);
@@ -80,14 +128,17 @@ test('a NIKA that never answers is waited for no longer than the timeout; her ph
   assert.deepEqual(await cache.get('Здравствуйте!', 'ru', 1, 'nika'), herVoice('Здравствуйте!'), 'the greeting she made is kept in her voice');
 });
 
-test("every phrase of the agent is kept raised to just under full scale, the server's and hers", async () => {
-  const quiet = (level: number): Audio => ({ samples: Float32Array.of(0, level, -level / 2), sampleRate: 8000 });
-  const engine = { synthesize: async () => quiet(0.2) } as unknown as SpeechEngine;
-  const cache = new PhraseCache(engine, async () => quiet(0.25));
+test("every phrase of the agent is kept made loud for the panel's speaker at its own rate, the server's and hers", async () => {
+  const quiet = (level: number, sampleRate: number): Audio => ({
+    samples: Float32Array.from({ length: sampleRate / 5 }, (_, i) => level * Math.sin(i * 0.3) * Math.sin(i * 0.011)),
+    sampleRate,
+  });
+  const engine = { synthesize: async () => quiet(0.2, 16000) } as unknown as SpeechEngine;
+  const cache = new PhraseCache(engine, async () => quiet(0.25, 8000));
+  assert.deepEqual(await cache.get('Да', 'ru', 1), { samples: louder(quiet(0.2, 16000).samples, 16000), sampleRate: 16000 }, 'the server voice');
+  assert.deepEqual(await cache.get('Да', 'ru', 1, 'nika'), { samples: louder(quiet(0.25, 8000).samples, 8000), sampleRate: 8000 }, 'her voice');
   const peak = (audio: Audio) => Math.max(...[...audio.samples].map(Math.abs));
-  assert.ok(Math.abs(peak(await cache.get('Да', 'ru', 1)) - SPEECH_PEAK) < 1e-6, 'the server voice');
-  assert.ok(Math.abs(peak(await cache.get('Да', 'ru', 1, 'nika')) - SPEECH_PEAK) < 1e-6, 'her voice');
-  assert.equal((await cache.get('Да', 'ru', 1, 'nika')).sampleRate, 8000);
+  assert.ok(peak(await cache.get('Да', 'ru', 1, 'nika')) <= SPEECH_PEAK + 1e-6);
 });
 
 test("a panel's sound and a SIP call's sound speak in the voice the setting gives at the moment of the phrase", async () => {

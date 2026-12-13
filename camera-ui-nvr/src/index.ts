@@ -618,6 +618,16 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         onSet: async () => this.syncAll(),
       },
       {
+        type: 'string',
+        key: 'recordAudioCameras',
+        title: 'Записывать звук с отдельных камер',
+        description: 'Если общая запись звука выключена, перечислите имена или идентификаторы камер через запятую. Убедитесь, что камеры передают звук и у вас есть разрешение на его запись.',
+        group: 'Storage',
+        defaultValue: '',
+        store: true,
+        onSet: async () => this.syncAll(),
+      },
+      {
         type: 'boolean',
         key: 'aiDescriptions',
         title: 'Описания событий ИИ',
@@ -1176,6 +1186,18 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private syncRecorders(managed: ManagedCamera): void {
     const { device } = managed;
     const rs = device.recordingSettings;
+    // audio is recorded for a camera when it is on globally, or turned on just for this camera — by its
+    // recordingSettings.audio flag, or by naming the camera (id or name) in the "recordAudioCameras" setting
+    const audioCamerasRaw = this.storage.values.recordAudioCameras;
+    const audioList = (typeof audioCamerasRaw === 'string' ? audioCamerasRaw : '')
+      .split(/[,\n;]/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const audioOn =
+      this.storage.values.recordAudio === true ||
+      (rs as { audio?: boolean } | undefined)?.audio === true ||
+      audioList.includes(String(device.id).toLowerCase()) ||
+      audioList.includes(String(device.name ?? '').toLowerCase());
     const disabled = (device as unknown as { disabled?: boolean }).disabled === true;
     const wanted = new Map<Role, { rtspUrl: string; tsUrl?: string; audioUrl?: string }>();
     const licensed = !isRecordingWanted(device) || this.licensedCameraIds().has(device.id);
@@ -1203,9 +1225,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         if (copyOf && recorded.has(copyOf)) continue;
         if (source)
           wanted.set(role, {
-            rtspUrl: source.generateRTSPUrl({ video: true, audio: this.storage.values.recordAudio === true, timeout: 15 }),
+            rtspUrl: source.generateRTSPUrl({ video: true, audio: audioOn, timeout: 15 }),
             tsUrl: go2rtcTsUrl(source.urls?.snapshot?.jpeg),
-            audioUrl: this.storage.values.recordAudio === true ? source.generateRTSPUrl({ video: false, audio: true, timeout: 15 }) : undefined,
+            audioUrl: audioOn ? source.generateRTSPUrl({ video: false, audio: true, timeout: 15 }) : undefined,
           });
       }
     }
@@ -1223,7 +1245,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         preBufferSec: Math.min(60, Math.max(0, Number(rs.preBuffer) || 0)),
         postBufferSec: s.postBufferSeconds,
         segmentSec: s.segmentSeconds,
-        audio: this.storage.values.recordAudio === true,
+        audio: audioOn,
       };
       const existing = managed.recorders.get(role);
       if (existing) {

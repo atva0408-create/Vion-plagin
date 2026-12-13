@@ -54,5 +54,8 @@
   "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.": "Checks her voice for the door: she makes your phrase for a panel (8 kHz); you see how long the sound is and how long it took. Nothing is played.",
   "Question": "Question",
   "What a visitor says at the door.": "What a visitor says at the door.",
-  "What the agent says at the door.": "What the agent says at the door."
+  "What the agent says at the door.": "What the agent says at the door.",
+  "Visits at the door: the list": "Visits at the door: the list",
+  "Visits at the door: one with what was said": "Visits at the door: one with what was said",
+  "Visits at the door: the file of a visit": "Visits at the door: the file of a visit"
 }

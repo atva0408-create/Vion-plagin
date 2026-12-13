@@ -1,3 +1,7 @@
+## [0.25.8]
+
+- Die Auswahl einzelner Kameras für Tonaufnahmen bleibt auch bei global deaktiviertem Ton erhalten. Enthält die Archivkorrekturen aus 0.25.7.
+
 ## [0.25.7]
 
 - Ereignisse, Indizes und Episoden werden gemeinsam gelöscht. Der Rekorder versucht gesperrte Dateien nach einem Neustart erneut zu löschen und wartet beim Herunterfahren auf laufende Löschvorgänge.

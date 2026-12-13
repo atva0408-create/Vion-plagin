@@ -1,3 +1,16 @@
+## [0.4.2]
+
+- NIKA no longer says the intercom's ring notice («Звонок: Вызывная панель. Незнакомый посетитель») when she is connected: the door event `ring` reached her and she announces the ring herself, so two phrases sounded in a row. A NIKA that is not connected tells VION so, and VION sends the notice another way. The intercom's other notices (a panel offline, a call answered by the agent) she says as before
+
+## [0.4.1]
+
+- Commands added by a newer plugin reach NIKA although «What NIKA may ask VION» was saved before them: one that only reads is added to the choice (and said in the log), one that gives something waits for a parent to tick it. The choice is kept as a list, so every later command stayed off on a VION that had saved it once: NIKA got 4 commands of 13, the door visits among those she never got
+- NIKA no longer says the server's notices about itself (updates of plugins and the server, a plugin that crashed, the cloud sign-in, a restore): she read «Plugin Update. New plugin updates available» aloud at home, in English. What happens at home (the door, zone rules, event levels, care) she still says
+
+## [0.4.0]
+
+- NIKA reads the intercom's visits (DOOR.md 5a): the list, one visit with what was said at the door, and the address of a visit's file to fetch (15 minutes, the full file or a small one). Her own code asks them, her model does not see them; a file still being made, a visit without one and an intercom that is too old are told apart (`not_ready`, `not_found`, `unavailable`). The door event `recorded` reaches her with what the visit's file holds
+
 ## [0.3.1]
 
 - A request to NIKA's model says what it is for (`purpose`: the door agent's turn, the owner's words retold, the visit summary, a picture described, or anything else), so her door rule touches the agent's turns only; her voice takes the owner's words as the owner's (DOOR.md 3, 4)

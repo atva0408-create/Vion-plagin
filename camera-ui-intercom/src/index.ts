@@ -8,10 +8,11 @@
  * the recorder, VOICE, notifications and the assistant. The server calls the public methods below with the user of the
  * session as `actor`; the intercom checks the rights.
  */
-import { join } from 'node:path';
+import { rm, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { API_EVENT, BasePlugin, DoorbellTrigger, LockControl, LockState, SensorType, Severity } from '@camera.ui/sdk';
-import { CameraSpeaker, LANGUAGE_NAMES, ModelStore, SherpaEngine, serverTimeZone, speakerProblem, systemClock } from '@vionvision/speech';
+import { CameraSpeaker, LANGUAGE_NAMES, ModelStore, PACKS, SherpaEngine, VOICES, serverTimeZone, speakerProblem, systemClock } from '@vionvision/speech';
 
 import { IntercomError, asActor, needAdmin } from './access.js';
 import { ownerText, ownerTexts } from './agent/summary.js';
@@ -23,6 +24,7 @@ import { HttpPanel } from './panels/engine.js';
 import { validHost } from './panels/profile.js';
 import { SipPanel } from './panels/sip.js';
 import { placeOf } from './place.js';
+import { makeClipFile, makeSmallFile, sha256File, startSound } from './recording.js';
 import { segmentShowsSomeone, someoneAtPanel, trackEvent } from './presence.js';
 import { nativeRequire, pluginVersion, shippedDir } from './runtime.js';
 import { SipServer } from './sip/server.js';
@@ -46,17 +48,28 @@ import type {
 import type { Audio, Language } from '@vionvision/speech';
 import type { PhrasePurpose } from './agent/conversation.js';
 import type { Ask } from './agent/dialog.js';
-import type { DoorNotice, DoorResult, IntercomHost, NvrPort, PanelPort } from './intercom.js';
+import type { ClipRequest, DoorNotice, DoorResult, IntercomHost, NvrPort, PanelPort, SoundRecording } from './intercom.js';
 import type { PanelWorld } from './inputs.js';
 import type { FloorPlanView } from './place.js';
 import type { PanelEngine, PanelListener } from './panels/engine.js';
 import type { Credentials, PanelEventKind, PanelProfile } from './panels/profile.js';
 import type { VisitQuery } from './store.js';
-import type { Panel, PanelDoor } from './types.js';
+import type { Panel, PanelDoor, VisitRecording } from './types.js';
 
 type PluginValues = Record<string, never>;
 
 const NVR_PLUGIN = '@vionvision/camera-ui-nvr';
+/** The file of a visit for the house (DOOR.md 5a): its address on this server, size, hash and length. */
+interface HouseClip {
+  path: string;
+  expiresAt: number;
+  bytes: number;
+  sha256: string;
+  seconds?: number;
+  variant: 'full' | 'small';
+}
+/** How long the address of a visit's file lasts for the house (DOOR.md 5a). */
+const CLIP_LINK_MS = 15 * 60_000;
 const VOICE_PLUGIN = '@vionvision/camera-ui-voice';
 const NIKA_PLUGIN = '@vionvision/camera-ui-nika';
 const TICK_MS = 30_000;
@@ -131,10 +144,13 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   private store: Store;
   private intercom: Intercom;
   private catalog: ProfileCatalog;
+  private models: ModelStore;
   private engine: SherpaEngine;
   private phrases: PhraseCache;
   private nikaDoors: Promise<void> = Promise.resolve();
   private cameras = new Map<string, CameraEntry>();
+  /** small files of visits being made, by their path */
+  private smallMaking = new Map<string, Promise<string>>();
   private sensors = new Map<string, { sensor: SensorLike; disposers: { unsubscribe(): void }[]; offlineSince?: number; reported?: boolean }>();
   private own = new Map<string, OwnSensors>();
   private engines = new Map<string, EngineEntry>();
@@ -154,9 +170,9 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     const version = pluginVersion();
     this.catalog = new ProfileCatalog(shippedDir('profiles', 'dahua-vto.json'), join(api.storagePath, 'profiles'), version, undefined, (m) => this.logger.log(m));
     this.catalog.load();
-    const models = new ModelStore(join(api.storagePath, 'speech-models'), undefined, (m) => this.logger.log(m));
+    this.models = new ModelStore(join(api.storagePath, 'speech-models'), undefined, (m) => this.logger.log(m));
     this.engine = new SherpaEngine(
-      models,
+      this.models,
       (message) => this.logger.debug(message),
       () => nativeRequire('sherpa-onnx-node'),
     );
@@ -187,6 +203,8 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
       describe: (jpeg, language, timeoutMs) => this.describe(jpeg, language, timeoutMs),
       place: (panel) => placeOf(panel, this.plan.view),
       saveVoicemail: async (samples, file) => saveOpus(await this.api.coreManager.getFFmpegPath(), samples, file),
+      recordSound: (panel, file) => this.recordSound(panel, file),
+      makeClip: (request) => this.makeClip(request),
       postToThread: (threadId, userId, text, visitId) => this.postToThread(threadId, userId, text, visitId),
       panelsChanged: () => void this.syncPanels(),
       panelWorld: () => this.panelWorld(),
@@ -311,6 +329,50 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     };
   }
 
+  // ---- a visit as one file (VisitRecording) ----
+
+  /**
+   * The panel camera's sound for the visit's file. A SIP panel's sound goes over the plugin's own RTP, and a camera
+   * without sound has none to take: nothing is written for them.
+   */
+  private async recordSound(panel: Panel, file: string): Promise<SoundRecording | undefined> {
+    if (this.engines.get(panel.id)?.engine instanceof SipPanel) return undefined;
+    const device = this.cameras.get(panel.cameraId)?.device;
+    const source = device?.sources.find((s) => s.audioCodecs?.length);
+    if (!source) return undefined;
+    return startSound(await this.api.coreManager.getFFmpegPath(), source.generateRTSPUrl({ video: false, audio: true }), file);
+  }
+
+  /** The recorder (NVR) cuts the panel camera's video of the visit; the visit's sound is laid into it. */
+  private async makeClip(request: ClipRequest): Promise<Omit<VisitRecording, 'file'>> {
+    const nvr = (await this.api.coreManager.connectToPlugin(NVR_PLUGIN).catch(() => undefined)) as Record<string, any> | undefined;
+    let video: { path: string; durationMs: number } | undefined;
+    let videoError: string | undefined;
+    if (!nvr) videoError = 'no video: the recorder (NVR) is not running';
+    else if (typeof nvr.nvrExportFile !== 'function') videoError = 'no video: the recorder (NVR) is older than 0.25.5 and gives no clip';
+    else {
+      try {
+        const clip = (await nvr.nvrExportFile(request.cameraId, request.fromMs * 1000, request.toMs * 1000)) as { path: string; durationMs: number };
+        video = { path: clip.path, durationMs: clip.durationMs };
+      } catch (error) {
+        videoError = `no video: ${(error as Error).message}`;
+      }
+    }
+    try {
+      return await makeClipFile({
+        ffmpeg: await this.api.coreManager.getFFmpegPath(),
+        video,
+        videoError,
+        ...(request.sound ? { sound: { file: request.sound.file, offsetMs: request.sound.startedAt - request.fromMs } } : {}),
+        lengthMs: request.toMs - request.fromMs,
+        out: request.out,
+      });
+    } finally {
+      // the recorder made the clip in a folder of its own for this file; nothing else removes it
+      if (video) await rm(dirname(video.path), { recursive: true, force: true }).catch((error: Error) => this.logger.warn(`The recorder's clip stays: ${error.message}`));
+    }
+  }
+
   // ---- a panel's port: its camera, sensors and engine ----
 
   private port(panel: Panel): PanelPort | undefined {
@@ -349,7 +411,13 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
               voice: () => this.intercom.settings().agent.voice,
             }),
       open: (door) => this.openVia(panel, door),
-      answered: engine ? async () => void (await engine.engine.answered()) : undefined,
+      answered:
+        engine && (sipPanel || engine.engine.profile.answered)
+          ? async () => {
+            const result = await engine.engine.answered();
+            if (result && !result.ok) throw new Error(result.error ?? 'the panel refused the answer');
+          }
+          : undefined,
       hangUp: engine ? async () => void (await engine.engine.hangUp()) : undefined,
       personSeen: (withinMs) => this.personSeen(entry, withinMs),
     };
@@ -413,10 +481,24 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
       if (type === 'assistantModelChanged') void this.refreshAccess();
     });
     await this.syncPanels();
+    this.prepareSpeech();
     this.tickTimer = setInterval(() => void this.tick(), TICK_MS);
     void this.refreshCatalog();
     void this.refreshPlan();
     void this.refreshUsers();
+  }
+
+  /**
+   * The agent's recognizer and voice are fetched at start, not at the first visitor: the Russian recognizer is 163 MB
+   * (GigaAM v3), and the first visitor after an install or an update would speak to an agent that hears nothing until
+   * it arrives. Only one fetch of a pack runs at a time (ModelStore), a visit that needs it meanwhile waits for it.
+   */
+  private prepareSpeech(): void {
+    if (!this.intercom.settings().agent.enabled) return;
+    const language = this.language();
+    for (const pack of [language === 'ru' ? PACKS.sttRu : PACKS.sttWhisper, VOICES[language].pack]) {
+      this.models.ensure(pack).catch((error: Error) => this.logger.warn(`the speech model ${pack.id}: ${error.message}`));
+    }
   }
 
   private async stop(): Promise<void> {
@@ -953,6 +1035,51 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
 
   async visitFile(actor: unknown, id: string, name: string) {
     return this.intercom.visitFile(asActor(actor), id, name);
+  }
+
+  // ---- the house (NIKA's plugin, DOOR.md 5a): read only; reached by another plugin, no route of the server calls it ----
+
+  async houseVisits(query?: { since?: number; until?: number; limit?: number }) {
+    return this.intercom.houseVisits(query ?? {});
+  }
+
+  async houseVisit(visitId: string) {
+    return this.intercom.houseVisit(visitId);
+  }
+
+  /** The file of a visit for the house to fetch: an address that lasts 15 minutes; the small one is made once and kept. */
+  async houseClip(visitId: string, variant?: string): Promise<HouseClip> {
+    const { path, seconds } = this.intercom.houseRecording(visitId);
+    const small = variant === 'small';
+    const file = small ? await this.smallClip(path) : path;
+    const [{ size }, sha256] = await Promise.all([stat(file), sha256File(file)]);
+    // «never»: the address ends, the file stays with its visit (the archive removes it with the visit)
+    const download = await this.api.downloadManager.createDownload({
+      filePath: file,
+      filename: `visit-${visitId}${small ? '-small' : ''}.mp4`,
+      mimeType: 'video/mp4',
+      ttlMs: CLIP_LINK_MS,
+      cleanup: 'never',
+    });
+    return { path: download.url, expiresAt: download.expiresAt, bytes: size, sha256, ...(seconds !== undefined ? { seconds } : {}), variant: small ? 'small' : 'full' };
+  }
+
+  /** The small file beside the full one; two asks at once make it once. */
+  private smallClip(path: string): Promise<string> {
+    const out = path.replace(/\.mp4$/, '-small.mp4');
+    let making = this.smallMaking.get(out);
+    if (!making) {
+      making = (async () => {
+        const made = await stat(out).then(
+          () => true,
+          () => false,
+        );
+        if (!made) await makeSmallFile(await this.api.coreManager.getFFmpegPath(), path, out);
+        return out;
+      })().finally(() => this.smallMaking.delete(out));
+      this.smallMaking.set(out, making);
+    }
+    return making;
   }
 
   async deleteVisit(actor: unknown, id: string) {

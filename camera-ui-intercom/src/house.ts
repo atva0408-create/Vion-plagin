@@ -54,5 +54,7 @@ export function houseEvent(notice: DoorNotice, camera: HouseCamera | undefined):
     ...(notice.title ? { title: notice.title } : {}),
     ...(notice.summary ? { summary: notice.summary } : {}),
     ...(notice.spoke !== undefined ? { spoke: notice.spoke } : {}),
+    // of `recorded` (DOOR.md 5a): what the visit's file holds; she asks for the file itself with door_clip
+    ...(notice.recording ? { recording: notice.recording } : {}),
   };
 }

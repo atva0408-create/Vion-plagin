@@ -4,7 +4,21 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { PhraseQueue } from '../src/queue.js';
-import { PACKET_MS, SAMPLES_PER_PACKET, SPEECH_MAX_GAIN, SPEECH_PEAK, alawDecodeSample, alawEncode, alawEncodeSample, louder, packetize, sendPaced, speakerProblem, toPcm8k } from '../src/speaker.js';
+import {
+  PACKET_MS,
+  SAMPLES_PER_PACKET,
+  SPEECH_MAX_GAIN,
+  SPEECH_PEAK,
+  alawDecodeSample,
+  alawEncode,
+  alawEncodeSample,
+  louder,
+  packetize,
+  sendPaced,
+  speakerProblem,
+  speechLevel,
+  toPcm8k,
+} from '../src/speaker.js';
 import { FakeClock, runTests, test } from './helpers.js';
 
 import type { SpeakResult } from '../src/speaker.js';
@@ -64,24 +78,40 @@ test('14. the recorded phrase: 8 kHz A-law in 20 ms RTP packets with running num
   assert.equal(state.sequence, (65534 + packets.length) & 0xffff, 'the state continues for the next phrase');
 });
 
-test('14a. loudness: a quiet phrase is raised to the speech peak, a loud one is left, the gain stops at ×8, silence stays silence', () => {
-  // the recorded phrase at half its level (its peak is about a third of full scale): a sixth of full scale, heard quietly at the door
-  const quiet = recording().samples.map((x) => x * 0.5);
-  const raised = louder(quiet);
-  const peakOf = (samples: Float32Array) => samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0);
-  assert.ok(Math.abs(peakOf(raised) - SPEECH_PEAK) < 1e-6, `peak ${peakOf(raised)} of ${SPEECH_PEAK}`);
-  // the same phrase, only louder: every sample by one gain
-  const gain = SPEECH_PEAK / peakOf(quiet);
-  for (let i = 0; i < quiet.length; i += 37) assert.ok(Math.abs(raised[i] - quiet[i] * gain) < 1e-6, `sample ${i}`);
+test('14a. loudness for a small speaker: speech 6 dB louder than at full-scale peaks where it plays, never over the ceiling, noise not a shout', () => {
+  const { samples, rate } = recording();
+  const peakOf = (s: Float32Array) => s.reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+  // what a panel's speaker plays: 300 Hz and up (the same high-pass the speech level is measured through)
+  const played = (s: Float32Array) => {
+    const w = (2 * Math.PI * 300) / rate;
+    const [cos, alpha] = [Math.cos(w), Math.sin(w) / (2 * Math.SQRT1_2)];
+    const out = new Float32Array(s.length);
+    let [x1, x2, y1, y2] = [0, 0, 0, 0];
+    for (let i = 0; i < s.length; i++) {
+      const y = (((1 + cos) / 2) * s[i] - (1 + cos) * x1 + ((1 + cos) / 2) * x2 + 2 * cos * y1 - (1 - alpha) * y2) / (1 + alpha);
+      [x2, x1, y2, y1] = [x1, s[i], y1, y];
+      out[i] = y;
+    }
+    return speechLevel(out, rate);
+  };
+  const db = (a: number, b: number) => 20 * Math.log10(a / b);
+  for (const scale of [0.5, 1, 2.5]) {
+    // the recorded phrase quiet (a sixth of full scale), as recorded, and near full scale already
+    const phrase = samples.map((x) => x * scale);
+    const made = louder(phrase, rate);
+    assert.ok(peakOf(made) <= SPEECH_PEAK + 1e-6, `×${scale}: peak ${peakOf(made)} over ${SPEECH_PEAK}`);
+    // against the phrase raised until its peak is at the ceiling, which is what was heard "very quietly"
+    const peakRaised = phrase.map((x) => (x * SPEECH_PEAK) / peakOf(phrase));
+    const gained = db(played(made), played(peakRaised));
+    assert.ok(gained >= 6, `×${scale}: +${gained.toFixed(1)} dB where the speaker plays`);
+    assert.equal(made.length, phrase.length);
+  }
 
-  const loud = Float32Array.of(0, 0.92, -0.95, 0.001);
-  assert.equal(louder(loud), loud, 'a phrase at the peak already is not touched');
-
-  const whisper = Float32Array.of(0, 0.002, -0.004, 0.001);
-  assert.deepEqual([...louder(whisper)], [...Float32Array.of(0, 0.002 * SPEECH_MAX_GAIN, -0.004 * SPEECH_MAX_GAIN, 0.001 * SPEECH_MAX_GAIN)], 'noise is not raised to a shout');
+  const whisper = Float32Array.from({ length: 1600 }, (_, i) => 0.004 * Math.sin(i * 0.9) * Math.sin(i * 0.013));
+  assert.ok(peakOf(louder(whisper, 8000)) <= peakOf(whisper) * SPEECH_MAX_GAIN + 1e-6, 'noise is raised ×8 at most, not to a shout');
 
   const silence = new Float32Array(160);
-  assert.deepEqual([...louder(silence)], [...silence]);
+  assert.deepEqual([...louder(silence, 8000)], [...silence]);
 });
 
 test('14b. packets leave at the pace of real time, 20 ms apart, without drift from late timers', async () => {

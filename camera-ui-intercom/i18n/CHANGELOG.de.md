@@ -1,3 +1,19 @@
+## [0.3.3]
+
+- NIKA nimmt den Ruf an der Türstation an, bevor sie spricht. Bei der Übernahme wird der Ruf nur einmal angenommen. Das Abweisen an einem anderen Monitor beendet das Gespräch nicht mehr.
+
+## [0.3.2]
+
+- Die Stimme ist auf kleinen Lautsprechern lauter. Ein Begrenzer verhindert Übersteuerung.
+
+## [0.3.1]
+
+- GigaAM v3 erkennt Sprache an der Türstation. Ist NIKA beschäftigt, beträgt die Wartezeit höchstens vier Sekunden.
+
+## [0.3.0]
+
+- Besuche enthalten die Aufzeichnung der Türkamera. NIKA erhält die Besuchsdaten und einen 15 Minuten gültigen Link zur fertigen Datei.
+
 ## [0.2.9]
 
 - Die Worte des Besitzers für den Besucher (in der Anrufkarte geschrieben oder vom Modell nacherzählt) gehen als Worte des Besitzers markiert an NIKAs Stimme: Ihre Prüfung der Sätze des Agenten («nichts mehr als nötig») lässt sie, wie sie geschrieben sind. Ihre Sätze der Worte des Besitzers und des Agenten werden getrennt gehalten

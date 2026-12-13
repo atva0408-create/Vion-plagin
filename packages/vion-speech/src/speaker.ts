@@ -80,24 +80,81 @@ export function alawDecodeSample(value: number): number {
   return a & 0x80 ? t : -t;
 }
 
-/** The peak a phrase is raised to: just under full scale (−1 dBFS). */
+/** No sample of a phrase goes over this: just under full scale (−1 dBFS). */
 export const SPEECH_PEAK = 0.89;
-/** At most this much louder: a phrase that is nearly silence must not turn into loud noise. */
-export const SPEECH_MAX_GAIN = 8;
+/**
+ * At most this much louder: a phrase that is nearly silence must not turn into loud noise (0.004 of full scale ends at
+ * 0.13 at most). ×32, not ×8 as with the peak raise alone: the speech level, not the peak, is raised now, and a phrase
+ * at a sixth of full scale needs about ×20 to reach it.
+ */
+export const SPEECH_MAX_GAIN = 32;
+/** Below this a panel's speaker plays nothing; left in, it takes the headroom the voice needs. */
+const SPEECH_LOW_CUT_HZ = 300;
+/** The level speech is brought to: the RMS of its 20 ms frames that hold speech, in dBFS. */
+const SPEECH_LEVEL_DB = -9;
 
 /**
- * A phrase (samples −1…1) raised to just under full scale, for a speaker that plays speech quietly: the speakers of
- * door panels are small, and synthesized speech comes well below full scale — the owner heard the door agent "very
- * quietly" at an RV-3430 (2026-12-04). Never lowered: a phrase already near full scale stays as it is. The camera's
- * speaker does not do it by itself: VOICE's phrases in the rooms keep their level; the intercom raises its own.
+ * A phrase (samples −1…1) made loud for a small speaker: the low end it cannot play cut, the speech brought to
+ * SPEECH_LEVEL_DB, and the peaks held under SPEECH_PEAK by a limiter that sees 1 ms ahead (a compressor before it
+ * added 1 dB, not worth its code). Raising the
+ * peak to full scale alone (until 0.3.1) left speech 15–20 dB under it: the agent was heard "very quietly" at an
+ * RV-3430 (2026-12-04, again 12-05) and 8–10 dB under the panel's own ringtone in its microphone (visit of 12-05 19:13).
+ * On a recorded phrase this is +7 dB over that in the band such a speaker plays (300 Hz and up), 0.5 % of the samples
+ * at the limit. The camera's speaker does not do it by itself: VOICE's phrases in the rooms keep their level; the
+ * intercom makes its own loud.
  */
-export function louder(samples: Float32Array): Float32Array {
-  let peak = 0;
-  for (const value of samples) peak = Math.max(peak, Math.abs(value));
-  if (peak === 0) return samples;
-  const gain = Math.min(SPEECH_PEAK / peak, SPEECH_MAX_GAIN);
-  if (gain <= 1) return samples;
-  return samples.map((value) => value * gain);
+export function louder(samples: Float32Array, sampleRate: number): Float32Array {
+  if (!samples.some((value) => value !== 0)) return samples;
+  const cut = lowCut(samples, sampleRate, SPEECH_LOW_CUT_HZ);
+  const level = speechLevel(cut, sampleRate);
+  if (level === 0) return samples;
+  const gain = Math.min(10 ** (SPEECH_LEVEL_DB / 20) / level, SPEECH_MAX_GAIN);
+  return limit(cut, sampleRate, gain, SPEECH_PEAK);
+}
+
+/** A second-order high-pass (RBJ biquad, Q 0.707). */
+function lowCut(samples: Float32Array, sampleRate: number, hz: number): Float32Array {
+  const w = (2 * Math.PI * hz) / sampleRate;
+  const cos = Math.cos(w);
+  const alpha = Math.sin(w) / (2 * Math.SQRT1_2);
+  const [b0, b1, b2, a0, a1, a2] = [(1 + cos) / 2, -(1 + cos), (1 + cos) / 2, 1 + alpha, -2 * cos, 1 - alpha];
+  const out = new Float32Array(samples.length);
+  let [x1, x2, y1, y2] = [0, 0, 0, 0];
+  for (let i = 0; i < samples.length; i++) {
+    const y = (b0 * samples[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+    [x2, x1, y2, y1] = [x1, samples[i], y1, y];
+    out[i] = y;
+  }
+  return out;
+}
+
+/** The RMS of the 20 ms frames that hold speech: those within 30 dB of the loudest. A phrase shorter than a frame is one. */
+export function speechLevel(samples: Float32Array, sampleRate: number): number {
+  const frame = Math.min(samples.length, Math.max(1, Math.round(sampleRate * 0.02)));
+  const energies: number[] = [];
+  for (let start = 0; start + frame <= samples.length; start += frame) {
+    let sum = 0;
+    for (let i = start; i < start + frame; i++) sum += samples[i] * samples[i];
+    energies.push(sum / frame);
+  }
+  const top = Math.max(0, ...energies);
+  const speech = energies.filter((energy) => energy > top / 1000);
+  return speech.length ? Math.sqrt(speech.reduce((a, b) => a + b, 0) / speech.length) : 0;
+}
+
+/** The phrase times `gain`, its peaks held under `ceiling`: the gain drops before a peak (1 ms ahead), comes back in ~8 ms. */
+function limit(samples: Float32Array, sampleRate: number, gain: number, ceiling: number): Float32Array {
+  const ahead = Math.max(1, Math.round(sampleRate * 0.001));
+  const release = Math.exp(-1 / (sampleRate * 0.008));
+  const out = new Float32Array(samples.length);
+  let held = 1;
+  for (let i = 0; i < samples.length; i++) {
+    let need = 1;
+    for (let j = i; j <= Math.min(samples.length - 1, i + ahead); j++) need = Math.min(need, ceiling / Math.max(Math.abs(samples[j] * gain), 1e-9));
+    held = need < held ? need : need + (held - need) * release;
+    out[i] = Math.max(-ceiling, Math.min(ceiling, samples[i] * gain * held));
+  }
+  return out;
 }
 
 /** Float samples (-1…1) at any rate → 16-bit at 8 kHz, by linear interpolation (speech has nothing above 4 kHz worth keeping). */
