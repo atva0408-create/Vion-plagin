@@ -624,7 +624,24 @@ Date.now = realNow;
     ['warn', 'debug'],
     JSON.stringify(down.logs),
   );
+  // A new address should not wait out the failed one's timer (up to a minute).
+  const active = (down.rec as unknown as { restartTimer?: NodeJS.Timeout; httpAbort?: AbortController });
+  assert.ok(active.restartTimer);
+  down.rec.update({ tsUrl: `http://127.0.0.1:${port}/api/stream.ts?src=recovered&video=all` });
+  assert.equal(!!active.restartTimer, false, 'the old retry was cancelled immediately');
+  assert.ok(await waitFor(() => seen.includes('/api/stream.ts recovered')));
+  const reading = active.httpAbort;
+  down.rec.start();
+  assert.equal(active.httpAbort, reading, 'repeating start keeps the only stream');
+  const stopping = down.rec.stop();
+  down.rec.start();
+  await stopping;
+  assert.ok(await waitFor(() => seen.filter((s) => s === '/api/stream.ts recovered').length === 2));
+  assert.equal(active.restartTimer, undefined, 'late close of the old reader cannot restart the new one');
+  assert.equal(down.logs.filter((l) => l.message.includes('stream ended')).length, 2);
   await down.rec.stop();
+  down.rec.update({ tsUrl: `http://127.0.0.1:${port}/api/stream.ts?src=paused&video=all` });
+  assert.equal(active.httpAbort, undefined, 'a paused recorder stays paused');
   await Promise.all([dahua, xiaomi, broken, quiet].map((r) => r.rec.stop()));
   server.closeAllConnections();
   server.close();
@@ -679,8 +696,10 @@ Date.now = realNow;
   assert.ok(await waitFor(() => answer !== undefined), 'go2rtc is asked');
   // what syncRecorders sends when the sources of the camera change
   rec.update({ rtspUrl: 'rtsp://127.0.0.1:1/after', tsUrl: tsUrl('after'), audioUrl: 'rtsp://127.0.0.1:1/after?audio', audio: true });
-  answer!();
   assert.ok(await waitFor(() => seen.includes('/api/stream.ts after')), `the stream is read from its new address: ${seen.join(', ')}`);
+  answer!();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(seen.filter((s) => s === '/api/stream.ts after').length, 1);
   assert.ok(seen.includes('/api/streams after'), 'go2rtc is asked about the new one');
   assert.ok(!seen.includes('/api/stream.ts before'), 'and the old address is not read');
   await rec.stop();
@@ -713,7 +732,8 @@ Date.now = realNow;
   });
   // the stream that runs: an ffmpeg (sound) and a reading of the MPEG-TS, as the recorder holds them
   const kills: string[] = [];
-  const internals = rec as unknown as { proc?: { kill(signal: string): void }; httpAbort?: AbortController };
+  const internals = rec as unknown as { proc?: { kill(signal: string): void }; httpAbort?: AbortController; spawn(): void };
+  internals.spawn = noop;
   const running = () => {
     internals.proc = { kill: (signal) => kills.push(signal) };
     internals.httpAbort = new AbortController();
@@ -735,6 +755,9 @@ Date.now = realNow;
   rec.update({ audioUrl: 'rtsp://127.0.0.1:1/cam?audio=2' });
   assert.deepEqual(kills, ['SIGKILL', 'SIGKILL'], 'another address of the sound restarts it');
   assert.equal(reading.signal.aborted, true);
+  reading = running();
+  rec.update({ tsUrl: undefined });
+  assert.equal(reading.signal.aborted, true, 'removing the MPEG-TS source switches to RTSP');
   internals.proc = undefined;
   internals.httpAbort = undefined;
   await rec.stop();

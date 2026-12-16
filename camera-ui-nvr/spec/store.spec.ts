@@ -114,6 +114,34 @@ function planOf(store: Store, run: () => unknown, values: number[] = [1]): strin
 }
 
 {
+  // The range, a seek and the playback cursor must agree even if SQLite reads equal starts in end-time order.
+  const store = new Store(':memory:');
+  const first = store.addSegment({ ...segment('a', 1000), end_us: 4000 });
+  const second = store.addSegment({ ...segment('a', 1000), end_us: 2000 });
+  const third = store.addSegment({ ...segment('a', 1000), end_us: 3000 });
+  const later = store.addSegment(segment('a', 6000));
+  store.sql.exec('DROP INDEX segments_camera_time');
+  assert.deepEqual(store.segments('a', 'high', 1500, 5000).map((s) => s.id), [first, second, third]);
+  assert.equal(store.segmentAt('a', 'high', 1500)?.id, first);
+  assert.equal(store.nextSegment('a', 'high', first, 1000)?.id, second);
+  assert.equal(store.nextSegment('a', 'high', second, 1000)?.id, third);
+  assert.equal(store.segmentAt('a', 'high', 4000)?.id, first);
+  assert.equal(store.segmentAt('a', 'high', 4001)?.id, later);
+  store.close();
+}
+
+{
+  const store = new Store(':memory:');
+  const plan = planOf(store, () => store.segmentAt('a', 'high', 1000), [1, 2, 3]);
+  assert.match(plan, /segments_camera_span .*start_us>/, plan);
+  const range = planOf(store, () => store.segments('a', 'high', 1000, 2000), [1, 2, 3, 4]);
+  assert.match(range, /start_us>\? AND start_us<\?/, range);
+  const gap = planOf(store, () => store.hasSegments('a', 'high', 1000, 2000), [1, 2, 3, 4]);
+  assert.match(gap, /COVERING INDEX segments_camera_span .*start_us>\? AND start_us<\?/, gap);
+  store.close();
+}
+
+{
   const store = new Store(join(dir, 'segments.db'));
   for (let i = 0; i < 50; i++) store.addSegment(segment(`cam${i % 5}`, (50 - i) * 60_000_000));
   assert.equal(store.oldestSegments(1)[0].start_us, 60_000_000, 'the oldest file of all cameras');
@@ -173,7 +201,47 @@ function planOf(store: Store, run: () => unknown, values: number[] = [1]): strin
   new Store(path).close(); // opening again must not fail on the index that now exists
 }
 {
-  // The size of the archive is summed by the retention at every pass (5 min) and for the storage page: from an index
+  const path = join(dir, 'long.db');
+  const minute = 60_000_000;
+  const old = new Store(path);
+  old.sql.exec('DROP TRIGGER long_segments_insert; DROP TRIGGER long_segments_update; DROP TRIGGER long_segments_delete; DROP TABLE long_segments');
+  const long = old.addSegment({ ...segment('c', 0), end_us: 10 * minute });
+  old.addSegment(segment('c', 4 * minute));
+  const next = old.addSegment(segment('c', 15 * minute));
+  old.close();
+
+  const store = new Store(path);
+  const at = (time: number, found: boolean) => {
+    assert.equal(store.hasSegments('c', 'high', time, time), found);
+    assert.equal(store.segmentAt('c', 'high', time)?.id, found ? long : next);
+    assert.deepEqual(store.segments('c', 'high', time, time).map((s) => s.id), found ? [long] : []);
+    assert.equal(store.hasSegments('c', 'low', time, time), false);
+    assert.equal(store.hasSegments('d', 'high', time, time), false);
+  };
+  at(10 * minute, true); // backfilled when opening the old archive, reaches past the shorter file
+  at(10 * minute + 1, false);
+  assert.ok(store.endSegmentAt(long, 2 * minute, 10 * minute));
+  at(2 * minute, true);
+  at(10 * minute, false);
+  assert.equal(store.sql.prepare('SELECT 1 FROM long_segments').get(), undefined);
+  store.updateSegment(long, 12 * minute, 100, '[]');
+  at(12 * minute, true);
+  store.sql.exec('BEGIN');
+  store.deleteSegment(long);
+  at(12 * minute, false);
+  store.sql.exec('ROLLBACK');
+  at(12 * minute, true);
+  store.deleteSegment(long);
+  assert.equal(store.sql.prepare('SELECT 1 FROM long_segments').get(), undefined);
+  const fresh = store.addSegment({ ...segment('c', 0), end_us: 8 * minute });
+  assert.equal(store.segmentAt('c', 'high', 8 * minute)?.id, fresh);
+  store.close();
+  const reopened = new Store(path);
+  assert.equal(reopened.segmentAt('c', 'high', 8 * minute)?.id, fresh);
+  reopened.close();
+}
+{
+  // The size of the archive is summed by the retention guard and for the storage page: from an index
   // alone. Read from the rows (each with its keyframes: 2400 pages for the bench's 11 600 files, 2026-11-14) the first
   // pass after a start on a cold hard disk held the recorder for as long as that read took, and the video of every
   // camera goes through its thread.

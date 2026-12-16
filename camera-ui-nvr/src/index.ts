@@ -2734,8 +2734,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       // Summed once and kept up to date below: a SUM over every segment for each deleted file made a big cleanup
       // quadratic.
       const stuckBytes = this.undeletableBytes();
-      let deletableBytes = this.store.totalBytes() - stuckBytes;
-      let usedBytes = s.quotaGB > 0 ? deletableBytes : 0;
+      let deletableBytes: number | undefined;
       const room = { count: 0, bytes: 0, failed: 0 };
       const pauseIfFull = async (freePct: number | undefined) => {
         if (freePct === undefined || freePct >= Math.max(1, s.minFreePercent / 3) || this.paused) return;
@@ -2764,8 +2763,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         // a share it was NaN, never enough, and the guard deleted up to 10 000 of the oldest files at every pass
         const freePct = freePercent(disk);
         const low = freePct !== undefined && freePct < s.minFreePercent;
+        // Without a quota a healthy disk needs no scan of the size index.
+        if (!low && !(s.quotaGB > 0)) break;
+        deletableBytes ??= this.store.totalBytes() - stuckBytes;
         // the files without a row are on the archive disk too: in the quota, and the first to go
-        const overQuota = s.quotaGB > 0 && usedBytes + this.orphanBytes > s.quotaGB * GB;
+        const overQuota = s.quotaGB > 0 && deletableBytes + this.orphanBytes > s.quotaGB * GB;
         if (!overQuota && !low) break;
         // For room alone, only what can make it: when all that can be deleted would not free the share (files that
         // cannot be deleted, or others', hold the disk), nothing is, and recording pauses once the disk is nearly full.
@@ -2791,10 +2793,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         tries++;
         const deleted = await this.deleteSegmentFile(oldest, pass);
         // one that stays leaves the quota and what can be deleted; the next oldest goes in its place
-        if (counted) {
-          usedBytes -= oldest.bytes;
-          deletableBytes -= oldest.bytes;
-        }
+        if (counted) deletableBytes -= oldest.bytes;
         if (!deleted) continue;
         removed++;
         disk = await statfs(this.recordingsDir);

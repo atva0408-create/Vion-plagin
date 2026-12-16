@@ -15,6 +15,13 @@ import type { RecordedEvent, StoredCrossing } from './types.js';
  */
 const stillOn = (table = '') => `(${table}end_ms IS NULL AND ${table}state = 'active')`;
 
+// Most files last one minute. Keep the exceptions in a small covering index, including repaired files and
+// recordings made with a different segment length. A seek can then skip the entire history before this bound.
+const SHORT_SPAN_US = 120_000_000;
+// The first three parameters of a stream query are camera, role and the timestamp in microseconds.
+const streamFrom = `camera_id = ? AND role = ? AND end_us >= ? AND start_us >= ?3 - COALESCE(
+  (SELECT MAX(span_us) FROM long_segments WHERE camera_id = ?1 AND role = ?2), ${SHORT_SPAN_US})`;
+
 export interface SegmentRow {
   id: number;
   camera_id: string;
@@ -76,8 +83,9 @@ export interface EpisodeRow {
 
 export class Store {
   private readonly db: DatabaseSync;
-  private lastSegment: StatementSync | undefined;
   private anySegment: StatementSync | undefined;
+  private seekSegment: StatementSync | undefined;
+  private rangeSegments: StatementSync | undefined;
 
   /**
    * `recordingsDir`: the directory the segment files are kept in. With it new rows name their file below it and
@@ -107,11 +115,32 @@ export class Store {
         keyframes TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS segments_camera_time ON segments (camera_id, role, start_us);
-      -- the span of each file in the index itself: «has a recording» in a pause of a camera's recording looks at every
-      -- earlier file, and read from the rows (each with its keyframes) on a cold HDD it held the recorder a minute
+      -- A seek can check coverage without reading the full rows with their keyframes.
       CREATE INDEX IF NOT EXISTS segments_camera_span ON segments (camera_id, role, start_us, end_us);
+      -- Only the first open reads the old spans, directly from the index without paths or keyframes.
+      SAVEPOINT index_long_segments;
+      CREATE TABLE IF NOT EXISTS long_segments AS
+        SELECT id, camera_id, role, end_us - start_us AS span_us FROM segments INDEXED BY segments_camera_span
+        WHERE end_us - start_us > ${SHORT_SPAN_US};
+      CREATE UNIQUE INDEX IF NOT EXISTS long_segments_id ON long_segments (id);
+      CREATE INDEX IF NOT EXISTS long_segments_span ON long_segments (camera_id, role, span_us);
+      CREATE TRIGGER IF NOT EXISTS long_segments_insert AFTER INSERT ON segments
+        WHEN NEW.end_us - NEW.start_us > ${SHORT_SPAN_US} BEGIN
+        INSERT INTO long_segments VALUES (NEW.id, NEW.camera_id, NEW.role, NEW.end_us - NEW.start_us);
+      END;
+      CREATE TRIGGER IF NOT EXISTS long_segments_update AFTER UPDATE OF id, camera_id, role, start_us, end_us ON segments
+        WHEN OLD.end_us - OLD.start_us > ${SHORT_SPAN_US} OR NEW.end_us - NEW.start_us > ${SHORT_SPAN_US} BEGIN
+        DELETE FROM long_segments WHERE id = OLD.id;
+        INSERT INTO long_segments SELECT NEW.id, NEW.camera_id, NEW.role, NEW.end_us - NEW.start_us
+          WHERE NEW.end_us - NEW.start_us > ${SHORT_SPAN_US};
+      END;
+      CREATE TRIGGER IF NOT EXISTS long_segments_delete AFTER DELETE ON segments
+        WHEN OLD.end_us - OLD.start_us > ${SHORT_SPAN_US} BEGIN
+        DELETE FROM long_segments WHERE id = OLD.id;
+      END;
+      RELEASE index_long_segments;
       CREATE INDEX IF NOT EXISTS segments_time ON segments (start_us);
-      -- the size of the archive and of each camera's part, from the index alone: the retention sums it at every pass and
+      -- the size of the archive and of each camera's part, from the index alone: the guard sums it when needed and
       -- the storage page asks for it. Summed from the rows, the first pass after a start read every one of them from a
       -- cold disk, and the recorder (the video goes through its thread) stood as long as that took
       CREATE INDEX IF NOT EXISTS segments_camera_sum ON segments (camera_id, start_us, end_us, bytes);
@@ -343,35 +372,24 @@ export class Store {
   }
 
   public segments(cameraId: string, role: string, startUs: number, endUs: number): SegmentRow[] {
-    return this.db
-      .prepare('SELECT * FROM segments WHERE camera_id = ? AND role = ? AND end_us >= ? AND start_us <= ? ORDER BY start_us')
-      .all(cameraId, role, startUs, endUs) as unknown as SegmentRow[];
+    this.rangeSegments ??= this.db.prepare(`SELECT * FROM segments WHERE ${streamFrom} AND start_us <= ? ORDER BY start_us, id`);
+    return this.rangeSegments.all(cameraId, role, startUs, endUs) as unknown as SegmentRow[];
   }
 
-  /**
-   * Whether `segments()` would find anything, without reading it. Asked for every listed event («has a recording»),
-   * and `segments()` walks the index from the camera's oldest file up to the range: 4 ms for an event of today on two
-   * weeks of archive, seconds for a page of statistics. The file that starts last before the end of the range is the
-   * one that covers it, when one does, and the index gives it at once. Only when that one ends before the range is
-   * the old question asked: files overlap a little where one was cut, so an earlier one may still reach into it.
-   */
-  /** Whether any file of a camera's role reaches into a range (cameraId, role, startUs, endUs): from the index alone. */
-  public readonly anySegmentSql = 'SELECT 1 FROM segments WHERE camera_id = ? AND role = ? AND end_us >= ? AND start_us <= ? LIMIT 1';
+  /** Search backwards from the last possible start, including earlier files that overlap a gap. */
+  public readonly anySegmentSql = `SELECT 1 FROM segments WHERE ${streamFrom} AND start_us <= ? ORDER BY start_us DESC LIMIT 1`;
 
   public hasSegments(cameraId: string, role: string, startUs: number, endUs: number): boolean {
-    // prepared once: asked thousands of times in a row, where preparing costs more than the look itself
-    this.lastSegment ??= this.db.prepare('SELECT end_us FROM segments WHERE camera_id = ? AND role = ? AND start_us <= ? ORDER BY start_us DESC LIMIT 1');
-    const last = this.lastSegment.get(cameraId, role, endUs) as { end_us: number } | undefined;
-    if (!last) return false;
-    if (last.end_us >= startUs) return true;
     this.anySegment ??= this.db.prepare(this.anySegmentSql);
     return this.anySegment.get(cameraId, role, startUs, endUs) !== undefined;
   }
 
   /** The segment containing `tsUs`, else the first one starting after it. */
   public segmentAt(cameraId: string, role: string, tsUs: number): SegmentRow | undefined {
-    return (this.db.prepare('SELECT * FROM segments WHERE camera_id = ? AND role = ? AND end_us >= ? ORDER BY start_us LIMIT 1').get(cameraId, role, tsUs) ??
-      undefined) as SegmentRow | undefined;
+    // Choose the id in the covering index first, in the same order as nextSegment. Only read one row of keyframes.
+    this.seekSegment ??= this.db.prepare(`SELECT * FROM segments WHERE id = (
+      SELECT id FROM segments INDEXED BY segments_camera_span WHERE ${streamFrom} ORDER BY start_us, id LIMIT 1)`);
+    return this.seekSegment.get(cameraId, role, tsUs) as SegmentRow | undefined;
   }
 
   public nextSegment(cameraId: string, role: string, afterId: number, afterStartUs: number): SegmentRow | undefined {

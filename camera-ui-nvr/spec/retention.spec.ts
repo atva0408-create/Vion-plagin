@@ -206,9 +206,18 @@ function plugin(name: string, values: Record<string, unknown>, storagePath = mkd
   const at = Date.now() - 10 * HOUR;
   const files = [0, 1, 2, 3, 4].map((i) => segment(at + i * HOUR, FILE));
   locked.set(files[0].path, 'EACCES');
+  const sum = internals.store.totalBytes.bind(internals.store);
+  let sums = 0;
+  internals.store.totalBytes = () => {
+    sums++;
+    return sum();
+  };
+  await internals.enforceRetention();
+  assert.equal(sums, 0, 'enough space without a quota needs no sum over the archive');
   // 3 % free, each file deleted frees 1 %
   Object.assign(disk, { blocks: 1000, bavail: 30, perFile: 10 });
   await internals.enforceRetention();
+  assert.equal(sums, 1, 'one sum when space is low, even for several files');
   Object.assign(disk, { bavail: 500, perFile: 0 });
   assert.ok(kept(files[0]), 'the file that cannot be deleted stays');
   assert.ok(gone(files[1]) && gone(files[2]), 'the next oldest go until 5 % are free, and no more');

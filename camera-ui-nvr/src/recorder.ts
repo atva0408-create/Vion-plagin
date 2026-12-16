@@ -164,7 +164,7 @@ export class Recorder {
   private httpAbort: AbortController | undefined;
   private stopped = false;
   private restartTimer: NodeJS.Timeout | undefined;
-  private readonly retry: StreamRetry;
+  private retry: StreamRetry;
 
   private demux: TsDemuxer;
   private codec: CodecInfo | undefined;
@@ -241,15 +241,19 @@ export class Recorder {
   public update(opts: Partial<RecorderOptions>): void {
     const restart =
       (opts.rtspUrl !== undefined && opts.rtspUrl !== this.opts.rtspUrl) ||
-      (opts.tsUrl !== undefined && opts.tsUrl !== this.opts.tsUrl) ||
+      ('tsUrl' in opts && opts.tsUrl !== this.opts.tsUrl) ||
       // given as undefined when the sound is switched off; an update that does not name it (the ffmpeg the host found
       // at the start) is no change of it: every recorder with sound was restarted a moment after each start
       ('audioUrl' in opts && opts.audioUrl !== this.opts.audioUrl) ||
       (opts.audio !== undefined && opts.audio !== this.opts.audio);
     this.opts = { ...this.opts, ...opts };
-    if (restart) {
-      this.proc?.kill('SIGKILL');
-      this.httpAbort?.abort();
+    if (restart && (this.proc || this.httpAbort || this.restartTimer)) {
+      // The old address may still be probing for audio or waiting a minute for a retry.
+      this.disconnect();
+      this.closeSegmentSoon();
+      this.resetStream();
+      this.retry = new StreamRetry(this.label);
+      this.spawn();
     }
   }
 
@@ -265,20 +269,31 @@ export class Recorder {
     this.manualUntilUs = untilUs;
   }
 
+  /** Detach first. The old process or HTTP request can still deliver data and close after the next start. */
+  private disconnect(): void {
+    clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
+    const proc = this.proc;
+    const abort = this.httpAbort;
+    this.proc = undefined;
+    this.httpAbort = undefined;
+    proc?.kill('SIGKILL');
+    abort?.abort();
+  }
+
   public async stop(): Promise<void> {
     this.stopped = true;
-    clearTimeout(this.restartTimer);
-    this.proc?.kill('SIGKILL');
-    this.proc = undefined;
-    this.httpAbort?.abort();
-    await this.closeSegment();
+    this.disconnect();
+    const closing = this.closeSegment();
+    this.resetStream();
+    await closing;
     // a file cut a moment ago may still be closing: its index is written after its last bytes, and at shutdown the
     // database is closed as soon as the recorders have stopped
     await Promise.all(this.closing);
   }
 
   private spawn(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.proc || this.httpAbort || this.restartTimer) return;
     if (this.opts.tsUrl && !this.opts.audio) {
       this.fetchTs(this.opts.tsUrl);
       return;
@@ -298,16 +313,11 @@ export class Recorder {
    */
   private async startWithAudio(tsUrl: string): Promise<void> {
     const probe = probeUrlOf(tsUrl);
-    const audio = probe ? sendsAudio(await getJson(probe).catch(() => undefined)) : false;
-    // stopped meanwhile, or started again meanwhile (stop and start) and that start is running
-    if (this.stopped || this.proc || this.httpAbort) return;
-    // The address changed while go2rtc was asked (up to 15 s): update() had no stream to end, so no end started one
-    // again, and this start gave up as out of date. The recorder stood without a stream and without a retry until
-    // the plugin restarted. It starts now from what is set. Any other change is read from the options below.
-    if (this.opts.tsUrl !== tsUrl) {
-      this.spawn();
-      return;
-    }
+    const abort = new AbortController();
+    this.httpAbort = abort;
+    const audio = probe ? sendsAudio(await getJson(probe, abort.signal).catch(() => undefined)) : false;
+    if (this.httpAbort !== abort) return;
+    this.httpAbort = undefined;
     if (audio && this.opts.audioUrl) this.runFfmpeg(ffmpegArgs(this.opts, true));
     else this.fetchTs(withSound(tsUrl));
   }
@@ -321,10 +331,15 @@ export class Recorder {
     proc.stderr.on('data', (d: Buffer) => {
       stderr = (stderr + d.toString()).slice(-2000);
     });
-    proc.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
-    proc.on('error', (err) => this.opts.log('error', `${this.label} ffmpeg: ${err.message}`));
+    proc.stdout.on('data', (chunk: Buffer) => {
+      if (this.proc === proc) this.onData(chunk);
+    });
+    proc.on('error', (err) => {
+      if (this.proc === proc) this.opts.log('error', `${this.label} ffmpeg: ${err.message}`);
+    });
     proc.on('close', (code) => {
-      if (this.proc === proc) this.proc = undefined;
+      if (this.proc !== proc) return;
+      this.proc = undefined;
       const detail = stderr.trim() ? `: ${stderr.trim().split('\n').pop()}` : '';
       this.onStreamEnd(`ffmpeg ${code ?? 'signal'}${detail}`, startedAt);
     });
@@ -337,11 +352,9 @@ export class Recorder {
     const startedAt = Date.now();
     const u = new URL(url);
     const request = u.protocol === 'https:' ? httpsRequest : httpRequest;
-    let finished = false;
     const finish = (reason: string) => {
-      if (finished) return;
-      finished = true;
-      if (this.httpAbort === abort) this.httpAbort = undefined;
+      if (this.httpAbort !== abort) return;
+      this.httpAbort = undefined;
       this.onStreamEnd(reason, startedAt);
     };
     const req = request(u, { method: 'GET', rejectUnauthorized: false, signal: abort.signal, timeout: 20_000 }, (res) => {
@@ -350,7 +363,9 @@ export class Recorder {
         finish(`HTTP ${res.statusCode}`);
         return;
       }
-      res.on('data', (chunk: Buffer) => this.onData(chunk));
+      res.on('data', (chunk: Buffer) => {
+        if (this.httpAbort === abort) this.onData(chunk);
+      });
       res.on('end', () => finish('stream closed'));
       res.on('error', (err) => finish(err.message));
     });
@@ -366,7 +381,10 @@ export class Recorder {
     const now = Date.now();
     const next = this.retry.ended(reason, now - startedAt, now);
     this.opts.log(next.level, next.message);
-    this.restartTimer = setTimeout(() => this.spawn(), next.delayMs);
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = undefined;
+      this.spawn();
+    }, next.delayMs);
   }
 
   private resetStream(): void {
@@ -894,11 +912,11 @@ export function sendsAudio(probe: unknown): boolean {
 }
 
 /** A small JSON answer over HTTP(S) (go2rtc's local self-signed certificate), at most 1 MB and 15 s. */
-function getJson(url: string): Promise<unknown> {
+function getJson(url: string, signal: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const request = u.protocol === 'https:' ? httpsRequest : httpRequest;
-    const req = request(u, { method: 'GET', rejectUnauthorized: false, timeout: 15_000 }, (res) => {
+    const req = request(u, { method: 'GET', rejectUnauthorized: false, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
         reject(new Error(`HTTP ${res.statusCode}`));
@@ -920,7 +938,6 @@ function getJson(url: string): Promise<unknown> {
       });
       res.on('error', reject);
     });
-    req.on('timeout', () => req.destroy(new Error('no answer for 15s')));
     req.on('error', reject);
     req.end();
   });

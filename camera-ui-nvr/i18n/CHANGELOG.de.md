@@ -1,3 +1,9 @@
+## [0.25.9]
+
+- Die Suche nach Aufnahmen und die Prüfung auf Videos zu Ereignissen sind bei großen Archiven schneller. Dateien mit gleicher Startzeit werden in einer festen Reihenfolge abgespielt.
+- Nach einer Änderung der Kameraadresse startet die neue Verbindung sofort. Eine verspätete Antwort der alten Quelle unterbricht sie nicht mehr.
+- Wenn genügend Speicher frei und kein Speicherlimit eingestellt ist, entfällt bei der geplanten Bereinigung die Berechnung der Archivgröße.
+
 ## [0.25.8]
 
 - Die Auswahl einzelner Kameras für Tonaufnahmen bleibt auch bei global deaktiviertem Ton erhalten. Enthält die Archivkorrekturen aus 0.25.7.

@@ -41,7 +41,8 @@ function makeClip(name: string, withAudio: boolean): string {
   args.push(file);
   const made = spawnSync(FFMPEG, args, { encoding: 'utf8' });
   assert.equal(made.status, 0, `ffmpeg could not make ${name}: ${made.stderr}`);
-  return file.replaceAll('\\', '/');
+  // go2rtc splits its ffmpeg input on spaces. Keep the temporary directory out of the stream URL.
+  return `./${name}`;
 }
 const clipWithSound = makeClip('sound.mp4', true);
 const clipSilent = makeClip('silent.mp4', false);
@@ -62,7 +63,7 @@ writeFileSync(
     '',
   ].join('\n'),
 );
-const go2rtc = spawn(GO2RTC, ['-config', join(dir, 'go2rtc.yaml')], { stdio: 'ignore' });
+const go2rtc = spawn(resolve(GO2RTC), ['-config', join(dir, 'go2rtc.yaml')], { cwd: dir, stdio: 'ignore' });
 process.on('exit', () => go2rtc.kill('SIGKILL'));
 await sleep(2500);
 

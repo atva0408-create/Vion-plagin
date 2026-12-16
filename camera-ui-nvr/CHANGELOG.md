@@ -1,3 +1,9 @@
+## [0.25.9]
+
+- Seeking and checking whether events have video are faster on large archives. Playback follows a consistent order when files start at the same time.
+- Changing a camera address now starts the new connection immediately. A late reply from the old source can no longer interrupt it.
+- Scheduled cleanup skips the archive size calculation when there is enough free space and no quota is set.
+
 ## [0.25.8]
 
 - Preserve the per-camera audio selection on recorders with global audio disabled. This release also includes the archive fixes in 0.25.7.
