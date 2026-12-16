@@ -1,3 +1,7 @@
+## [0.3.5]
+
+- VION fasst die Ruftöne der RV-3430 zu einem Anruf zusammen, auch wenn Geräusche einzelne Töne überdecken.
+
 ## [0.3.4]
 
 - Wenn das Tastensignal der Rubetek RV-3430 ausbleibt, kann VION den Anruf an der Folge der Ruftöne erkennen. Die lokale Erkennung lässt sich für eine Station ohne verknüpfte Schlösser aktivieren. Der eingestellte Modus bleibt erhalten.

@@ -1,3 +1,7 @@
+## [0.3.5]
+
+- The RV-3430 detector groups partially masked tones into one call, even when the audio stream starts partway through a pulse.
+
 ## [0.3.4]
 
 - An optional local fallback for the Rubetek RV-3430 starts a call when the panel plays its repeated ringing tone but VION misses the button event. It respects the current mode and requires a panel without linked locks.

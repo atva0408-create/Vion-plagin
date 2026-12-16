@@ -26,6 +26,33 @@ assert.equal(count(828, 4), 0);
 assert.equal(count(460, 4), 0);
 assert.equal(count(440, 4), 0);
 
+// A partly obscured ring can have two short groups of clear tone in each second-long pulse.
+function interruptedPulse(startMs: number, lengthMs: number, masked = false): Float32Array {
+  const result = new Float32Array(rate * 3);
+  for (let i = 0; i < result.length; ++i) {
+    const time = i / rate;
+    const ms = time * 1000 - startMs;
+    if (ms < 0 || ms >= lengthMs || (masked && ms >= 200 && ms < 450)) continue;
+    result[i] = Math.sin(time * 435 * 2 * Math.PI) * 0.02;
+  }
+  return result;
+}
+
+for (let offset = 0; offset < 100; offset += 5) {
+  const decoder = new RingTone(rate);
+  const split = interruptedPulse(offset, 680, true);
+  assert.equal(decoder.push(split), false);
+  assert.equal(decoder.push(split), true, `recognize a masked second pulse at ${offset} ms`);
+  const quietEnd = interruptedPulse(offset, 200);
+  for (let i = 0; i < 6; i++) assert.equal(decoder.push(quietEnd), false);
+  assert.equal(decoder.push(split), false);
+  assert.equal(decoder.push(split), false, 'do not redial when the same ring becomes clear again');
+  const short = new RingTone(rate);
+  const beep = interruptedPulse(offset, 150);
+  assert.equal(short.push(beep), false);
+  assert.equal(short.push(beep), false);
+}
+
 // Two groups separated by three masked pulses still belong to one physical ring.
 const detector = new RingTone(rate);
 const signal = new Float32Array(rate * 3);

@@ -7,6 +7,7 @@ export class RingTone {
   private energy = 0;
   private ticks = 0;
   private hits = 0;
+  private peak = 0;
   private quiet = 0;
   private start = 0;
   private previous = -Infinity;
@@ -29,11 +30,13 @@ export class RingTone {
     return a * a + b * b - coefficient * a * b;
   }
 
-  private matches(): boolean {
-    if (this.energy < this.n * 0.000002) return false;
+  private toneFraction(): number {
+    if (this.energy < this.n * 0.000002) return 0;
     const [center, low, high] = this.coefficients;
     const power = this.power(center);
-    return 2 * power > this.n * this.energy * 0.28 && power > 1.2 * Math.max(this.power(low), this.power(high));
+    const fraction = (2 * power) / (this.n * this.energy);
+    if (fraction < 0.18 || power <= 1.2 * Math.max(this.power(low), this.power(high))) return 0;
+    return fraction;
   }
 
   push(samples: Float32Array): boolean {
@@ -42,26 +45,34 @@ export class RingTone {
       this.frame[this.n++] = sample;
       this.energy += sample * sample;
       if (this.n < this.frame.length) continue;
-      const hit = this.matches();
+      const hit = this.toneFraction();
       this.n = this.energy = 0;
       this.ticks++;
       if (hit) {
         this.quiet = 0;
         if (this.hits === 0) this.start = this.ticks;
+        this.peak = Math.max(this.peak, hit);
         this.hits++;
         continue;
       }
-      // Wait for the end of BOTH pulses. Tolerate one masked frame in a 300–1300 ms pulse.
-      if (++this.quiet !== 2) continue;
-      const valid = this.hits >= 3 && this.ticks - this.start <= 14;
-      this.hits = 0;
-      if (!valid) continue;
+      // The panel's echo can obscure up to 300 ms in the middle of a pulse. Wait for its end.
+      if (++this.quiet !== 4) continue;
+      const hits = this.hits;
+      const narrow = this.peak >= 0.35 && this.ticks - this.start <= 16;
+      this.hits = this.peak = 0;
+      if (!narrow || hits < 2) continue;
+      // Short remnants can prolong a known ring but must never initiate a new conversation.
+      if (this.ticks <= this.activeUntil) {
+        this.activeUntil = this.ticks + 150;
+        continue;
+      }
+      if (hits < 3) continue;
       const gap = this.start - this.previous;
       this.previous = this.start;
-      // The panel repeats for up to a minute. Extend even when intervening pulses were masked.
-      const active = this.ticks <= this.activeUntil;
-      if (!active && gap >= 23 && gap <= 34) ring = true;
-      if (active || ring) this.activeUntil = this.ticks + 150;
+      if (gap >= 23 && gap <= 34) {
+        ring = true;
+        this.activeUntil = this.ticks + 150;
+      }
     }
     return ring;
   }
