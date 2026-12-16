@@ -1,7 +1,3 @@
-## [0.3.6]
-
-- Die Türsprechanlage erkennt jetzt auch wiederholte Ruftöne der RV-3430, deren Tonhöhe zum Ende hin ansteigt. Ein einzelner Ton löst weiterhin keinen Anruf aus.
-
 ## [0.3.5]
 
 - VION fasst die Ruftöne der RV-3430 zu einem Anruf zusammen, auch wenn Geräusche einzelne Töne überdecken.

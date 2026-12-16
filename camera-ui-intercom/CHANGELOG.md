@@ -1,7 +1,3 @@
-## [0.3.6]
-
-- The RV-3430 can now start a call when each repeated ring rises in pitch. One isolated tone still cannot start a call.
-
 ## [0.3.5]
 
 - The RV-3430 detector groups partially masked tones into one call, even when the audio stream starts partway through a pulse.

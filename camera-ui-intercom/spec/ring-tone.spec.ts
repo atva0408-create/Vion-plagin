@@ -25,38 +25,6 @@ assert.equal(count(435, 4, 3, 0.15), 0);
 assert.equal(count(828, 4), 0);
 assert.equal(count(460, 4), 0);
 assert.equal(count(440, 4), 0);
-assert.equal(count(470, 4), 0);
-
-// A short onset near the edge of the old pass band and a louder, higher tail.
-// Neither frequency by itself is sufficient to identify this form of the call.
-function twoPitch(offsetMs: number, from = 438, to = 470, period = 3, delay = 0.3): number {
-  const detector = new RingTone(rate);
-  const pcm = new Float32Array(rate * 13);
-  for (let i = 0; i < pcm.length; i++) {
-    const time = i / rate - offsetMs / 1000;
-    if (time < 0) continue;
-    const at = time % period;
-    const note = at < 0.3 ? from : at >= delay && at < delay + 0.4 ? to : 0;
-    if (note) pcm[i] = Math.sin(2 * Math.PI * note * time) * (at < 0.3 ? 0.008 : 0.012);
-    pcm[i] += 0.0015 * Math.sin(2 * Math.PI * 250 * time);
-  }
-  let visits = 0;
-  for (let i = 0; i < pcm.length; i += 1783) {
-    if (detector.push(pcm.subarray(i, i + 1783))) visits++;
-  }
-  return visits;
-}
-
-for (let offset = 0; offset < 100; offset += 5) {
-  assert.equal(twoPitch(offset), 1, `one visit for repeated rising notes at ${offset} ms`);
-}
-assert.equal(twoPitch(0, 438, 0), 0, 'the onset alone cannot call');
-assert.equal(twoPitch(0, 440, 470), 0, 'a neighboring note cannot replace the onset');
-assert.equal(twoPitch(0, 470, 438), 0, 'reversed notes');
-assert.equal(twoPitch(0, 438, 480), 0, 'wrong tail');
-assert.equal(twoPitch(0, 438, 470, 1.5), 0, 'wrong cadence');
-assert.equal(twoPitch(0, 438, 470, 3, 1.2), 0, 'unrelated notes');
-assert.equal(twoPitch(0, 438, 470, 15), 0, 'a single pair cannot call');
 
 // A partly obscured ring can have two short groups of clear tone in each second-long pulse.
 function interruptedPulse(startMs: number, lengthMs: number, masked = false): Float32Array {
@@ -91,10 +59,7 @@ const signal = new Float32Array(rate * 3);
 for (let i = 0; i < rate * 0.6; ++i) signal[i] = Math.sin((i * 435 * 2 * Math.PI) / rate) * 0.02;
 const silence = new Float32Array(rate * 3);
 const sequence = [signal, signal, silence, silence, silence, signal, signal];
-assert.deepEqual(
-  sequence.map((s) => detector.push(s)),
-  [false, true, false, false, false, false, false],
-);
+assert.deepEqual(sequence.map((s) => detector.push(s)), [false, true, false, false, false, false, false]);
 detector.push(new Float32Array(rate * 20));
 assert.equal(detector.push(signal), false);
 assert.equal(detector.push(signal), true, 'a later visitor rings again');
