@@ -1,0 +1,348 @@
+{
+ "rc5": [
+  {
+   "key": "0c8c7d72",
+   "blk": "47342cd8100f2f6f",
+   "enc": "9cdbb35e1e36f454",
+   "dec": "47342cd8100f2f6f"
+  },
+  {
+   "key": "0d65d670e58e0351",
+   "blk": "d8ae8e4f6eac342f",
+   "enc": "0b20dfb11bce2921",
+   "dec": "d8ae8e4f6eac342f"
+  },
+  {
+   "key": "31b7b08716eb3fc12896b96223177494",
+   "blk": "287733c28ee8ba53",
+   "enc": "493b37c27ff72dda",
+   "dec": "287733c28ee8ba53"
+  },
+  {
+   "key": "b56b8824577d53ecc28a70a6",
+   "blk": "1c7510a1cd89216c",
+   "enc": "4e92d8ff5c3852ad",
+   "dec": "1c7510a1cd89216c"
+  },
+  {
+   "key": "6cffcaea4987477e86dbccb9",
+   "blk": "7046fc2e18384e51",
+   "enc": "70700319c517ce42",
+   "dec": "7046fc2e18384e51"
+  },
+  {
+   "key": "20c5c3ef80053a88ae3996de50e80186",
+   "blk": "5b3698654ebf5200",
+   "enc": "8092f99b668c3b4d",
+   "dec": "5b3698654ebf5200"
+  },
+  {
+   "key": "fa0939b99d7a1d7b282bf823",
+   "blk": "4041f35487d86c66",
+   "enc": "3d25ed03fb275e1c",
+   "dec": "4041f35487d86c66"
+  },
+  {
+   "key": "ccbfe0e73d7e7320ad0a7570",
+   "blk": "03241e752210a924",
+   "enc": "53608331ce2c8e42",
+   "dec": "03241e752210a924"
+  },
+  {
+   "key": "8ef86d43f27cf2d0",
+   "blk": "613031dcb5d8d2ef",
+   "enc": "5d80af7c8f170de9",
+   "dec": "613031dcb5d8d2ef"
+  },
+  {
+   "key": "321fcead",
+   "blk": "377f6261e547d85d",
+   "enc": "6ae0fbe482ad9a5b",
+   "dec": "377f6261e547d85d"
+  },
+  {
+   "key": "ec7f26e23219072f7955d0f8",
+   "blk": "f66dcd1e54c201c7",
+   "enc": "6ba74b130caaffb7",
+   "dec": "f66dcd1e54c201c7"
+  },
+  {
+   "key": "e892d8f94f61976f1d1fa01d",
+   "blk": "19f4501d295f2322",
+   "enc": "db42c670a5b377f6",
+   "dec": "19f4501d295f2322"
+  },
+  {
+   "key": "ce3d7e1429d6a185",
+   "blk": "68a07a87ca4399ea",
+   "enc": "a1ba588d5f87910c",
+   "dec": "68a07a87ca4399ea"
+  },
+  {
+   "key": "2504ea33256d8743b2237dbd",
+   "blk": "9150e09a04993544",
+   "enc": "5d947ce088de9121",
+   "dec": "9150e09a04993544"
+  },
+  {
+   "key": "3b364f8b906baf6887fa801a",
+   "blk": "2fd88d1601aa4286",
+   "enc": "98b74967a8946cea",
+   "dec": "2fd88d1601aa4286"
+  },
+  {
+   "key": "e2da0439264c12bd",
+   "blk": "4bdc41159dba14b7",
+   "enc": "1b11a2de129da04c",
+   "dec": "4bdc41159dba14b7"
+  },
+  {
+   "key": "7f34b5d04f79535a",
+   "blk": "d30c5baad27f8851",
+   "enc": "96ca2ef19697d4d8",
+   "dec": "d30c5baad27f8851"
+  },
+  {
+   "key": "c313f071",
+   "blk": "66ebb39c74720c62",
+   "enc": "3d451533bde5eccd",
+   "dec": "66ebb39c74720c62"
+  },
+  {
+   "key": "a88e238eb3cca90e3b855b871337deb0",
+   "blk": "a0df3bc5618216df",
+   "enc": "9a229a3914754393",
+   "dec": "a0df3bc5618216df"
+  },
+  {
+   "key": "64badc23",
+   "blk": "a9a03f999ed1a7ce",
+   "enc": "b0e77517457c7e12",
+   "dec": "a9a03f999ed1a7ce"
+  }
+ ],
+ "gute": [
+  {
+   "frame": "7fa34800599acf009b926bdca4eee2e26df2562b91ab2f789e73654b0c177df325e9d463c4fdcc7c4b0236d9705aed197f3ee944eda2e2dae451f3e6847e8df87a8ce12792788bab",
+   "enc": "7fa3480092e02993b5a186df82e66c645e9e344691ab2f78dcd45a389aabdb9ebba407f03fd73142e70913a749df85d8bfdaf1c80789c25d74569c1780f45dbb16feedac25a833f6",
+   "dec": "7fa34800599acf009b926bdca4eee2e26df2562b91ab2f789e73654b0c177df325e9d463c4fdcc7c4b0236d9705aed197f3ee944eda2e2dae451f3e6847e8df87a8ce12792788bab",
+   "session": null
+  },
+  {
+   "frame": "7fdb28006d20d4d0a9eed41f69d7c70ac2f403b499c7d670f9708bdff80ec7accf54ef410dc90d2a",
+   "enc": "7fdb28007375386532c9d80efcb825f395af604d99c7d670500b5a622825dd1d99e0233fa952770b",
+   "dec": "7fdb28006d20d4d0a9eed41f69d7c70ac2f403b499c7d670f9708bdff80ec7accf54ef410dc90d2a",
+   "session": null
+  },
+  {
+   "frame": "7fa17800a76ce8a7acc28ed78129f0091ab37223150f7e660a4e7a40f23a6fee83bc553a539f370d9fc0cb65267c349a3d15b1dbbd23ae06d7fa36ddb9eb4ede5a8af7eedf89a57d2c8ee67cedc2ac0efda65df96cb584ae8f8d05612b7bd0fa7bf3fbe5082f9671cf7c9cbcf2b0d9a9b4e88a9c80763d62",
+   "enc": "7fa178007d961242104b0ae1b2c18e3c6d6ba46d150f7e663cdce5feb0cdf6521db311284d6d8a97bd4fdd5496f184fa6df9f100c89ed58881408351bee6cf903b2ed9409311ffa542ffa9accfb115eb07abcd17618a4825cf43977d496ad9511a5557e4b65bf540a69726606a878c7c9dd856775621660e",
+   "dec": "7fa17800a76ce8a7acc28ed78129f0091ab37223150f7e660a4e7a40f23a6fee83bc553a539f370d9fc0cb65267c349a3d15b1dbbd23ae06d7fa36ddb9eb4ede5a8af7eedf89a57d2c8ee67cedc2ac0efda65df96cb584ae8f8d05612b7bd0fa7bf3fbe5082f9671cf7c9cbcf2b0d9a9b4e88a9c80763d62",
+   "session": null
+  },
+  {
+   "frame": "7f2b28009033639774b85b9a07408c171b9540fb350691f0f5e1ae5e1a81f43a21cdfb251b4d4c9b",
+   "enc": "7f2b28003b8ea1eac4a288ead12848d8b623c884350691f0034032e53f8272caf31654cfe6dd5353",
+   "dec": "7f2b28009033639774b85b9a07408c171b9540fb350691f0f5e1ae5e1a81f43a21cdfb251b4d4c9b",
+   "session": null
+  },
+  {
+   "frame": "7f101800e298db9c1e326a6c8729507a58265001d1e6f095",
+   "enc": "7f101800efc51d87ec076c734590c60d188d84c2d1e6f095",
+   "dec": "7f101800e298db9c1e326a6c8729507a58265001d1e6f095",
+   "session": null
+  },
+  {
+   "frame": "7f1a48008765d93a734c8848241e549d93e03fef99ce8bfce02914dda5800d2e750a891459f0e28e5cdffb2ef0b2d1aaa43552a8d2fd93cd12e82da181a53bce00ecd31b60b9ffe2",
+   "enc": "7f1a480069155587c7fc9208037ffb9249d1d02f99ce8bfc35c2bd9140ed7ee9199fa35a1d8ad360bd7a2f406098b15a1e17973b8f9023e7c79bf76db3a897282be964331104b3a8",
+   "dec": "7f1a48008765d93a734c8848241e549d93e03fef99ce8bfce02914dda5800d2e750a891459f0e28e5cdffb2ef0b2d1aaa43552a8d2fd93cd12e82da181a53bce00ecd31b60b9ffe2",
+   "session": null
+  },
+  {
+   "frame": "7fad48003e0e7a519f07d02f733aec3c4eff958bd6f7f17ce94ac46145238dd4ae88019098fa4ce4f7b0aac1e9a4607ac477d216a2f2c3c54dfd1240a933e133e90749d14f26f087",
+   "enc": "7fad4800040d0049e29f0606e161113595030f94d6f7f17ce4c47d1c8cba66d2776c3db680d03ce1b3196c6280d71502e36e9ee494983b5e7b21ffaadc61e009ee963232017a270c",
+   "dec": "7fad48003e0e7a519f07d02f733aec3c4eff958bd6f7f17ce94ac46145238dd4ae88019098fa4ce4f7b0aac1e9a4607ac477d216a2f2c3c54dfd1240a933e133e90749d14f26f087",
+   "session": "a8c2a2f912237893"
+  },
+  {
+   "frame": "7f802800e355990e17a61c96b7bfdc4a7dd25c575a28c37bfe4976ec82eb8204ee935025e2b099d9",
+   "enc": "7f802800e4540ba390afaa3718df7e8773658f375a28c37be12fee463e64836fc31d42372cee58e3",
+   "dec": "7f802800e355990e17a61c96b7bfdc4a7dd25c575a28c37bfe4976ec82eb8204ee935025e2b099d9",
+   "session": "65c4f73679c3b797970bca8c0419fe92"
+  },
+  {
+   "frame": "7f8628004631149ee111ba432e97a7d4596643bb8a5483f697ad3aef264873cbbb2eca07873fe8bc",
+   "enc": "7f862800ab1f32e4ad2f1da415febb570b3158c68a5483f6f497928034dd8774292bc0934f00c048",
+   "dec": "7f8628004631149ee111ba432e97a7d4596643bb8a5483f697ad3aef264873cbbb2eca07873fe8bc",
+   "session": "3777f10ca77120ed9ad13b4717139bfc"
+  },
+  {
+   "frame": "7fcb1800e8bdd64fd432fad08f10bd6fe3e378b932bcb71f",
+   "enc": "7fcb1800a9a0bdbcb992c311a6f0e89ff82870cb32bcb71f",
+   "dec": "7fcb1800e8bdd64fd432fad08f10bd6fe3e378b932bcb71f",
+   "session": "3ee82e6c0a19aa7c"
+  }
+ ],
+ "mtp": [
+  {
+   "rec": "6923080077a84b01",
+   "enc": "6923080077a84b01",
+   "dec": "6923080077a84b01"
+  },
+  {
+   "rec": "4a431000380d4307b779a50859871a40",
+   "enc": "4a431000380d4307033e26d4568c2542",
+   "dec": "4a431000380d4307b779a50859871a40"
+  },
+  {
+   "rec": "d73b2000e5b937e771169aea0f1ff5cdda37fbe32529a44b21408ca6c396e8dc",
+   "enc": "d73b2000e5b937e780fa21613a44cbb763812936faa648f3faad7924ac102de8",
+   "dec": "d73b2000e5b937e771169aea0f1ff5cdda37fbe32529a44b21408ca6c396e8dc"
+  },
+  {
+   "rec": "3a6f080074d3ade8",
+   "enc": "3a6f080074d3ade8",
+   "dec": "3a6f080074d3ade8"
+  },
+  {
+   "rec": "d4311000a082bf4ef2222e2b2fdd31be",
+   "enc": "d4311000a082bf4e8267593c27df4153",
+   "dec": "d4311000a082bf4ef2222e2b2fdd31be"
+  },
+  {
+   "rec": "1ea90800b5d81a93",
+   "enc": "1ea90800b5d81a93",
+   "dec": "1ea90800b5d81a93"
+  }
+ ],
+ "gw1": {
+  "": 0,
+  "a": 491710612,
+  "123456": 840536062,
+  "864213579": 872802126,
+  "password": 699772332,
+  "Sample-Pass-7": 494913420,
+  "000000": 785137671,
+  "1111111111": 331467174
+ },
+ "entry": {
+  "864213579": 864213579,
+  "123456": 123456,
+  "abc": "ERR:invalid literal for int() with base 10: 'abc'",
+  "": 0,
+  "1234567890": 970063241,
+  "12345": 12345,
+  "None": 0
+ },
+ "needenc": {
+  "123456": false,
+  "1234567890": true,
+  "12345": false,
+  "abcdef": true,
+  "None": false,
+  "12345678901": true
+ },
+ "gwenc": [
+  {
+   "v": 0,
+   "enc": 836843848,
+   "dec": 0
+  },
+  {
+   "v": 1,
+   "enc": 1326766241,
+   "dec": 1
+  },
+  {
+   "v": 864213579,
+   "enc": 1541714523,
+   "dec": 864213579
+  },
+  {
+   "v": 4294967295,
+   "enc": 346921455,
+   "dec": 4294967295
+  },
+  {
+   "v": 12345,
+   "enc": 1614832665,
+   "dec": 12345
+  }
+ ],
+ "des": {
+  "key": "133457799bbcdff1",
+  "blk": "0123456789abcdef",
+  "enc": "85e813540f0ab405",
+  "dec": "0123456789abcdef"
+ },
+ "desrt": [
+  {
+   "key": "9fb4356c4ff67237",
+   "blk": "b3bc3a8e73db0d88",
+   "enc": "0c2c7121469d6e16",
+   "dec": "b3bc3a8e73db0d88"
+  },
+  {
+   "key": "0e5c8b9eadb3035c",
+   "blk": "49cd23480f2e6ec0",
+   "enc": "7446b2f7c70f2694",
+   "dec": "49cd23480f2e6ec0"
+  },
+  {
+   "key": "d6e8ae50bd9fa62b",
+   "blk": "1a4f5019298be2d9",
+   "enc": "2cc3ae8d55c9b8db",
+   "dec": "1a4f5019298be2d9"
+  },
+  {
+   "key": "f8e2d48b6e3ab0dc",
+   "blk": "3891f99d1770ca1c",
+   "enc": "2be25326cdd9c723",
+   "dec": "3891f99d1770ca1c"
+  },
+  {
+   "key": "03689a6c468294a7",
+   "blk": "3d03fedc5942c275",
+   "enc": "53df2a0846c4beca",
+   "dec": "3d03fedc5942c275"
+  },
+  {
+   "key": "b524cb15df09eb27",
+   "blk": "a0dbcfd5943acf0a",
+   "enc": "ce7067c0929f4c01",
+   "dec": "a0dbcfd5943acf0a"
+  }
+ ],
+ "gw5": [
+  {
+   "uid": 498165816,
+   "secret": "V+u5Ld82fN/NKMqerXGqVic6Y7KzS3g0SoNlWE4mWvw=",
+   "text": "ERR:GW5 secret key did not decode to an ASCII password"
+  },
+  {
+   "uid": 332411020,
+   "secret": "5aWhTeEi8OKbjBy0JZ7s5xMdvJInLsTsFeZgpPNNH+Y0rytYFH7g4FG6vpDG0a0aqyGoMMWRgUyqKUiznshCKw==",
+   "text": "ERR:GW5 secret key did not decode to an ASCII password"
+  },
+  {
+   "uid": 977647254,
+   "secret": "wKhBL9i5CbmeXG2u+GJzRk8nlzMTrEPATlNcVOAW0rp545Hld3qe8GO84eyQw9ZSZkaAGva+ND+RKlKL5kvfLg==",
+   "text": "ERR:GW5 secret key did not decode to an ASCII password"
+  },
+  {
+   "uid": 849738494,
+   "secret": "5rIN1BvKv3jFKb9yDqMyqw==",
+   "text": "ERR:GW5 secret key did not decode to an ASCII password"
+  },
+  {
+   "uid": 255164256,
+   "secret": "RhOS8Ufw5QIoCYNuTNg4kw==",
+   "text": "ERR:GW5 secret key did not decode to an ASCII password"
+  },
+  {
+   "uid": 258906987,
+   "secret": "Phh61uogOP8Ie0mV2wC0e9VfK7giCsfwFsa/gQi2IrA=",
+   "text": "ERR:GW5 secret key did not decode to an ASCII password"
+  }
+ ]
+}
