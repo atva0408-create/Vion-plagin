@@ -34,12 +34,11 @@ assert.deepEqual([leaning?.score, leaning?.runnerUp, leaning?.runnerUpScore], [0
 const [both] = faces.matchNearest([face(1, 0.98)], model);
 assert.equal(both?.identity, undefined, 'a face that looks like both is not named');
 assert.deepEqual(both, { closest: 'Анна', closestScore: 0.714, runnerUp: 'Борис', runnerUpScore: 0.7 });
-// the plain match gave it to one of them: this is the wrong name the change is about
-assert.equal(faces.match([face(1, 0.98)], model)[0]?.identity, 'Анна');
-// the margin counts only between people who both pass the bar: a second person far below it does not unname anybody
+assert.deepEqual(faces.match([face(1, 0.98)], model), [null], 'rescans must not undo the ambiguity guard');
+// A near tie across the threshold is still ambiguous.
 const [alone] = faces.matchNearest([face(0.46, 0.44, 0.7712)], model);
-assert.deepEqual(alone, { identity: 'Анна', score: 0.46, runnerUp: 'Борис', runnerUpScore: 0.44 });
-assert.ok(alone!.score! >= SENSITIVITY.balanced! && alone!.runnerUpScore! < SENSITIVITY.balanced!);
+assert.deepEqual(alone, { closest: 'Анна', closestScore: 0.46, runnerUp: 'Борис', runnerUpScore: 0.44 });
+assert.ok(alone!.closestScore! >= SENSITIVITY.balanced! && alone!.runnerUpScore! < SENSITIVITY.balanced!);
 
 // ------------------------------------------------- nobody for sure: whom it came closest to
 assert.deepEqual(faces.matchNearest([face(0.3, 0, 0.95)], model), [{ closest: 'Анна', closestScore: 0.301, runnerUp: 'Борис', runnerUpScore: 0 }]);
@@ -51,5 +50,20 @@ assert.deepEqual([strict?.identity, strict?.closest, relaxed?.identity], [undefi
 // ------------------------------------------------- what cannot be compared is no answer, as before
 assert.deepEqual(faces.matchNearest([face(1)], 'another-model'), [null]);
 assert.deepEqual(faces.matchNearest([[], face(0, 1)], model), [null, { identity: 'Борис', score: 1, runnerUp: 'Анна', runnerUpScore: 0 }]);
+assert.deepEqual(faces.matchNearest([[1], [1, 0, 0, 0, 0], face(NaN), face(Infinity), face(0)], model), [null, null, null, null, null]);
+
+const query = face(0.55, 0.48, 0.68);
+const match = () => faces.match([query], model)[0]?.identity;
+assert.equal(match(), undefined, 'one strong reference with a credible competing profile');
+faces.enroll('Анна', model, face(1), undefined);
+assert.equal(match(), undefined, 'a duplicate reference does not count twice');
+const second = faces.enroll('Анна', model, face(1, 0, 0.1), undefined);
+assert.equal(match(), 'Анна', 'two different references outrank the competitor');
+faces.removeImage('Борис', second);
+assert.equal(match(), 'Анна', 'a mismatched profile must not remove a reference');
+faces.removeImage('Анна', second);
+assert.equal(match(), undefined, 'removed evidence is immediately forgotten');
+faces.deleteFace('Борис');
+assert.equal(match(), 'Анна');
 
 console.log('faces-nearest.spec: a clear face is named, a look-alike of two is not, a stranger says whom they came closest to — ok');

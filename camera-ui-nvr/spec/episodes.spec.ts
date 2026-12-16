@@ -228,7 +228,7 @@ await ingest({ id: 's4-in', camera: 'gate', at: scene(3, 0), labels: ['vehicle']
 await ingest({ id: 's4-late', camera: 'yard', at: scene(3, 8 + gap), labels: ['vehicle'] });
 assert.equal((await nvr.getEpisodes({ startMs: scene(3, -60), endMs: scene(3, 600) })).episodes.length, 0, 'a gap over the limit is no transition');
 await ingest({ id: 's4-plate-a', camera: 'gate', at: scene(3, 300), labels: ['vehicle'], plate: 'К178УС77' });
-await ingest({ id: 's4-plate-b', camera: 'yard', at: scene(3, 480), labels: ['vehicle'], plate: 'к 178 ус 77' });
+await ingest({ id: 's4-plate-b', camera: 'yard', at: scene(3, 480), labels: ['vehicle'], plate: 'k 178 yc 77' });
 const plated = (await nvr.getEpisodes({ startMs: scene(3, 250), endMs: scene(3, 600) })).episodes;
 assert.equal(plated.length, 1, 'the same plate three minutes later is the same visit');
 assert.equal(plated[0].description?.title, 'Транспорт К178УС77: Въезд → Двор');

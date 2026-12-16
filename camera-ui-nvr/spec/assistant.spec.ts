@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import contract from '../contract.js';
-import { dateIn, normalizePlate, startOfDay } from '../src/assistant.js';
+import { dateIn, normalizePlate, plateKey, startOfDay } from '../src/assistant.js';
 import VionNvr from '../src/index.js';
 
 import type { AssistantToolContext } from '@camera.ui/sdk';
@@ -153,7 +153,7 @@ assert.match(unknownCamera.error ?? '', /Гараж.*Въезд.*Входная 
 
 assert.deepEqual(ids(content<{ events: Brief[] }>(await call('query_events', { ...day29, labels: ['animal'] })).events), ['e-29-cat']);
 // plates compare without spaces and case: "К 178 УС 77" is the plate К178УС77
-const byPlate = content<{ events: Brief[] }>(await call('query_events', { from: new Date(at('2026-09-28T00:00:00')).toISOString(), to: day29.to, plate: 'к178ус77' }));
+const byPlate = content<{ events: Brief[] }>(await call('query_events', { from: new Date(at('2026-09-28T00:00:00')).toISOString(), to: day29.to, plate: 'k178ус77' }));
 assert.deepEqual(ids(byPlate.events), ['e-28-late', 'e-29-early']);
 assert.deepEqual(ids(content<{ events: Brief[] }>(await call('query_events', { ...day29, face: 'анна' })).events), ['e-29-person']);
 assert.equal(all29.events.find((e) => e.id === 'e-29-unknown')?.faces, undefined, '"unknown" is not a person');
@@ -267,6 +267,9 @@ assert.equal(startOfDay('2026-04-05', 'America/Santiago'), Date.parse('2026-04-0
 assert.equal(dateIn(Date.parse('2026-09-28T21:30:00Z'), MSK), '2026-09-29');
 assert.equal(startOfDay('2026-09-29', 'Not/AZone'), Date.parse('2026-09-29T00:00:00Z'), 'an unknown zone falls back to UTC');
 assert.equal(normalizePlate(' a-123 bc '), 'A123BC');
+assert.equal(plateKey('А 001 АА 99'), plateKey('a001aa99'));
+assert.notEqual(plateKey('А 001 АА 99'), plateKey('a001aa199'));
+assert.notEqual(plateKey('О'), plateKey('0'));
 assert.match((await call('no_such_tool', {})).error ?? '', /Unknown tool/);
 
 // a class of a module installed today, no event of it yet: the server names the modules' classes in the call

@@ -72,6 +72,9 @@ export interface FaceSighting {
 export const SENSITIVITY: Record<string, number> = { strict: 0.55, balanced: 0.45, relaxed: 0.38 };
 /** Two people this close to a face are both as likely: the face is given to neither (matchNearest). */
 const AMBIGUOUS_MARGIN = 0.03;
+// A close competitor needs a second, distinct picture supporting the lead. A decisive match still works
+// for a profile with just one photo. Keep this independent of the selected minimum for a positive match.
+const CLEAR_LEAD = 0.15;
 /** Unknown faces at least this similar share a cluster. */
 const CLUSTER_SIMILARITY = 0.5;
 /** A new unknown face this similar to an ignored one is dropped. */
@@ -96,6 +99,7 @@ interface UnknownRow {
 export class FaceStore {
   private readonly knownDir: string;
   private readonly unknownDir: string;
+  private gallery?: { model: string; version: number; rows: { name: string; vec: Float32Array }[] };
 
   constructor(
     private readonly db: DatabaseSync,
@@ -146,18 +150,10 @@ export class FaceStore {
   // ------------------------------------------------------------------ matching
 
   public match(embeddings: number[][], model: string, sensitivity = 'balanced'): (FaceMatchResult | null)[] {
-    const threshold = SENSITIVITY[sensitivity] ?? SENSITIVITY.balanced;
-    const known = this.knownVectors(model);
-    return embeddings.map((embedding) => {
-      if (!embedding?.length || !known.length) return null;
-      const v = normalize(embedding);
-      let best: FaceMatchResult | null = null;
-      for (const k of known) {
-        const score = dot(v, k.vec);
-        if (score >= threshold && (!best || score > best.score)) best = { identity: k.name, score: Math.round(score * 1000) / 1000 };
-      }
-      return best;
-    });
+    // Rescans and older clients must abstain on exactly the same faces as live recognition.
+    return this.matchNearest(embeddings, model, sensitivity).map((m) =>
+      m?.identity && m.score !== undefined ? { identity: m.identity, score: m.score } : null,
+    );
   }
 
   /**
@@ -166,31 +162,46 @@ export class FaceStore {
    * person the wrong name for as long as the camera followed them.
    */
   public matchNearest(embeddings: number[][], model: string, sensitivity = 'balanced'): (FaceNearestResult | null)[] {
-    const threshold = SENSITIVITY[sensitivity] ?? SENSITIVITY.balanced;
+    const threshold = Object.hasOwn(SENSITIVITY, sensitivity) ? SENSITIVITY[sensitivity] : SENSITIVITY.balanced;
     const known = this.knownVectors(model);
     const round = (score: number) => Math.round(score * 1000) / 1000;
     return embeddings.map((embedding) => {
-      if (!embedding?.length || !known.length) return null;
+      if (!embedding?.length || !known.length || !embedding.every(Number.isFinite)) return null;
       const v = normalize(embedding);
-      // a person is as close as their closest picture
+      if (!v.some((x) => x !== 0) || !v.every(Number.isFinite)) return null;
       const people = new Map<string, number>();
+      const support = new Map<string, number>();
       for (const k of known) {
+        if (v.length !== k.vec.length) continue;
         const score = dot(v, k.vec);
-        if (score > (people.get(k.name) ?? -Infinity)) people.set(k.name, score);
+        const best = people.get(k.name) ?? -Infinity;
+        if (score > best) people.set(k.name, score);
+        const other = Math.min(best, score);
+        if (other > (support.get(k.name) ?? -Infinity)) support.set(k.name, other);
       }
       const [first, second] = [...people].sort((a, b) => b[1] - a[1]);
+      if (!first) return null;
       const runnerUp = second ? { runnerUp: second[0], runnerUpScore: round(second[1]) } : {};
-      const likeBoth = !!second && second[1] >= threshold && first[1] - second[1] < AMBIGUOUS_MARGIN;
+      const lead = second ? first[1] - second[1] : Infinity;
+      const contested = second && second[1] >= SENSITIVITY.relaxed && lead < CLEAR_LEAD;
+      const likeBoth = lead < AMBIGUOUS_MARGIN || (contested && (support.get(first[0]) ?? -Infinity) <= second[1]);
       if (first[1] >= threshold && !likeBoth) return { identity: first[0], score: round(first[1]), ...runnerUp };
       return { closest: first[0], closestScore: round(first[1]), ...runnerUp };
     });
   }
 
   private knownVectors(model: string): { name: string; vec: Float32Array }[] {
-    return (this.db.prepare('SELECT name, vec FROM face_images WHERE model = ?').all(model) as { name: string; vec: Uint8Array }[]).map((r) => ({
-      name: r.name,
-      vec: fromBlob(r.vec),
-    }));
+    // Keep only the active model. Local writes invalidate it below, other connections change data_version.
+    const version = (this.db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version;
+    if (this.gallery?.model === model && this.gallery.version === version && !this.db.isTransaction) return this.gallery.rows;
+    // Re-enrolling the same vector cannot provide independent support. Ignore malformed legacy rows.
+    const rows = this.db.prepare('SELECT DISTINCT name, vec FROM face_images WHERE model = ?').all(model) as { name: string; vec: Uint8Array }[];
+    const vectors = rows
+      .filter((r) => r.vec.byteLength > 0 && r.vec.byteLength % 4 === 0)
+      .map((r) => ({ name: r.name, vec: fromBlob(r.vec) }))
+      .filter(({ vec }) => vec.every(Number.isFinite) && vec.some((x) => x !== 0));
+    if (!this.db.isTransaction) this.gallery = { model, version, rows: vectors };
+    return vectors;
   }
 
   // --------------------------------------------------------------- known faces
@@ -206,6 +217,7 @@ export class FaceStore {
     this.db
       .prepare('INSERT INTO face_images (id, name, model, vec, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, clean, model, toBlob(normalize(embedding)), confidence ?? null, now);
+    this.gallery = undefined;
     if (jpeg?.length) writeFileSync(join(this.knownDir, `${id}.jpg`), jpeg);
     return id;
   }
@@ -242,7 +254,8 @@ export class FaceStore {
   }
 
   public removeImage(name: string, imageId: string): void {
-    this.db.prepare('DELETE FROM face_images WHERE id = ? AND name = ?').run(imageId, name);
+    if (!this.db.prepare('DELETE FROM face_images WHERE id = ? AND name = ?').run(imageId, name).changes) return;
+    this.gallery = undefined;
     rmSync(join(this.knownDir, `${imageId}.jpg`), { force: true });
   }
 
@@ -251,6 +264,7 @@ export class FaceStore {
       rmSync(join(this.knownDir, `${id}.jpg`), { force: true });
     }
     this.db.prepare('DELETE FROM face_images WHERE name = ?').run(name);
+    this.gallery = undefined;
     this.db.prepare('DELETE FROM faces WHERE name = ?').run(name);
   }
 
@@ -268,6 +282,7 @@ export class FaceStore {
     this.db
       .prepare('INSERT INTO face_images (id, name, model, vec, confidence, created_at) VALUES (?, ?, ?, ?, NULL, ?)')
       .run(id, name, model, toBlob(normalize(embedding)), Date.now());
+    this.gallery = undefined;
     const jpeg = this.read(join(this.knownDir, `${sourceId}.jpg`));
     if (jpeg) writeFileSync(join(this.knownDir, `${id}.jpg`), jpeg);
   }
@@ -460,7 +475,11 @@ export class FaceStore {
     const found: (FaceSighting & { identity: string })[] = [];
     const rows = this.db.prepare('SELECT * FROM unknown_faces WHERE ignored = 0').all() as unknown as UnknownRow[];
     const byModel = new Map<string, UnknownRow[]>();
-    for (const r of rows) byModel.set(r.model, [...(byModel.get(r.model) ?? []), r]);
+    for (const r of rows) {
+      const list = byModel.get(r.model) ?? [];
+      list.push(r);
+      byModel.set(r.model, list);
+    }
     for (const [model, list] of byModel) {
       const matches = this.match(
         list.map((r) => Array.from(fromBlob(r.vec))),

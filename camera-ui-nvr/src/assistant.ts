@@ -651,7 +651,7 @@ async function queryEvents(host: AssistantHost, input: Input, ctx: AssistantTool
   const levels = stringList(input.levels);
   const unknownLevel = levels.find((level) => !LEVELS.includes(level as EventLevel));
   if (unknownLevel !== undefined) return { error: `Unknown level "${unknownLevel}": green, yellow or red` };
-  const plate = normalizePlate(input.plate);
+  const plate = plateKey(input.plate);
   const face = typeof input.face === 'string' ? input.face.trim().toLowerCase() : '';
   let question: Question | undefined;
   if (typeof input.attribute === 'string' && input.attribute.trim()) {
@@ -684,7 +684,7 @@ async function queryEvents(host: AssistantHost, input: Input, ctx: AssistantTool
   };
   const matching = events.filter(
     (ev) =>
-      (!plate || platesOf(ev).some((p) => normalizePlate(p).includes(plate))) &&
+      (!plate || platesOf(ev).some((p) => plateKey(p).includes(plate))) &&
       (!face || facesOf(ev).some((f) => f.toLowerCase() === face)) &&
       // the store takes labels or the question: with both asked, both must hold
       (!attribute || (answered(ev) && (!labels.length || labelsOf(ev).some((label) => labels.includes(label))))),
@@ -1497,13 +1497,17 @@ async function listPlates(host: AssistantHost, input: Input, ctx: AssistantToolC
   const { events, hasMore } = await host.events(camera.ids, { startMs: range.from, endMs: range.to, attributes: ['license_plate'], limit: SUMMARY_SCAN }, SUMMARY_SCAN);
   const plates = new Map<string, { plate: string; events: number; first: number; last: number; cameras: Set<string> }>();
   for (const ev of events) {
-    for (const text of new Set(platesOf(ev).map(normalizePlate).filter(Boolean))) {
-      const entry = plates.get(text) ?? { plate: text, events: 0, first: ev.startTime, last: ev.startTime, cameras: new Set<string>() };
+    const seen = new Set<string>();
+    for (const text of platesOf(ev)) {
+      const key = plateKey(text);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const entry = plates.get(key) ?? { plate: normalizePlate(text), events: 0, first: ev.startTime, last: ev.startTime, cameras: new Set<string>() };
       entry.events++;
       entry.first = Math.min(entry.first, ev.startTime);
       entry.last = Math.max(entry.last, ev.startTime);
       entry.cameras.add(names.get(ev.cameraId) ?? ev.cameraId);
-      plates.set(text, entry);
+      plates.set(key, entry);
     }
   }
   const list = [...plates.values()].sort((a, b) => b.last - a.last);
@@ -2612,9 +2616,14 @@ function stringList(value: unknown): string[] {
   return [];
 }
 
-/** Plates are compared without spaces, dashes and case: "А 123 ВС" and "a123bc" are the same plate. */
+/** Keep the recorded alphabet for display. Compare equivalent Cyrillic and Latin glyphs with plateKey. */
 export function normalizePlate(value: unknown): string {
-  return typeof value === 'string' ? value.replace(/[\s-]/g, '').toUpperCase() : '';
+  return typeof value === 'string' ? value.normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '') : '';
+}
+
+const PLATE_LETTERS: Record<string, string> = { А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', У: 'Y', Х: 'X' };
+export function plateKey(value: unknown): string {
+  return normalizePlate(value).replace(/[АВЕКМНОРСТУХ]/g, (c) => PLATE_LETTERS[c]);
 }
 
 function cameraNames(host: AssistantHost): Map<string, string> {

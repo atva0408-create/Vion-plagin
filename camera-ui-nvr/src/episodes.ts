@@ -3,7 +3,7 @@
 // same kind of object appearing on another camera right after (or at the same time), or the same licence plate
 // or known face within minutes. Every link is kept with its reason; that is what the episode trace shows.
 
-import { answersOf, facesOf, labelsOf, normalizePlate, platesOf } from './assistant.js';
+import { answersOf, facesOf, labelsOf, normalizePlate, plateKey, platesOf } from './assistant.js';
 
 import type { EpisodeRow, Store } from './store.js';
 import type { RecordedEvent } from './types.js';
@@ -466,11 +466,12 @@ function linkTo(candidate: Candidate, state: MemberState, cameraName: (id: strin
   const start = Math.min(...members.map((m) => m.firstSeen));
   if (state.lastSeen - start > MAX_SPAN_MS) return undefined;
 
+  const plateKeys = new Set([...state.identities].filter((i) => i.startsWith('plate:')).map((i) => plateKey(i.slice(6))));
   let best: { link: EpisodeLink; score: number } | undefined;
   for (const m of members) {
     const gap = state.firstSeen - m.lastSeen;
     const distance = Math.max(gap, m.firstSeen - state.lastSeen, 0);
-    const shared = [...state.identities].find((identity) => m.identities.has(identity));
+    const shared = [...m.identities].find((id) => state.identities.has(id) || (id.startsWith('plate:') && plateKeys.has(plateKey(id.slice(6)))));
     if (shared && distance <= IDENTITY_GAP_MS) {
       const score = 3 - distance / IDENTITY_GAP_MS;
       if (!best || score > best.score) best = { score, link: { from: m.eventId, to: state.eventId, linked: true, why: identityWhy(shared, m, state, gap, cameraName) } };
@@ -538,7 +539,14 @@ export function buildBlocks(members: { cameraId: string; spans: EpisodeSegmentSp
 
 function describe(members: MemberState[], cameraName: (id: string) => string): EpisodeText {
   const faces = unique(members.flatMap((m) => [...m.identities].filter((i) => i.startsWith('face:')).map((i) => i.slice(5))));
-  const plates = unique(members.flatMap((m) => [...m.identities].filter((i) => i.startsWith('plate:')).map((i) => i.slice(6))));
+  const plates: string[] = [];
+  for (const m of members) {
+    for (const identity of m.identities) {
+      if (!identity.startsWith('plate:')) continue;
+      const plate = identity.slice(6);
+      if (!plates.some((p) => plateKey(p) === plateKey(plate))) plates.push(plate);
+    }
+  }
   // the built-in kinds first; a module's class names the story when it is all there is
   const kind = CLASS_ORDER.find((c) => members.some((m) => m.classes.has(c))) ?? members.flatMap((m) => [...m.classes])[0];
   const named = kind ? (CLASS_RU[kind] ?? `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`) : 'Движение';

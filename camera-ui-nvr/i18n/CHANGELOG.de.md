@@ -1,3 +1,8 @@
+## [0.25.10]
+
+- Die Gesichtserkennung prüft auch beim erneuten Durchsuchen auf mehrdeutige Treffer. Referenzvektoren werden bis zur Änderung eines Profils wiederverwendet.
+- Suche und Ereignisgruppen berücksichtigen gleich aussehende kyrillische und lateinische Buchstaben auf Kennzeichen. Ziffern und Regionscodes bleiben erhalten.
+
 ## [0.25.9]
 
 - Die Suche nach Aufnahmen und die Prüfung auf Videos zu Ereignissen sind bei großen Archiven schneller. Dateien mit gleicher Startzeit werden in einer festen Reihenfolge abgespielt.

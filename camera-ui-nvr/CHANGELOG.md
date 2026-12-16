@@ -1,3 +1,8 @@
+## [0.25.10]
+
+- Live recognition and rescanning now use the same safeguards against ambiguous face matches. The recorder reuses reference vectors until a profile changes.
+- Search and related events match plate letters that look identical in Latin and Cyrillic. Numbers and region codes remain distinct.
+
 ## [0.25.9]
 
 - Seeking and checking whether events have video are faster on large archives. Playback follows a consistent order when files start at the same time.
