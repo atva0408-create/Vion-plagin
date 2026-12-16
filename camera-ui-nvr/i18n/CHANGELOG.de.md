@@ -1,3 +1,8 @@
+## [0.25.11]
+
+- Beim Archivabgleich prüft der Rekorder Größe und Datum nur für Dateien ohne Datenbankeintrag. Den Umfang großer Archive berechnet er während der Aufnahme in kleinen Schritten.
+- Die Zeitleiste nutzt für neue Ereignisse den Index der Endzeiten. Laufende Ereignisse erscheinen auch dann, wenn sie vor dem ausgewählten Zeitraum begonnen haben.
+
 ## [0.25.10]
 
 - Die Gesichtserkennung prüft auch beim erneuten Durchsuchen auf mehrdeutige Treffer. Referenzvektoren werden bis zur Änderung eines Profils wiederverwendet.

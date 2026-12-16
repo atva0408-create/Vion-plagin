@@ -81,6 +81,14 @@ export interface EpisodeRow {
   data: string;
 }
 
+interface CameraStats {
+  camera_id: string;
+  bytes: number;
+  count: number;
+  oldest: number;
+  newest: number;
+}
+
 export class Store {
   private readonly db: DatabaseSync;
   private anySegment: StatementSync | undefined;
@@ -92,7 +100,7 @@ export class Store {
    * `file()` finds a file wherever the archive is now; without it (a store on its own) a path is kept and given as it is.
    */
   constructor(
-    path: string,
+    private readonly path: string,
     private readonly recordingsDir?: string,
   ) {
     this.db = new DatabaseSync(path);
@@ -457,14 +465,64 @@ export class Store {
     this.db.prepare('DELETE FROM segments WHERE id = ?').run(id);
   }
 
-  public cameraStats(): { camera_id: string; bytes: number; count: number; oldest: number; newest: number }[] {
+  /** Bounded index probes. A large history can also exist without any remaining video. */
+  public largeArchive(): boolean {
+    return !!(this.db.prepare('SELECT 1 FROM segments ORDER BY start_us LIMIT 1 OFFSET 512').get() ??
+      this.db.prepare('SELECT 1 FROM events ORDER BY start_ms LIMIT 1 OFFSET 512').get());
+  }
+
+  public cameraStats(): CameraStats[] {
     return this.db
       .prepare('SELECT camera_id, SUM(bytes) AS bytes, COUNT(*) AS count, MIN(start_us) AS oldest, MAX(end_us) AS newest FROM segments GROUP BY camera_id')
-      .all() as unknown as { camera_id: string; bytes: number; count: number; oldest: number; newest: number }[];
+      .all() as unknown as CameraStats[];
   }
 
   public totalBytes(): number {
     return Number((this.db.prepare('SELECT COALESCE(SUM(bytes), 0) AS b FROM segments').get() as { b: number }).b);
+  }
+
+  /** One snapshot of the covering index for a large on-disk archive. A separate WAL reader lets
+   * the recorder insert and close files between portions without changing the rows under this cursor. */
+  private async readSizes(): Promise<CameraStats[]> {
+    const reader = new DatabaseSync(this.path, { readOnly: true });
+    try {
+      const byCamera = new Map<string, CameraStats>();
+      const query = reader.prepare('SELECT camera_id, start_us, end_us, bytes FROM segments INDEXED BY segments_camera_sum');
+      let until = performance.now() + 16;
+      let count = 0;
+      for (const row of query.iterate() as Iterable<Pick<SegmentRow, 'camera_id' | 'start_us' | 'end_us' | 'bytes'>>) {
+        const stats = byCamera.get(row.camera_id);
+        if (stats) {
+          stats.bytes += row.bytes;
+          stats.count++;
+          stats.oldest = Math.min(stats.oldest, row.start_us);
+          stats.newest = Math.max(stats.newest, row.end_us);
+        } else {
+          byCamera.set(row.camera_id, { camera_id: row.camera_id, count: 1, bytes: row.bytes, oldest: row.start_us, newest: row.end_us });
+        }
+        if (++count >= 512 || performance.now() >= until) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          until = performance.now() + 16;
+          count = 0;
+        }
+      }
+      return [...byCamera.values()];
+    } finally {
+      reader.close();
+    }
+  }
+
+  private canReadSizesInPortions(): boolean {
+    return !!this.path && this.path !== ':memory:' && this.largeArchive();
+  }
+
+  public async storageSizes(): Promise<CameraStats[]> {
+    return this.canReadSizesInPortions() ? this.readSizes() : this.cameraStats();
+  }
+
+  public async retentionBytes(): Promise<number> {
+    if (!this.canReadSizesInPortions()) return this.totalBytes();
+    return (await this.readSizes()).reduce((sum, row) => sum + row.bytes, 0);
   }
 
   public recordingDays(cameraId: string, fromUs: number, toUs: number): number[] {
@@ -612,6 +670,30 @@ export class Store {
     return { where: where.join(' AND '), args };
   }
 
+  /**
+   * A short timeline window often has fewer events than LIMIT. Walking backwards by start time
+   * then fetched every old event just to check its end. Seek to each camera's first possible end
+   * instead. Include active rows separately, even those which started long before the window.
+   * For large windows the start index wins on paging. Probe only a bounded slice of the end index.
+   */
+  private recentEnds(cameraIds: string[] | undefined, startMs: number): { sql: string; args: (string | number)[] } | undefined {
+    const cameras = cameraIds?.length
+      ? cameraIds.map(() => '?').join(',')
+      : `
+      WITH RECURSIVE cameras(id) AS (
+        SELECT MIN(camera_id) FROM events
+        UNION ALL SELECT (SELECT MIN(camera_id) FROM events WHERE camera_id > cameras.id) FROM cameras WHERE id IS NOT NULL
+      ) SELECT id FROM cameras`;
+    const ends = `SELECT rowid FROM events INDEXED BY events_camera_end
+      WHERE camera_id IN (${cameras}) AND COALESCE(end_ms, start_ms) >= ?`;
+    const args = [...(cameraIds ?? []), startMs];
+    if (this.db.prepare(`${ends} LIMIT 1 OFFSET 2048`).get(...args)) return;
+    return {
+      sql: `rowid IN (${ends} UNION ALL SELECT rowid FROM events INDEXED BY events_active WHERE state = 'active')`,
+      args,
+    };
+  }
+
   private eventPage(columns: string, opts: Parameters<Store['events']>[0]): unknown[] {
     const where: string[] = [];
     const args: (string | number)[] = [];
@@ -641,8 +723,13 @@ export class Store {
       where.push('state = ?');
       args.push(opts.state);
     }
-    const sql = `SELECT ${columns} FROM events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY start_ms DESC LIMIT ?`;
-    const rows = this.db.prepare(sql).all(...args, opts.limit) as unknown as { id: string; start_ms: number }[];
+    // NOT INDEXED makes SQLite seek by the candidate rowids instead of filtering the entire time index.
+    // Keep the original conditions for camera permissions, live rows and the exact boundary of a tie.
+    const recent = opts.startMs !== undefined && opts.startedSinceMs === undefined ? this.recentEnds(opts.cameraIds, opts.startMs) : undefined;
+    const conditions = recent ? [recent.sql, ...where] : where;
+    const source = recent ? 'events NOT INDEXED' : 'events';
+    const sql = `SELECT ${columns} FROM ${source} ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''} ORDER BY start_ms DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...(recent?.args ?? []), ...args, opts.limit) as unknown as { id: string; start_ms: number }[];
     // the next page is asked for with `before` = the start of the last row, a strict `<`: events that started in the
     // same millisecond as that row and did not fit under LIMIT would never be listed, so a full page takes them too
     if (rows.length > 0 && rows.length === opts.limit) {
@@ -679,8 +766,16 @@ export class Store {
 
   /** The start of the oldest video left of each camera that has any (ms). */
   public oldestVideo(): Map<string, number> {
-    const rows = this.db.prepare('SELECT camera_id, MIN(start_us) AS start_us FROM segments GROUP BY camera_id').all() as { camera_id: string; start_us: number }[];
-    return new Map(rows.map((row) => [row.camera_id, Math.floor(Number(row.start_us) / 1000)]));
+    // Seek straight to the next camera's first frame. GROUP BY walked every file in the archive.
+    const next = this.db.prepare('SELECT camera_id, start_us FROM segments WHERE camera_id > ? ORDER BY camera_id, start_us LIMIT 1');
+    type First = { camera_id: string; start_us: number } | undefined;
+    let row = this.db.prepare('SELECT camera_id, start_us FROM segments ORDER BY camera_id, start_us LIMIT 1').get() as First;
+    const oldest = new Map<string, number>();
+    while (row) {
+      oldest.set(row.camera_id, Math.floor(Number(row.start_us) / 1000));
+      row = next.get(row.camera_id) as First;
+    }
+    return oldest;
   }
 
   /** The events of a camera that ended from one time to another with a trace (cameraId, sinceMs, beforeMs, limit). */

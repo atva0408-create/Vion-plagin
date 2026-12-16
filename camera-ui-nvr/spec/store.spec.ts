@@ -65,6 +65,25 @@ const dir = mkdtempSync(join(tmpdir(), 'nvr-store-'));
   // a page that is not full is left as it is
   assert.equal(store.events({ limit: 50 }).length, all.length);
   assert.equal(store.events({ limit: 0 }).length, 0);
+  store.upsertEvent({ ...event('long', 500), endTime: 7000 });
+  store.upsertEvent({ ...event('live', 300, 'cam2'), state: 'active', endTime: undefined });
+  store.upsertEvent({ ...event('other', 100, 'other'), state: 'active', endTime: undefined });
+  const range = { startMs: 6000, endMs: 6000, limit: 20 };
+  const scoped = { ...range, cameraIds: ['cam1', 'cam2'] };
+  assert.deepEqual(store.events(range).map((r) => r.id).sort(), ['e1', 'e2', 'e3', 'f', 'live', 'long', 'other']);
+  assert.deepEqual(store.events(scoped).map((r) => r.id).sort(), ['e1', 'e2', 'f', 'live', 'long']);
+  assert.deepEqual(store.eventDigests({ ...scoped, before: 6000, limit: 1 }).map((r) => r.id).sort(), ['e1', 'e2']);
+  assert.deepEqual(store.events({ ...scoped, state: 'active' }).map((r) => r.id), ['live']);
+  assert.deepEqual(store.events({ ...scoped, startMs: 4000, favoritesOnly: true }).map((r) => r.id), ['c2']);
+  const recent = planOf(store, () => store.events(scoped), [1, 2, 6000, 1, 2, 6000, 6000, 20]);
+  assert.match(recent, /events_camera_end.*<expr>>/);
+  assert.match(recent, /INTEGER PRIMARY KEY/);
+  assert.match(recent, /events_active/);
+  store.sql.exec('BEGIN');
+  for (let i = 0; i < 2050; i++) store.upsertEvent(event('new-' + i, 10_000 + i));
+  store.sql.exec('COMMIT');
+  assert.equal(store.largeArchive(), true);
+  assert.deepEqual(store.events(scoped).map((r) => r.id).sort(), ['e1', 'e2', 'f', 'live', 'long'], 'the wide range fallback is equivalent');
   store.close();
 }
 
@@ -260,6 +279,28 @@ function planOf(store: Store, run: () => unknown, values: number[] = [1]): strin
   store.deleteSegment(ids[37]);
   assert.deepEqual(cam1(), { camera_id: 'cam1', bytes: 10_190 - 1001 + 5001 - 1037, count: 9, oldest: 2 * 60_000_000, newest: 35 * 60_000_000 });
   assert.equal(store.totalBytes(), 40 * 1000 + (39 * 40) / 2 - 1001 + 5001 - 1037);
+  store.close();
+}
+
+{
+  const store = new Store(join(dir, 'cold.db'));
+  assert.equal(store.largeArchive(), false);
+  assert.equal(store.oldestVideo().size, 0);
+  store.sql.exec('BEGIN');
+  for (let i = 0; i < 1200; i++) store.addSegment(segment('cam' + (i % 3), 1001 * i, i + 123));
+  store.sql.exec('COMMIT');
+  assert.deepEqual([...store.oldestVideo()], [['cam0', 0], ['cam1', 1], ['cam2', 2]]);
+  assert.equal(store.largeArchive(), true);
+  const snapshot = store.cameraStats().map((row) => ({ ...row }));
+  const before = store.totalBytes();
+  let inserted = false;
+  setImmediate(() => {
+    store.addSegment(segment('new', 3000, 901));
+    inserted = true;
+  });
+  assert.deepEqual(await store.storageSizes(), snapshot, 'a concurrent write cannot change an active measurement');
+  assert.equal(inserted, true, 'the recorder can write before a large scan finishes');
+  assert.equal(await store.retentionBytes(), before + 901, 'a new pass includes the write');
   store.close();
 }
 

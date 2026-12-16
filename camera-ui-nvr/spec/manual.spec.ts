@@ -248,5 +248,24 @@ await nvr.ingestDetectionEvent('ad', 'start', event('d-ad', 'ad'));
 assert.equal(recs.event.triggers.length, 1, 'a detection starts an event camera');
 assert.equal(recs.adhoc.triggers.length, 0, 'a detection must not start an «По запросу» camera');
 
+// Keep the first snapshot pending, then deliver an update for the same event. Both must reach
+// the recorder immediately, while the metadata still commits in order.
+{
+  const plugin = nvr as unknown as { saveAttachments(): Promise<void> };
+  const save = plugin.saveAttachments;
+  let release!: () => void;
+  plugin.saveAttachments = () => new Promise<void>((done) => (release = done));
+  const first = nvr.ingestDetectionEvent('ev', 'start', event('slow', 'ev'), { scene: new Uint8Array([1]) });
+  const last = nvr.ingestDetectionEvent('ev', 'end', { ...event('slow', 'ev'), state: 'ended', endTime: Date.now() });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(recs.event.triggers.length, 3, 'neither trigger waits for the image');
+  assert.equal(await nvr.getEvent('slow'), undefined);
+  release();
+  await Promise.all([first, last]);
+  assert.equal((await nvr.getEvent('slow'))?.state, 'ended');
+  assert.equal(recs.event.triggers.length, 3, 'no second trigger after the write');
+  plugin.saveAttachments = save;
+}
+
 console.log('manual.spec: recorder window, stop keeps detections, start/extend/clamp/stop/time-up, refusals, «По запросу» vs detections — ok');
 process.exit(0);

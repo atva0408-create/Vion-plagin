@@ -21,6 +21,12 @@ import type { Store } from '../src/store.js';
 
 // the disk as the plugin sees it, a share freed by every file deleted where a section asks for it
 const disk = { blocks: 1000, bavail: 500, bsize: 4096, perFile: 0 };
+const inspected = new Set<string>();
+const realLstat = fsp.lstat;
+fsp.lstat = (async (path: string) => {
+  inspected.add(path);
+  return realLstat(path);
+}) as typeof realLstat;
 fsp.statfs = (async () => ({ blocks: disk.blocks, bavail: disk.bavail, bsize: disk.bsize })) as unknown as typeof fsp.statfs;
 const realRm = fsp.rm;
 fsp.rm = (async (path: string, opts?: Parameters<typeof realRm>[1]) => {
@@ -202,6 +208,43 @@ assert.match(summary[0], /^Recorded files without a row: 2 found \(0 GB\), 1 pas
   daily[0].fn();
   for (let i = 0; i < 100 && existsSync(later); i++) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(existsSync(later), false, 'the daily look deletes what came since');
+}
+
+{
+  const busy = plugin('busy', { retentionDays: 7, quotaGB: 0, minFreePercent: 5 });
+  const state = busy.internals as typeof busy.internals & {
+    startupTimer: NodeJS.Timeout;
+    retaining?: Promise<void>;
+    startMaintenance(): Promise<void>;
+    semantic: { warm(): Promise<void> };
+    people: { warm(): Promise<void> };
+    stop(): Promise<void>;
+  };
+  await state.ready;
+  const first = busy.file('cam/2026-10-29/1793050000001-high.ts', DAY, FILE);
+  const known = busy.file('cam/2026-10-29/1793050000002-high.ts', DAY, FILE);
+  const orphan = busy.file('cam/2026-10-10/1791000000000-high.ts', 20 * DAY);
+  busy.row(first, now - 2 * DAY, FILE);
+  busy.row(known, now - DAY, FILE);
+  state.store.sql.exec('BEGIN');
+  for (let i = 0; i < 520; i++) busy.row(join(busy.recordings, i + '.ts'), now - i, FILE);
+  state.store.sql.exec('COMMIT');
+  let warm = 0;
+  state.semantic.warm = state.people.warm = async () => { warm++; };
+  Object.assign(disk, { bavail: 40, perFile: 10 });
+  busy.hostEvents.get(API_EVENT.FINISH_LAUNCHING)!();
+  await state.retaining;
+  assert.ok(state.startupTimer);
+  assert.equal(existsSync(first), false, 'the guard makes room even during the startup grace period');
+  assert.equal(existsSync(known), true);
+  assert.equal(existsSync(orphan), true, 'the archive walk waits');
+  assert.equal(warm, 0, 'vector loading waits');
+  await state.startMaintenance();
+  assert.equal(warm, 2);
+  assert.equal(existsSync(orphan), false, 'the deferred sweep still finds old files');
+  assert.equal(inspected.has(known), false, 'a known recording needs no separate file stat');
+  await state.stop();
+  assert.equal(state.startupTimer.hasRef(), false);
 }
 
 console.log(

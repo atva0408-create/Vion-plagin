@@ -1,3 +1,8 @@
+## [0.25.11]
+
+- The recorder checks file sizes and dates only for recordings missing from the database. Large archive totals are calculated in small batches while recording continues.
+- Recent timeline queries use the event end index and include ongoing events that started before the selected interval.
+
 ## [0.25.10]
 
 - Live recognition and rescanning now use the same safeguards against ambiguous face matches. The recorder reuses reference vectors until a profile changes.

@@ -1,7 +1,7 @@
 import { API_EVENT, BasePlugin } from '@camera.ui/sdk';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { lstat, readdir, readFile, rm, rmdir, statfs, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, rmdir, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { ASSISTANT_TOOLS, callAssistantTool } from './assistant.js';
@@ -113,6 +113,8 @@ const REFUSED_IN_A_ROW = 20;
  * walk of the whole archive (199 GB, tens of thousands of files on the bench).
  */
 const ORPHAN_SWEEP_MS = 24 * 3_600_000;
+/** Let the cameras and their models start before reading the whole archive from a cold disk. */
+const STARTUP_GRACE_MS = 90_000;
 /** A file without a row younger than this is never deleted as one: it may be written right now, its row not read yet. */
 const ORPHAN_MIN_AGE_MS = 3_600_000;
 /** The first VION that keeps the folders left out of a backup when it restores one (keepVideoOutOfBackups). */
@@ -472,6 +474,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /** A pass ended with the disk refusing every deletion: told once, until a deletion goes through again. */
   private refusing = false;
   private orphanTimer: NodeJS.Timeout | undefined;
+  private startupTimer: NodeJS.Timeout | undefined;
   private sweeping = false;
   /**
    * The recorded files without a row the last look found within the days kept, the oldest first, and their bytes:
@@ -890,9 +893,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /** Cameras allowed to record: the first `maxCameras` in the order recording was enabled (persisted). */
   private licensedCameraIds(): Set<string> {
     const wanting = [...this.cameras.values()].filter((c) => isRecordingWanted(c.device)).map((c) => c.device.id);
-    const order = (JSON.parse(this.store.meta('record_order') ?? '[]') as string[]).filter((id) => wanting.includes(id));
+    const saved = this.store.meta('record_order') ?? '[]';
+    const order = (JSON.parse(saved) as string[]).filter((id) => wanting.includes(id));
     for (const id of wanting) if (!order.includes(id)) order.push(id);
-    this.store.setMeta('record_order', JSON.stringify(order));
+    const updated = JSON.stringify(order);
+    if (updated !== saved) this.store.setMeta('record_order', updated);
     const max = this.entitlements?.nvr.maxCameras ?? 0;
     return new Set(max > 0 ? order.slice(0, max) : order);
   }
@@ -1033,26 +1038,42 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.staleTimer = setInterval(() => this.closeStaleEvents(Date.now()), STALE_SWEEP_MS);
     this.clipAutoTimer = setInterval(() => void this.indexPending(), CLIP_AUTO_INTERVAL_MS);
     this.orphanTimer = setInterval(() => void this.sweepOrphans(), ORPHAN_SWEEP_MS);
-    void this.enforceRetention();
-    void this.sweepOrphans();
-    void this.dropNoAnswerTypes();
-    void this.endSegmentsAtLastFrame();
-    // read into memory in the background, a portion at a time: a search that comes first reads them itself and waits
-    // for them, the recording does not
-    for (const [name, index] of [
-      ['search by description', this.semantic],
-      ['people search', this.people],
-    ] as const) {
-      index.warm().catch((error: Error) => {
-        // a stop closes the database under the read: not a failure to tell of
-        if (!this.stopping) this.logger.warn(`The vectors of the ${name} were not read, the next search tries again: ${error.message}`);
-      });
+    if (this.store.largeArchive()) {
+      // The free-space guard and quota apply immediately, even while the cameras are connecting.
+      void this.enforceRetention(true);
+      this.startupTimer = setTimeout(() => void this.startMaintenance(), STARTUP_GRACE_MS);
+      this.startupTimer.unref?.();
+    } else {
+      void this.startMaintenance(false);
     }
     // the engines for the choice of the search in pictures, before anyone searched; a failure is read again by a search
     this.pluginProxyEntries('ClipDetection').catch((error: Error) => this.logger.debug(`The engines with CLIP were not listed yet: ${error.message}`));
     // the time is said at every start: 2 min 41 s passed on the bench between «Plugin ready» and «Plugin started» with
     // nothing in the log to say where (2026-11-14)
     this.logger.log(`VION NVR ready (ffmpeg: ${this.ffmpegPath}; its database opened in ${round2(this.openedMs / 1000)} s)`);
+  }
+
+  private async startMaintenance(stagger = true): Promise<void> {
+    if (this.stopping) return;
+    if (stagger) await this.retaining;
+    const cleanup = this.enforceRetention();
+    if (stagger) await cleanup;
+    if (this.stopping) return;
+    void this.dropNoAnswerTypes();
+    void this.endSegmentsAtLastFrame();
+    const sweep = this.sweepOrphans();
+    if (stagger) await sweep;
+    // Both searches call warm() themselves if requested earlier and share the same promise.
+    if (this.stopping) return;
+    const searches = [
+      ['people search', this.people],
+      ['search by description', this.semantic],
+    ] as const;
+    for (const [name, index] of searches) {
+      index.warm().catch((error: Error) => {
+        if (!this.stopping) this.logger.warn(`The vectors of the ${name} were not read, the next search tries again: ${error.message}`);
+      });
+    }
   }
 
   /** Once: «нет» out of the types of the events recorded before, a batch at a time between the other work. */
@@ -1125,6 +1146,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     clearInterval(this.staleTimer);
     clearInterval(this.clipAutoTimer);
     clearInterval(this.orphanTimer);
+    clearTimeout(this.startupTimer);
     this.clipAutoTimer = undefined;
     clearTimeout(this.clipAutoSoon);
     for (const m of this.manual.values()) clearTimeout(m.timer);
@@ -1330,8 +1352,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   public ingestDetectionEvent(cameraId: string, type: DetectionEventType, event: RecordedEvent, attachments?: EventAttachments): Promise<void> {
+    // Arm the pre-buffer as soon as the recorder is ready. A slow picture write, even on a previous
+    // update of this event, must not push the first frames out of the ring.
+    const arm = this.ready.then(() => this.keepRecording(cameraId, Date.now() + (type === 'end' ? 0 : 30_000)));
     const previous = this.eventChains.get(event.id) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(() => this.ingestNow(cameraId, type, event, attachments));
+    const next = Promise.all([arm, previous.catch(() => undefined)]).then(() => this.ingestNow(cameraId, type, event, attachments));
     this.eventChains.set(event.id, next);
     const cleanup = () => {
       if (this.eventChains.get(event.id) === next) this.eventChains.delete(event.id);
@@ -1341,21 +1366,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   private async ingestNow(cameraId: string, type: DetectionEventType, event: RecordedEvent, attachments?: EventAttachments): Promise<void> {
-    await this.ready;
     const existingRow = this.store.event(event.id);
     const merged = existingRow ? mergeEvent(JSON.parse(existingRow.data) as RecordedEvent, event) : { ...event, cameraId };
     if (attachments) await this.saveAttachments(cameraId, merged, attachments);
     this.indexEvent(merged, attachments);
     this.store.upsertEvent(withoutVectors(merged));
     if (Array.isArray(attachments?.trace) && attachments.trace.length) this.saveTrace(cameraId, merged.id, attachments.trace);
-
-    // event-mode recorders run until the post-buffer after the last update
-    const managed = this.cameras.get(cameraId);
-    // «По запросу» records only when started by hand: detections are stored but do not start it
-    if (managed && managed.device.recordingSettings?.mode !== 'adhoc') {
-      const untilUs = (Date.now() + this.setting.postBufferSeconds * 1000) * 1000;
-      for (const rec of managed.recorders.values()) rec.trigger(type === 'end' ? untilUs : untilUs + 30_000_000);
-    }
 
     const data = this.decorate(withoutVectors(merged), existingRow?.favorite === 1, true);
     for (const cb of this.detectionListeners) this.safeCall(this.detectionListeners, cb, { type, data });
@@ -1423,7 +1439,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   private async saveAttachments(cameraId: string, event: RecordedEvent, att: EventAttachments): Promise<void> {
     const dir = this.thumbDir(cameraId, event.id);
-    mkdirSync(dir, { recursive: true });
+    await mkdir(dir, { recursive: true });
     const seg = event.segmentIndex ?? Math.max(0, event.segments.length - 1);
     const writes: Promise<void>[] = [];
     if (att.scene) writes.push(writeFile(join(dir, 'event.jpg'), att.scene));
@@ -2444,7 +2460,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const GB = 1024 ** 3;
     const s = this.setting;
     const cameras: StorageStats['cameras'] = {};
-    const recorded = this.store.cameraStats();
+    const recorded = await this.store.storageSizes();
     for (const row of recorded) {
       const hours = Math.max(1 / 60, (row.newest - row.oldest) / 3.6e9);
       const managed = this.cameras.get(row.camera_id);
@@ -2499,9 +2515,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * One pass at a time. The timer starts one every five minutes whatever the last one does, and a pass over a slow or
    * failing disk can take longer than that: a second one went over the same files beside it.
    */
-  private enforceRetention(): Promise<void> {
+  private enforceRetention(guardOnly = false): Promise<void> {
     if (this.stopping) return Promise.resolve();
-    this.retaining ??= this.retain().finally(() => (this.retaining = undefined));
+    this.retaining ??= this.retain(guardOnly).finally(() => (this.retaining = undefined));
     return this.retaining;
   }
 
@@ -2626,7 +2642,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private async sweepOrphansNow(): Promise<void> {
     // a portion at a time, between the other work: the walk must not hold the recorders
     const breathe = () => new Promise((resolve) => setImmediate(resolve));
-    const files: { path: string; place: string; bytes: number; mtimeMs: number }[] = [];
+    const files: { path: string; place: string }[] = [];
     let seen = 0;
     for (const camera of await readdir(this.recordingsDir, { withFileTypes: true })) {
       if (!camera.isDirectory()) continue;
@@ -2637,8 +2653,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
           if (++seen % 200 === 0) await breathe();
           if (!file.isFile() || !RECORDED_FILE.test(file.name)) continue;
           const path = join(this.recordingsDir, camera.name, day.name, file.name);
-          const info = await lstat(path).catch(() => undefined);
-          if (info?.isFile()) files.push({ path, place: `${camera.name}/${day.name}/${file.name}`, bytes: info.size, mtimeMs: info.mtimeMs });
+          files.push({ path, place: `${camera.name}/${day.name}/${file.name}` });
         }
       }
     }
@@ -2657,7 +2672,15 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     }
     const now = Date.now();
     const cutoffMs = now - this.setting.retentionDays * 86_400_000;
-    const orphans = files.filter((f) => !known.has(f.place) && f.mtimeMs < now - ORPHAN_MIN_AGE_MS).sort((a, b) => a.mtimeMs - b.mtimeMs);
+    // Only unmatched files need a timestamp and size. Reading every inode competed with video writes.
+    const orphans: typeof this.orphans = [];
+    for (const file of files) {
+      if (this.stopping) return;
+      if (known.has(file.place)) continue;
+      const info = await lstat(file.path).catch(() => undefined);
+      if (info?.isFile() && info.mtimeMs < now - ORPHAN_MIN_AGE_MS) orphans.push({ path: file.path, bytes: info.size, mtimeMs: info.mtimeMs });
+    }
+    orphans.sort((a, b) => a.mtimeMs - b.mtimeMs);
     const kept: typeof orphans = [];
     let deleted = 0;
     let deletedBytes = 0;
@@ -2697,11 +2720,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.logger.log(`Recorded files without a row: ${found}, ${gone}; ${rest}`);
   }
 
-  private async retain(): Promise<void> {
+  private async retain(guardOnly: boolean): Promise<void> {
     if (!this.store) return;
     // apart: counts that fail to go (a busy or full disk) must not stop the video's retention and the free-space guard
     try {
-      this.store.pruneCrossings(Date.now() - CROSSINGS_KEEP_MS);
+      if (!guardOnly) this.store.pruneCrossings(Date.now() - CROSSINGS_KEEP_MS);
     } catch (error) {
       this.logger.warn(`Retention: the old line counts were not deleted: ${(error as Error).message}`);
     }
@@ -2712,7 +2735,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       let removed = 0;
       // read on past the rows whose file stayed: they are read again by a later pass, not by the next batch of this one
       let kept: SegmentRow | undefined;
-      for (let batch = this.store.segmentsBefore(cutoffUs, 200); batch.length && !pass.refused; batch = this.store.segmentsBefore(cutoffUs, 200, kept)) {
+      for (let batch = guardOnly ? [] : this.store.segmentsBefore(cutoffUs, 200); batch.length && !pass.refused; batch = this.store.segmentsBefore(cutoffUs, 200, kept)) {
         for (const seg of batch) {
           if (this.stopping) return;
           if (pass.refused) break;
@@ -2765,7 +2788,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         const low = freePct !== undefined && freePct < s.minFreePercent;
         // Without a quota a healthy disk needs no scan of the size index.
         if (!low && !(s.quotaGB > 0)) break;
-        deletableBytes ??= this.store.totalBytes() - stuckBytes;
+        if (deletableBytes === undefined) {
+          deletableBytes = (await this.store.retentionBytes()) - stuckBytes;
+          // Other writers and cleanups could change free space while the archive was being measured.
+          disk = await statfs(this.recordingsDir);
+          continue;
+        }
         // the files without a row are on the archive disk too: in the quota, and the first to go
         const overQuota = s.quotaGB > 0 && deletableBytes + this.orphanBytes > s.quotaGB * GB;
         if (!overQuota && !low) break;
@@ -2815,11 +2843,16 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         }
       }
 
+      if (guardOnly) {
+        this.tellUndeletable(pass);
+        return;
+      }
       // a detection trace is drawn over the recording: the trace of an event older than its camera's oldest video left
       // has nothing to be drawn on (the guard and the quota delete video long before events go by their days: 969 MB of
       // traces a week older than the video on the bench, 2026-10-14). A camera with no video at all keeps them
       for (const [cameraId, oldestMs] of this.store.oldestVideo()) {
         const since = this.tracesClearedTo.get(cameraId) ?? 0;
+        if (since === oldestMs) continue;
         for (let n = 0; n < TRACE_PRUNE_ROUNDS; n++) {
           // fewer than a portion: the camera is cleared up to its oldest video, the next pass reads from there on
           if (this.store.pruneTracesBefore(cameraId, oldestMs, TRACE_PRUNE_EVENTS, since) < TRACE_PRUNE_EVENTS) {
