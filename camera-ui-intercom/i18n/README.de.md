@@ -35,6 +35,12 @@ Neue Modelle kommen als Profile des Katalogs des VION-Modellservers, ohne neue V
 
 Eine Treiber-Station bekommt auf ihrer Kamera eine eigene Klingel und ein Schloss pro Tür: Automationen, die Aufzeichnung, HomeKit und der Grundriss sehen sie wie jede Klingel.
 
+### Rufton der Rubetek RV-3430
+
+Die Erkennung ist für eine Kamera mit genau einer aktiven Station vom Typ `generic-hook` ohne verknüpfte Schlösser verfügbar. Speichern Sie als Administrator `{"cameraIds":["KAMERA_ID"]}` mit der Kamera-ID aus VION in `rv3430.json` neben `intercom.db` im Speicher des Plugins. Starten Sie das Plugin neu. Zum Ausschalten entfernen Sie die ID und starten das Plugin erneut.
+
+VION erkennt zwei aufeinanderfolgende Ruftöne lokal im Ton der Kamera. Ähnliche Töne können ebenfalls einen Anruf auslösen. Die Erkennung speichert keinen Ton. Für den Besuch gelten die üblichen Einstellungen für Aufzeichnung und Rufmodus. Das Signal löst keine Klingelautomationen aus und öffnet keine Tür.
+
 ## Was Sie brauchen
 
 - Eine Kamera der Türstation in VION, für die die Gegensprechanlage eingeschaltet ist (der Assistent auf der Seite „Gegensprechanlage“ erledigt beides).

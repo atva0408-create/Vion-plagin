@@ -1,3 +1,7 @@
+## [0.3.4]
+
+- An optional local fallback for the Rubetek RV-3430 starts a call when the panel plays its repeated ringing tone but VION misses the button event. It respects the current mode and requires a panel without linked locks.
+
 ## [0.3.3]
 
 - The agent answers the panel before speaking. Taking over a call shares the answer already in progress. Dismissing another monitor no longer cuts off an active conversation.

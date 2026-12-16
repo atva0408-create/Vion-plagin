@@ -484,6 +484,18 @@ export class Intercom {
 
   // ---- a press ----
 
+  /** A local ringtone can ask for a conversation. It cannot grant access or interrupt a real call. */
+  toneRing(panelId: string): void {
+    const panel = this.store.panel(panelId);
+    if (!panel?.enabled || panel.driver?.profileId !== 'generic-hook' || panel.doors.length || this.live.has(panelId)) return;
+    const now = this.now();
+    const previous = this.store.queryVisits({ panelIds: [panelId], limit: 1 }).visits[0];
+    if (previous?.endedAt && now - previous.endedAt < 12_000) return;
+    // Audio is never a hardware button event: keep doorbell automations and locks out of this path.
+    const live = this.startCall(panel, now, 'ring');
+    this.host.log(`RV-3430 ring cadence detected, visit ${live.visit.id}`);
+  }
+
   /** A press of a panel's button (its own engine or a doorbell sensor). */
   press(panelId: string): void {
     const panel = this.store.panel(panelId);

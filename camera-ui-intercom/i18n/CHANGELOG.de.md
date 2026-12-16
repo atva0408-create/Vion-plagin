@@ -1,3 +1,7 @@
+## [0.3.4]
+
+- Wenn das Tastensignal der Rubetek RV-3430 ausbleibt, kann VION den Anruf an der Folge der Ruftöne erkennen. Die lokale Erkennung lässt sich für eine Station ohne verknüpfte Schlösser aktivieren. Der eingestellte Modus bleibt erhalten.
+
 ## [0.3.3]
 
 - NIKA nimmt den Ruf an der Türstation an, bevor sie spricht. Bei der Übernahme wird der Ruf nur einmal angenommen. Das Abweisen an einem anderen Monitor beendet das Gespräch nicht mehr.

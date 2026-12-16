@@ -8,6 +8,7 @@
  * the recorder, VOICE, notifications and the assistant. The server calls the public methods below with the user of the
  * session as `actor`; the intercom checks the rights.
  */
+import { existsSync, readFileSync } from 'node:fs';
 import { rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -26,6 +27,7 @@ import { SipPanel } from './panels/sip.js';
 import { placeOf } from './place.js';
 import { makeClipFile, makeSmallFile, sha256File, startSound } from './recording.js';
 import { segmentShowsSomeone, someoneAtPanel, trackEvent } from './presence.js';
+import { monitorRing } from './ring-monitor.js';
 import { nativeRequire, pluginVersion, shippedDir } from './runtime.js';
 import { SipServer } from './sip/server.js';
 import { PhraseCache, panelSound, pcmAudio, saveOpus, sipSound } from './sound.js';
@@ -153,6 +155,8 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   private smallMaking = new Map<string, Promise<string>>();
   private sensors = new Map<string, { sensor: SensorLike; disposers: { unsubscribe(): void }[]; offlineSince?: number; reported?: boolean }>();
   private own = new Map<string, OwnSensors>();
+  private toneCameras = new Set<string>();
+  private monitors = new Map<string, () => void>();
   private engines = new Map<string, EngineEntry>();
   /** calls of the panels that call over SIP (RUBITEK's path B); open while such a panel is set up */
   private sip: SipServer | undefined;
@@ -167,6 +171,16 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   constructor(logger: LoggerService, api: PluginAPI, storage: DeviceStorage<PluginValues>) {
     super(logger, api, storage);
     this.store = new Store(join(api.storagePath, 'intercom.db'));
+    const config = join(api.storagePath, 'rv3430.json');
+    if (existsSync(config)) {
+      try {
+        const ids: unknown = JSON.parse(readFileSync(config, 'utf8')).cameraIds;
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && id.length > 0)) throw new Error();
+        this.toneCameras = new Set(ids);
+      } catch {
+        this.logger.warn('RV-3430 ring monitor disabled: expected cameraIds in rv3430.json');
+      }
+    }
     const version = pluginVersion();
     this.catalog = new ProfileCatalog(shippedDir('profiles', 'dahua-vto.json'), join(api.storagePath, 'profiles'), version, undefined, (m) => this.logger.log(m));
     this.catalog.load();
@@ -502,6 +516,9 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   }
 
   private async stop(): Promise<void> {
+    this.toneCameras.clear();
+    for (const stop of this.monitors.values()) stop();
+    this.monitors.clear();
     clearInterval(this.tickTimer);
     for (const entry of this.engines.values()) entry.engine.stop();
     this.engines.clear();
@@ -591,17 +608,47 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     if (this.cameras.has(device.id)) await this.onCameraReleased(device.id);
     const entry: CameraEntry = { device, speaker: new CameraSpeaker(device, systemClock, (m) => this.logger.log(m)), disposers: [], activeEvents: new Set() };
     this.cameras.set(device.id, entry);
+    this.syncRingMonitors();
     entry.disposers.push(device.onDetectionEvent.subscribe(({ type, event }) => this.onDetection(entry, type, event)));
     await this.syncOwnSensors();
   }
 
   async onCameraReleased(cameraId: string): Promise<void> {
+    this.monitors.get(cameraId)?.();
+    this.monitors.delete(cameraId);
     const entry = this.cameras.get(cameraId);
     if (!entry) return;
     for (const disposer of entry.disposers) disposer.unsubscribe();
     await entry.speaker.close();
     this.cameras.delete(cameraId);
     for (const [panelId, own] of this.own) if (own.cameraId === cameraId) this.own.delete(panelId);
+  }
+
+  private syncRingMonitors(): void {
+    for (const id of this.toneCameras) {
+      const device = this.cameras.get(id)?.device;
+      const panel = () => {
+        const matches = this.store.panels().filter((p) => p.enabled && p.cameraId === id);
+        const first = matches[0];
+        return matches.length === 1 && first.driver?.profileId === 'generic-hook' && !first.doors.length ? first : undefined;
+      };
+      if (!device || !panel()) {
+        this.monitors.get(id)?.();
+        this.monitors.delete(id);
+        continue;
+      }
+      if (this.monitors.has(id)) continue;
+      const stop = monitorRing(
+        device,
+        () => this.api.coreManager.getFFmpegPath(),
+        () => {
+          const current = panel();
+          if (current) this.intercom.toneRing(current.id);
+        },
+        (message) => this.logger.log(message),
+      );
+      this.monitors.set(id, stop);
+    }
   }
 
   private onDetection(entry: CameraEntry, type: string, event: DetectionEvent): void {
@@ -686,6 +733,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
 
   /** Engines and own sensors follow the stored panels: started, restarted when their address changed, stopped. */
   private async syncPanels(): Promise<void> {
+    this.syncRingMonitors();
     const sipWanted = this.store.panels().some((panel) => panel.enabled && panel.driver && this.catalog.get(panel.driver.profileId)?.engine === 'sip');
     await this.syncSip(sipWanted);
     const wanted = new Set<string>();

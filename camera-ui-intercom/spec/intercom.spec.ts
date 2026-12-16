@@ -201,6 +201,53 @@ test("a press rings the panel's users; presses during the call are counted, thre
   assert.equal(w.store.queryVisits({}).visits.length, 1);
 });
 
+test('a local ring starts one visit and reaches the agent when the family does not answer', async () => {
+  const w = new World({ doors: [], driver: { profileId: 'generic-hook', host: 'panel', username: '' } });
+  w.intercom.setSettings(admin, { modes: { dnd: { agentAfterSeconds: 5, ring: 'silent', chime: false, userIds: [] } } });
+  w.intercom.setMode(admin, 'dnd');
+  w.intercom.toneRing('gate');
+  await w.pass(100);
+  const id = w.callId();
+  assert.ok(id);
+  assert.equal(w.calls()[0].silent, true);
+  assert.equal(w.house[0].kind, 'ring');
+  w.intercom.toneRing('gate');
+  assert.equal(w.callId(), id);
+  await w.pass(4_800);
+  assert.deepEqual(w.said, []);
+  await w.pass(1_000);
+  assert.equal(w.said[0], GREETING);
+  assert.deepEqual(w.announced, []);
+  assert.equal(w.house.filter((event) => event.kind === 'answered').length, 1);
+  const visits = w.store.queryVisits({}).visits;
+  assert.equal(visits.length, 1);
+  assert.equal(visits[0].presses, 1);
+  assert.ok(!visits[0].opened);
+});
+
+test('a ringtone cannot start a call for a panel with doors, a disabled panel, or another driver', () => {
+  const driver = { profileId: 'generic-hook', host: 'panel', username: '' };
+  for (const panel of [{ driver }, { doors: [], driver, enabled: false }, { doors: [], driver: { ...driver, profileId: 'other' } }]) {
+    const w = new World(panel);
+    w.intercom.toneRing('gate');
+    assert.equal(w.store.queryVisits({}).visits.length, 0);
+    assert.deepEqual(w.opened, []);
+  }
+});
+
+test('a real press wins over a delayed acoustic signal, even immediately after the hang-up', async () => {
+  const w = new World({ doors: [], driver: { profileId: 'generic-hook', host: 'panel', username: '' } });
+  w.intercom.press('gate');
+  await w.pass(100);
+  w.intercom.toneRing('gate');
+  w.intercom.answerCall(u1, w.callId());
+  w.intercom.hangUpCall(u1, w.callId());
+  await w.pass(3_500);
+  w.intercom.toneRing('gate');
+  assert.equal(w.store.queryVisits({}).visits.length, 1);
+  assert.equal(w.store.queryVisits({}).visits[0].presses, 1);
+});
+
 test('nobody answers in 25 s at home: the agent answers, the visit ends with what happened', async () => {
   const w = new World();
   w.intercom.press('gate');

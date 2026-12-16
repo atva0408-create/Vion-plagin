@@ -35,6 +35,12 @@ New models come as profiles of the catalog of the VION models server without a n
 
 A driver panel gets its own doorbell and a lock per door on its camera: automations, the recorder, HomeKit and the floor plan see it like any doorbell.
 
+### Rubetek RV-3430 ringing tone
+
+For a camera with a single enabled `generic-hook` panel and no linked locks, an administrator can enable a fallback. Save `{"cameraIds":["CAMERA_ID"]}` with the actual VION camera ID in `rv3430.json` in the plugin storage directory beside `intercom.db`. Restart the plugin. Remove the ID and restart the plugin to disable it.
+
+VION checks the camera audio locally for two repeated ringing tones. Other sounds with the same pattern can also trigger a call. The detector stores no audio. The usual visit recording and call mode apply. This signal cannot trigger doorbell automations or unlock a door.
+
 ## What you need
 
 - A camera of the panel in VION with the intercom turned on for it (the wizard on the Intercom page does both).
