@@ -180,6 +180,46 @@ type Told = {
 };
 const call = async (input: Record<string, unknown>) => nvr.callAssistantTool('place_history', { camera: 'Стол', area: BOX, ...input }, ctx);
 
+// The assistant reads a sequence from the MPEG-TS files themselves, with no reference box, title or text index.
+{
+  const review = (input: Record<string, unknown>) => nvr.callAssistantTool('inspect_recording', { camera: 'Стол', ...input }, ctx);
+  const pixel = (picture: string) => {
+    const result = spawnSync(FFMPEG, ['-v', 'error', '-i', 'pipe:0', '-vf', 'crop=16:16:156:152,scale=1:1,format=gray', '-f', 'rawvideo', 'pipe:1'], {
+      input: Buffer.from(picture, 'base64'),
+    });
+    assert.equal(result.status, 0, result.stderr.toString());
+    return result.stdout[0]!;
+  };
+  const result = await review({ from: iso(T + 9000), to: iso(T + 16_000) });
+  assert.equal(result.error, undefined);
+  const frames = result.images!;
+  assert.ok(frames.length >= 8 && frames.length <= 12);
+  assert.ok(frames[0]!.caption?.includes(clock(T + 9000)));
+  assert.ok(pixel(frames[0]!.data) < 30 && pixel(frames.at(-1)!.data) > 60, 'box then bare table across two files');
+  assert.ok(result.references!.every((r) => r.kind === 'camera' && r.cameraId === 'desk' && r.timestamp! >= T + 9000 && r.timestamp! < T + 16_000));
+  const byEvent = await review({ eventId: 'taker' });
+  assert.equal(byEvent.error, undefined);
+  assert.ok(pixel(byEvent.images![0]!.data) < 30 && pixel(byEvent.images!.at(-1)!.data) > 60, 'the change inside one event');
+  const device = (cameras.get('desk') as { device: { zones?: unknown } }).device;
+  device.zones = {
+    privacy: [
+      {
+        name: 'стол',
+        points: [
+          [40, 55],
+          [62, 55],
+          [62, 80],
+          [40, 80],
+        ],
+        dropDetections: true,
+      },
+    ],
+  };
+  const masked = await review({ from: iso(T + 14000), to: iso(T + 15000) });
+  assert.ok(pixel(masked.images![0]!.data) < 30, 'camera privacy masks apply even with no events');
+  device.zones = undefined;
+}
+
 // ---- the assistant: where it went, in the person's clock, the event by it with a button, the two pictures
 {
   const result = await call({ time: iso(T + 3000), mode: 'gone', to: iso(T + 20_000) });

@@ -400,6 +400,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private similarChain: Promise<unknown> = Promise.resolve();
   /** one search for a thing's going at a time (objectGone) */
   private goneChain: Promise<unknown> = Promise.resolve();
+  private reviewing = false;
   /**
    * Up to when the traces of each camera were cleared behind its oldest video: a pass reads the events from there on.
    * Kept in the database: kept in memory only, each start read every old event of each camera on a cold disk (1 818 on
@@ -3599,7 +3600,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         return row ? this.decorate(JSON.parse(row.data) as RecordedEvent, row.favorite === 1) : undefined;
       },
       cameras: () => [...this.cameras.values()].map((c) => ({ id: c.device.id, name: c.device.name })),
-      search: (text, limit, language) => this.searchEventsByText(text, limit, 0, language),
+      search: async (text, limit, language, cameraIds, filter) =>
+        cameraIds || filter?.startMs !== undefined || filter?.endMs !== undefined
+          ? (await this.searchEventsByTextQuery(text, { limit, language, cameraIds, filter })).matches
+          : this.searchEventsByText(text, limit, 0, language),
+      recorded: (cameraId, from, to) => this.getRecordingSegments(cameraId, from, to),
+      inspect: (cameraId, times, overview) => this.reviewFrames(cameraId, times, overview),
       picture: async (event) => (await this.getEventThumbnails(event.cameraId, event.startTime, event.id)).event,
       coverage: async (cameraId, startMs, endMs) => (await this.getRecordingCoverage(cameraId, startMs, endMs)).union,
       systemEvents: async (cameraIds, startMs, endMs) => (await this.getSystemEvents(cameraIds, { startMs, endMs, limit: 500 })).events,
@@ -3642,6 +3648,39 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   // ------------------------------------------------------------ semantic search
+
+  /** One short pass at a time. Never queue decoders behind another question that may outlive the chat. */
+  private async reviewFrames(cameraId: string, times: number[], overview: boolean): Promise<Map<number, Uint8Array> | 'busy'> {
+    if (this.reviewing) return 'busy';
+    this.reviewing = true;
+    try {
+      const deadline = Date.now() + 45_000;
+      const pictures = new Map<number, Uint8Array>();
+      const role = this.primaryRole(cameraId);
+      let bytes = 0;
+      let failures = 0;
+      for (const at of times) {
+        const remaining = deadline - Date.now();
+        if (remaining < 500 || !this.cameras.has(cameraId)) break;
+        const segment = this.store.segmentAt(cameraId, role, at * 1000);
+        if (!segment || segment.start_us > at * 1000 || segment.end_us <= at * 1000) continue;
+        const picture = await frameAt(this.ffmpegPath, this.store.located(segment), at * 1000, this.privacyMask(cameraId), {
+          width: overview ? 640 : 896,
+          timeoutMs: Math.min(remaining, 6_000),
+        }).catch(() => {
+          failures++;
+          return undefined;
+        });
+        if (!picture?.length || bytes + picture.length > 2_500_000) continue;
+        pictures.set(at, picture);
+        bytes += picture.length;
+      }
+      if (failures) this.logger.warn(`Video review of ${cameraId}: failed to decode ${failures} of ${times.length} samples`);
+      return pictures;
+    } finally {
+      this.reviewing = false;
+    }
+  }
 
   public async searchEventsByText(text: string, limit = 50, threshold = 0, language?: string): Promise<ClipSearchResult[]> {
     await this.ready;

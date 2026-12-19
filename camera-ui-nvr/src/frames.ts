@@ -100,38 +100,47 @@ export async function frameAt(
   segment: Pick<SegmentRow, 'path' | 'start_us' | 'end_us' | 'keyframes'>,
   atUs: number,
   mask?: string,
+  review?: { width: number; timeoutMs: number },
 ): Promise<Uint8Array | undefined> {
   const target = Math.max(segment.start_us, Math.min(atUs, segment.end_us - FILE_END_US));
   const before = keyframeAtOrBefore(segment, target);
   const far = before !== undefined && target - before.tsUs > FRAME_REACH_US;
+  // A later keyframe could be on the other side of the action or outside the requested interval.
+  if (review && far) return undefined;
   const after = far ? parseKeyframes(segment.keyframes).find((kf) => kf.tsUs > target) : undefined;
   const from = far ? (after && after.tsUs - target <= FRAME_REACH_US ? after : undefined) : before;
   if (!from) return undefined;
   const seek = seekOf(segment, from);
   const skip = far ? 0 : skipTo(segment, seek, target);
-  const jpeg = await capture(ffmpegPath, [
-    '-hide_banner',
-    '-loglevel',
-    'error',
-    '-noaccurate_seek',
-    ...(far ? ['-skip_frame', 'nokey'] : []),
-    '-ss',
-    seek.toFixed(3),
-    '-i',
-    segment.path,
-    ...(skip > 0 ? ['-ss', skip.toFixed(3)] : []),
-    '-frames:v',
-    '1',
-    '-vf',
-    masked(mask, `scale='min(${FRAME_MAX_WIDTH},iw)':-2`),
-    '-f',
-    'image2pipe',
-    '-c:v',
-    'mjpeg',
-    '-q:v',
-    '3',
-    'pipe:1',
-  ]).catch((error: Error) => {
+  const jpeg = await capture(
+    ffmpegPath,
+    [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      ...(review ? ['-threads', '2', '-filter_threads', '1'] : []),
+      '-noaccurate_seek',
+      ...(far ? ['-skip_frame', 'nokey'] : []),
+      '-ss',
+      seek.toFixed(3),
+      '-i',
+      segment.path,
+      ...(skip > 0 ? ['-ss', skip.toFixed(3)] : []),
+      '-frames:v',
+      '1',
+      '-vf',
+      masked(mask, `scale='min(${review?.width ?? FRAME_MAX_WIDTH},iw)':-2`),
+      '-f',
+      'image2pipe',
+      '-c:v',
+      'mjpeg',
+      '-q:v',
+      '3',
+      'pipe:1',
+    ],
+    undefined,
+    review?.timeoutMs,
+  ).catch((error: Error) => {
     // a time past the frames of the file (it ends early): no picture there, not a failure of the search
     if (/Nothing was written|no packets|Output file is empty/i.test(error.message)) return Buffer.alloc(0);
     throw error;

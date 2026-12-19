@@ -1,3 +1,8 @@
+## [0.25.12]
+
+- Der Assistent kann Objekte und Handlungen anhand mehrerer Bilder aus der Aufzeichnung prüfen, auch ohne passende Erkennung. Er berücksichtigt Aufzeichnungslücken.
+- Die Suche nach einer Beschreibung lässt sich auf eine Kamera und einen Zeitraum eingrenzen.
+
 ## [0.25.11]
 
 - Beim Archivabgleich prüft der Rekorder Größe und Datum nur für Dateien ohne Datenbankeintrag. Den Umfang großer Archive berechnet er während der Aufnahme in kleinen Schritten.

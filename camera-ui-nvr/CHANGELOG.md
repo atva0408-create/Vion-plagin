@@ -1,3 +1,8 @@
+## [0.25.12]
+
+- The assistant can review sequences of recorded frames for objects and actions, including events without a matching detection label. It reports gaps in the recording.
+- You can narrow the assistant’s visual search to a camera and time range.
+
 ## [0.25.11]
 
 - The recorder checks file sizes and dates only for recordings missing from the database. Large archive totals are calculated in small batches while recording continues.

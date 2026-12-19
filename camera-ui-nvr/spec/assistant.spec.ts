@@ -9,6 +9,7 @@ import { join } from 'node:path';
 
 import contract from '../contract.js';
 import { dateIn, normalizePlate, plateKey, startOfDay } from '../src/assistant.js';
+import { inspectionPlan } from '../src/inspection.js';
 import VionNvr from '../src/index.js';
 
 import type { AssistantToolContext } from '@camera.ui/sdk';
@@ -117,6 +118,7 @@ assert.deepEqual(reading.sort(), [
   'attribute_time',
   'event_stats',
   'get_event_image',
+  'inspect_recording',
   'line_counts',
   'list_faces',
   'list_plates',
@@ -237,6 +239,66 @@ assert.match((await call('get_event_image', { eventId: 'nope' })).error ?? '', /
 const search = content<{ count: number; hint?: string }>(await call('search_events_by_text', { text: 'курьер с коробкой' }));
 assert.equal(typeof search.count, 'number');
 assert.match((await call('search_events_by_text', {})).error ?? '', /text/);
+assert.match((await call('search_events_by_text', { text: 'пакет', camera: 'нет' })).error ?? '', /Unknown camera/);
+assert.match((await call('search_events_by_text', { text: 'пакет', from: 'invalid' })).error ?? '', /from/);
+assert.match((await call('search_events_by_text', { text: 'пакет', from: day29.to, to: day29.from })).error ?? '', /after/);
+
+// Inspecting an event of another camera must not return any frames, references or the event details.
+{
+  const review = (input: Record<string, unknown>) => call('inspect_recording', { camera: 'Входная дверь', ...input });
+  const other = await review({ eventId: 'e-29-cat' });
+  assert.match(other.error ?? '', /No such event/);
+  assert.equal(other.images, undefined);
+  assert.equal(other.content, undefined);
+  assert.equal(other.references, undefined);
+  assert.match((await review({ camera: 'Входная' })).error ?? '', /Unknown camera/);
+  assert.match((await review({ mode: 'guess' })).error ?? '', /overview/);
+  assert.match((await review({ from: '2026-09-10', to: day29.to })).error ?? '', /week/);
+  assert.match((await review({ to: 'yesterday' })).error ?? '', /date-time/);
+  assert.match((await review({ eventId: 'e-29-titled', from: day29.to })).error ?? '', /after|interval/);
+  const empty = content<{ recordedSeconds: number; pictures: unknown[]; note: string }>(await review(day29));
+  assert.equal(empty.recordedSeconds, 0);
+  assert.deepEqual(empty.pictures, []);
+  assert.match(empty.note, /No recorded video/);
+}
+
+// The action can happen minutes after an empty preview. No label, object name or AI title is required.
+{
+  const lengths = [96, 31, 371, 33, 46, 44, 59, 32];
+  const events = lengths.map((sec, i) => ({ id: 'visit' + i, startTime: i * 600_000, endTime: i * 600_000 + sec * 1000 }) as RecordedEvent);
+  const runs = events.map((e) => ({ startTime: e.startTime, endTime: e.endTime! }));
+  const plan = inspectionPlan(runs, 0, 5_000_000, [...events].reverse());
+  assert.equal(plan.times.length, 12);
+  assert.equal(new Set(plan.samples.values()).size, 8);
+  assert.deepEqual(
+    plan.times,
+    [...plan.times].sort((a, b) => a - b),
+  );
+  assert.ok(plan.times.every((t) => runs.some((r) => r.startTime <= t && t < r.endTime)));
+  const visit = plan.times.filter((t) => plan.samples.get(t) === 'visit2').map((t) => t - events[2]!.startTime);
+  assert.ok(
+    visit.some((t) => t >= 5000 && t <= 13_000),
+    'entry after the empty preview',
+  );
+  assert.ok(
+    visit.some((t) => t > 130_000),
+    'later state of the same visit',
+  );
+  const detail = inspectionPlan(runs, runs[2]!.startTime, runs[2]!.endTime, []);
+  assert.ok(detail.times.some((t) => t - runs[2]!.startTime >= 120_000 && t - runs[2]!.startTime <= 130_000));
+  const gaps = inspectionPlan(
+    [
+      { startTime: 0, endTime: 5000 },
+      { startTime: 99000, endTime: 105000 },
+    ],
+    1000,
+    103000,
+    [],
+  );
+  assert.equal(gaps.recordedMs, 8000);
+  assert.equal(gaps.intervals, 2);
+  assert.ok(gaps.times.every((t) => t >= 1000 && t < 103000 && (t < 5000 || t >= 99000)));
+}
 
 // ------------------------------------------------------------------ the acting tools through the real recorder
 // an unknown face of e-29-unknown, as the recorder keeps it after detection

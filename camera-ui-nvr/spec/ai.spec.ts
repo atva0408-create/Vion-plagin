@@ -161,6 +161,24 @@ assert.deepEqual(await nvr.searchEventsByText('   '), []);
   // the page's own filters apply before paging: cameras, time (an event overlapping the range is in it, as in the list),
   // the rest of the event filter
   assert.deepEqual((await nvr.searchEventsByTextQuery('white van', { cameraIds: ['cam2'] })).matches.map((m) => m.eventId), ['ev-person']);
+  // The recorder's assistant used to fetch the single top hit on a different camera instead of searching within the camera.
+  {
+    const cameras = (nvr as unknown as { cameras: Map<string, unknown> }).cameras;
+    cameras.set('cam2', { device: { id: 'cam2', name: 'Hall' }, recorders: new Map(), subscriptions: [] });
+    const lookup = async (filters: Record<string, unknown>) => {
+      const reply = await nvr.callAssistantTool(
+        'search_events_by_text',
+        { text: 'white van', limit: 1, ...filters },
+        { userId: 'u1', role: 'admin', language: 'en', timezone: 'Europe/Moscow' },
+      );
+      assert.equal(reply.error, undefined);
+      return (reply.content as { results: { id: string }[] }).results.map((r) => r.id);
+    };
+    assert.deepEqual(await lookup({ camera: 'Hall' }), ['ev-person']);
+    assert.deepEqual(await lookup({ from: '1970-01-01T03:00:06.500', to: '1970-01-01T03:00:09' }), ['ev-person']);
+    assert.deepEqual(await lookup({ camera: 'Hall', to: '1970-01-01T03:00:00.500' }), []);
+    cameras.delete('cam2');
+  }
   assert.deepEqual(await nvr.searchEventsByTextQuery('white van', { cameraIds: [] }), { matches: [], events: [], hasMore: false }, 'no cameras find nothing');
   assert.deepEqual((await nvr.searchEventsByTextQuery('white van', { filter: { startMs: 6_500 } as never })).matches.map((m) => m.eventId), ['ev-person']);
   assert.deepEqual((await nvr.searchEventsByTextQuery('white van', { filter: { types: ['person'] } as never })).matches.map((m) => m.eventId), ['ev-person']);
