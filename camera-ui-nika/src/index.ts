@@ -922,6 +922,10 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     // a silent notification is for a phone's screen; NIKA's own requests to the parents are for the parents' phones,
     // not for the room she asks in: neither is a word to say, and nothing failed
     if (n.silent || !text || (n.tag ?? '').startsWith('nika:')) return answered(deviceIds.map((deviceId) => ({ deviceId, ok: true })));
+    // NVR sends an ai:<eventId> description for every analysed visit. Keep those on screen, even during the day.
+    if (n.tag?.startsWith('ai:') && (n.severity ?? 'info') === 'info') {
+      return answered(deviceIds.map((deviceId) => ({ deviceId, ok: true })));
+    }
     // the server's notices about itself are for the screen of who looks after it, not for the room
     if (SERVER_NOTICES.some((prefix) => (n.tag ?? '').startsWith(prefix))) return answered(deviceIds.map((deviceId) => ({ deviceId, ok: true })));
     // a care alarm reached every connected NIKA as a `care` message already, with what her scenario needs to act on it:

@@ -250,6 +250,12 @@ const deviceId = `nika:${nika.id}`;
   assert.equal(notice.severity, 'warn');
 
   const before = nika.got.length;
+  for (const severity of [undefined, 'info' as never]) {
+    const description = { title: 'Входная дверь: человек в кадре', tag: 'ai:ev-1', data: { eventId: 'ev-1', cameraId: 'door' }, severity };
+    assert.deepEqual(await plugin.sendNotification([deviceId], description), [{ deviceId, ok: true }] as never);
+  }
+  await sleep(50);
+  assert.equal(nika.got.length, before, 'a routine NVR description must not trigger speech');
   assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'banner', silent: true }), [{ deviceId, ok: true }] as never);
   assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'NIKA: нужно ваше разрешение', tag: 'nika:grant:x' }), [{ deviceId, ok: true }] as never);
   // the server's notices about itself (she read «Plugin Update» aloud at home, 2026-12-05): taken, not said
@@ -261,6 +267,8 @@ const deviceId = `nika:${nika.id}`;
   // what happens at home is said: a zone rule of a camera
   assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'Человек у калитки', tag: 'system.zone_rule.alert' }), [{ deviceId, ok: true }] as never);
   await until(() => nika.got.length === before + 1, 'the zone rule said');
+  await plugin.sendNotification([deviceId], { title: 'Тревога', tag: 'ai:ev-alarm', severity: 'critical' as never });
+  await until(() => nika.got.length === before + 2, 'critical alerts still reach NIKA');
 
   await plugin.updateDevice(deviceId, { active: false, name: 'Детская' });
   assert.deepEqual(await plugin.sendNotification([deviceId], { title: 'x' }), [{ deviceId, ok: false, error: 'saying notifications is off for this NIKA' }] as never);
