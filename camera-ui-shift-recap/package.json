@@ -1,7 +1,7 @@
 {
   "displayName": "VION Shift Recap",
   "name": "@vionvision/camera-ui-shift-recap",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Видеообзор смены на выбранных камерах и сравнение с теми же часами предыдущих суток по запросу администратора через Нику.",
   "author": "VION (https://vionvision.tech)",
   "main": "./bundle/dist/index.js",

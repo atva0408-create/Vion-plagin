@@ -8,16 +8,18 @@ const request = { camera: 'Door', date: '2026-12-20', start: '22:00', end: '06:0
 const now = Date.parse('2026-12-21T09:00:00Z');
 const current = { from: '2026-12-20T19:00:00.000Z', to: '2026-12-21T03:00:00.000Z' };
 const prior = { from: '2026-12-19T19:00:00.000Z', to: '2026-12-20T03:00:00.000Z' };
-const details = { profiles: [{ alerts: 1 }], coverage: [{ unrecordedSeconds: 30 }] };
+const details = { profiles: [{ camera: 'Door', alerts: 1 }], coverage: [{ camera: 'Door', unrecordedSeconds: 30 }] };
 const movie = { content: { ...current, ...details }, references: [{ kind: 'download', id: 'one' }] };
 const run = (service, overrides = {}, context = ctx) => service.run(TOOL.name, { ...request, ...overrides }, context, 60, now);
 
 test('one silent movie and only prior totals for an overnight shift', async () => {
   const calls = [];
+  const both = { profiles: [...details.profiles, { camera: 'Lobby' }], coverage: [...details.coverage, { camera: 'Lobby' }] };
+  const video = { ...movie, content: { ...current, ...both } };
   const review = new ShiftReview(async () => ({
     async callAssistantTool(name, input, context) {
       calls.push({ name, input, context });
-      return calls.length === 1 ? movie : { content: { ...prior, ...details, selected: ['private'] } };
+      return calls.length === 1 ? video : { content: { ...prior, ...both, selected: ['private'] } };
     },
   }));
   const result = await run(review, { also: ['Lobby'], unusualOnly: true, seconds: 45, schedule: 'daily' });
@@ -26,8 +28,8 @@ test('one silent movie and only prior totals for an overnight shift', async () =
     { name: 'unusual_events', input: { camera: 'Door', also: ['Lobby'], ...prior }, context: ctx },
   ]);
   assert.deepEqual(result.references, movie.references);
-  assert.deepEqual(result.content.current, movie.content);
-  assert.deepEqual(result.content.comparison, { ...prior, ...details });
+  assert.deepEqual(result.content.current, video.content);
+  assert.deepEqual(result.content.comparison, { ...prior, ...both });
 });
 
 test('compare never exports, video never loads the preceding shift', async () => {
@@ -103,4 +105,54 @@ test('the installed service honours the owner setting even for longer requests',
     assert.deepEqual(reply, movie);
   }
   assert.deepEqual(calls, [30, 20, 30]);
+});
+
+test('a clock change in the preceding shift never discards a valid shift or invents a baseline', async () => {
+  for (const date of ['2026-03-30', '2026-10-26']) {
+    for (const mode of ['video_and_compare', 'compare']) {
+      const calls = [];
+      const review = new ShiftReview(async () => ({ async callAssistantTool(name, input) {
+        calls.push(name);
+        return { ...movie, content: { ...details, from: input.from, to: input.to } };
+      } }));
+      const result = await run(review, { date, start: '02:30', end: '06:00', mode }, { ...ctx, timezone: 'Europe/Berlin' });
+      assert.deepEqual(calls, [mode === 'compare' ? 'unusual_events' : 'smart_recap']);
+      assert.deepEqual(result.content.comparison, { unavailable: true, reason: 'invalid_local_time' });
+      assert.equal(result.content.current.from, shiftWindow(date, '02:30', '06:00', 'Europe/Berlin').from);
+      if (mode === 'video_and_compare') assert.deepEqual(result.references, movie.references);
+    }
+  }
+});
+
+test('reject a repeated interval, missing coverage or camera mismatch without losing the current result', async () => {
+  for (const bad of [current, { profiles: [{ camera: 'Other' }] }, { coverage: [] },
+    { coverage: [{ camera: 'Hall' }] }, { profiles: [null] }, { coverage: [undefined] }]) {
+    const review = new ShiftReview(async () => ({ async callAssistantTool(name) {
+      return name === 'smart_recap' ? movie : { content: { ...prior, ...details, ...bad } };
+    } }));
+    const result = await run(review);
+    assert.deepEqual(result.content.comparison, { ...prior, unavailable: true });
+    assert.deepEqual(result.references, movie.references);
+  }
+});
+
+test('only compare identical camera sets even if the recorder returns another order', async () => {
+  const review = new ShiftReview(async () => ({ async callAssistantTool(name) {
+    const isCurrent = name === 'smart_recap';
+    const rows = (isCurrent ? ['Door', 'Lobby'] : ['Lobby', 'Door']).map(camera => ({ camera }));
+    return { content: { ...(isCurrent ? current : prior), profiles: rows, coverage: rows.toReversed() } };
+  } }));
+  const r = await run(review, { also: ['Lobby'] });
+  assert.equal(r.content.comparison.from, prior.from);
+  assert.equal(r.content.comparison.profiles.length, 2);
+});
+
+test('a synchronous error on a prior query also preserves the video', async () => {
+  const review = new ShiftReview(async () => ({ callAssistantTool(name) {
+    if (name === 'smart_recap') return Promise.resolve(movie);
+    throw new Error('plugin unloaded');
+  } }));
+  const r = await run(review);
+  assert.deepEqual(r.references, movie.references);
+  assert.equal(r.content.comparison.unavailable, true);
 });

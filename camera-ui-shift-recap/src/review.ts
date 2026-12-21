@@ -62,10 +62,44 @@ export function shiftWindow(date: string, start: string, end: string, timezone: 
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
 
-function totals(result: AssistantToolResult) {
+type ShiftWindow = ReturnType<typeof shiftWindow>;
+
+function totals(result: AssistantToolResult, expected: ShiftWindow, count: number) {
   const data = result.content as { profiles?: unknown; coverage?: unknown; from?: string; to?: string } | undefined;
-  if (!data || !Array.isArray(data.profiles) || !Array.isArray(data.coverage)) return undefined;
-  return { from: data.from, to: data.to, profiles: data.profiles, coverage: data.coverage };
+  if (result.error || data?.from !== expected.from || data.to !== expected.to) return;
+  const { profiles, coverage } = data;
+  if (!Array.isArray(profiles) || !Array.isArray(coverage) || profiles.length !== count || coverage.length !== count) return;
+  const names = new Set(profiles.map((row) => row?.camera));
+  const recorded = new Set(coverage.map((row) => row?.camera));
+  if (names.size !== count || recorded.size !== count) return;
+  for (const name of names) if (typeof name !== 'string' || !name.trim() || !recorded.has(name)) return;
+  return { names, summary: { ...expected, profiles, coverage } };
+}
+
+// Failure to resolve the previous local time (DST) or a recorder disconnect must not
+// discard a successful current result. Never retry the movie to get a comparison.
+async function comparePrevious(
+  recorder: Recorder, scope: { camera: string; also: string[] }, ctx: AssistantToolContext,
+  present: AssistantToolResult, current: ShiftWindow, date: string, start: string, end: string,
+) {
+  let previous;
+  try {
+    previous = shiftWindow(date, start, end, ctx.timezone, true);
+  } catch {
+    return { unavailable: true, reason: 'invalid_local_time' };
+  }
+  const unavailable = { ...previous, unavailable: true };
+  const count = 1 + scope.also.length;
+  const actual = totals(present, current, count);
+  if (!actual) return unavailable;
+  try {
+    const result = await recorder.callAssistantTool('unusual_events', { ...scope, ...previous }, ctx);
+    const prior = totals(result, previous, count);
+    if (!prior || [...actual.names].some((name) => !prior.names.has(name))) return unavailable;
+    return prior.summary;
+  } catch {
+    return unavailable;
+  }
 }
 
 export class ShiftReview {
@@ -85,10 +119,9 @@ export class ShiftReview {
     if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 15 || seconds > 120 || typeof unusualOnly !== 'boolean')
       return { error: 'Choose 15 to 120 seconds and a boolean unusualOnly.' };
     if (typeof date !== 'string' || typeof start !== 'string' || typeof end !== 'string') return { error: 'Specify a start date and both local times.' };
-    let current, previous;
+    let current;
     try {
       current = shiftWindow(date, start, end, ctx.timezone);
-      if (mode !== 'video') previous = shiftWindow(date, start, end, ctx.timezone, true);
     } catch {
       return { error: 'Invalid or ambiguous local date, time or timezone. Check both shift boundaries and daylight saving time.' };
     }
@@ -102,16 +135,15 @@ export class ShiftReview {
       const present = mode === 'compare'
         ? await recorder.callAssistantTool('unusual_events', { ...scope, ...current }, ctx)
         : await recorder.callAssistantTool('smart_recap', { ...scope, ...current, seconds: Math.min(duration, seconds), unusualOnly }, ctx);
-      if (present.error || !previous) return present;
-      // Do not lose a successful movie or generate a second one if the older window is unavailable.
-      const prior = await recorder.callAssistantTool('unusual_events', { ...scope, ...previous }, ctx).catch(() => undefined);
-      const baseline = prior && !prior.error ? totals(prior) : undefined;
+      if (present.error || mode === 'video') return present;
+      const comparison = await comparePrevious(recorder, scope, ctx, present, current, date, start, end);
       return {
         ...present,
         content: {
           current: present.content,
-          comparison: baseline ?? { ...previous, unavailable: true },
+          comparison,
           guidance: 'Compare per-camera reviewed, unusualCount and alerts. Mention unrecordedSeconds, partial results and short baselines. ' +
+            'If comparison.unavailable is true, report only the current shift and say no comparison is available. ' +
             'Do not treat gaps as zero activity or infer cause. Only link the actual video returned for the requested shift.',
         },
       };
