@@ -25,9 +25,16 @@ const FRAME_MAX_WIDTH = 1280;
 const FFMPEG_TIMEOUT_MS = 120_000;
 
 /** Runs ffmpeg and gives what it wrote; `input` is written to it first. Killed past `timeoutMs`. */
-export function capture(bin: string, args: string[], input?: Uint8Array, timeoutMs = FFMPEG_TIMEOUT_MS, started?: (child: ChildProcess) => void): Promise<Buffer> {
+export function capture(
+  bin: string,
+  args: string[],
+  input?: Uint8Array,
+  timeoutMs = FFMPEG_TIMEOUT_MS,
+  started?: (child: ChildProcess) => void,
+  cwd?: string,
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const proc = spawn(bin, args, { stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    const proc = spawn(bin, args, { cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     started?.(proc);
     const out: Buffer[] = [];
     let stderr = '';
@@ -83,7 +90,7 @@ export const FRAME_REACH_US = 30_000_000;
  * as the picture of the keyframe after it (1-2 s late on most cameras; minutes, or nothing past the last keyframe of
  * a file, on one that sends keyframes rarely).
  */
-function seekOf(segment: Pick<SegmentRow, 'start_us'>, keyframe: Keyframe): number {
+export function seekOf(segment: Pick<SegmentRow, 'start_us'>, keyframe: Keyframe): number {
   return Number(((keyframe.tsUs - segment.start_us) / 1e6 + KEYFRAME_PAST_S).toFixed(3));
 }
 

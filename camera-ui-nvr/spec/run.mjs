@@ -28,6 +28,7 @@ const tests = [
   'filters',
   'levels',
   'assistant',
+  'insights',
   'attributes',
   'event-stats',
   'line-counts',

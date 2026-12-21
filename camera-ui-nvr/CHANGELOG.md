@@ -1,3 +1,8 @@
+## [0.25.13]
+
+- Administrators can ask the assistant for a silent MP4 of selected events from up to three cameras over seven days. The video shows the camera and local time.
+- The assistant explains unusual events using each camera’s earlier history. You can save, review, compare and forget an object’s last confirmed location.
+
 ## [0.25.12]
 
 - The assistant can review sequences of recorded frames for objects and actions, including events without a matching detection label. It reports gaps in the recording.

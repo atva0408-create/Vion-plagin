@@ -108,7 +108,7 @@ for (const t of nvr.assistantTools()) {
   // an admin's reads: list_faces (the faces of every camera, as on the Faces page) and person_route (where someone went
   // on every camera, as the people search the page gives admins only)
   if (t.approval) assert.ok(t.adminOnly, `${t.name}: a change is an admin's`);
-  else assert.equal(!!t.adminOnly, ['list_faces', 'person_route'].includes(t.name), `${t.name}: adminOnly`);
+  else assert.equal(!!t.adminOnly, ['list_faces', 'person_route', 'smart_recap', 'unusual_events', 'object_memory'].includes(t.name), `${t.name}: adminOnly`);
 }
 const reading = nvr
   .assistantTools()
@@ -124,13 +124,16 @@ assert.deepEqual(reading.sort(), [
   'list_plates',
   'marked_thing',
   'object_gone',
+  'object_memory',
   'person_route',
   'place_history',
   'query_events',
   'recording_health',
   'search_events_by_text',
+  'smart_recap',
   'storage_forecast',
   'summarize_day',
+  'unusual_events',
 ]);
 
 // ------------------------------------------------------------------ query_events

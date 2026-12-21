@@ -13,6 +13,10 @@ import { FaceStore } from './faces.js';
 import { matchesEvent } from './filter.js';
 import { colourOfPicture, cropOfPicture, frameAt, lookOf, patchesOf, patchOfPicture, rgbPatchOfPicture } from './frames.js';
 import { NIGHT_COLOUR, NO_FINDER, whenGone, widened } from './gone.js';
+import { reviewEvents } from './insights.js';
+import type { Highlight } from './insights.js';
+import { makeRecap } from './recap.js';
+import type { Recap } from './recap.js';
 import { insidePicture, placeHistory } from './place.js';
 import { privacyFilter } from './privacy.js';
 import { probeCodec } from './media/codec.js';
@@ -401,6 +405,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /** one search for a thing's going at a time (objectGone) */
   private goneChain: Promise<unknown> = Promise.resolve();
   private reviewing = false;
+  private analyzingArchive = false;
   /**
    * Up to when the traces of each camera were cleared behind its oldest video: a pass reads the events from there on.
    * Kept in the database: kept in memory only, each start read every old event of each camera on a cold disk (1 818 on
@@ -3571,7 +3576,49 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   public async callAssistantTool(name: string, input: Record<string, unknown>, ctx: AssistantToolContext): Promise<AssistantToolResult> {
     await this.ready;
-    return callAssistantTool(this.assistantHost(), name, input ?? {}, ctx);
+    const analysis = name === 'smart_recap' || name === 'unusual_events';
+    if (analysis && this.analyzingArchive) return { error: 'Another archive analysis is running. Please try again later.' };
+    if (analysis) this.analyzingArchive = true;
+    try {
+      return await callAssistantTool(this.assistantHost(), name, input ?? {}, ctx);
+    } finally {
+      if (analysis) this.analyzingArchive = false;
+    }
+  }
+
+  private async smartRecap(matches: Highlight[], seconds: number, timezone: string): Promise<Recap | 'busy'> {
+    if (this.reviewing || this.paused || this.exporting.size) return 'busy';
+    const outDir = join(this.dataDir, 'exports', randomUUID());
+    this.reviewing = true;
+    this.exporting.add(outDir);
+    try {
+      const result = await makeRecap({
+        dir: outDir,
+        ffmpegPath: this.ffmpegPath,
+        available: (id) => !this.paused && this.cameras.has(id),
+        mask: (id) => this.privacyMask(id),
+        segment: (event) => {
+          const row = this.store.segmentAt(event.cameraId, this.primaryRole(event.cameraId), event.anchor * 1000);
+          return row && this.store.located(row);
+        },
+      }, matches, seconds, timezone);
+      if (!result.clips.length) {
+        await this.removeExportDir(outDir);
+        return result;
+      }
+      const filename = 'vion-recap-' + result.clips[0].event.date + '.mp4';
+      const { token, url } = await this.api.downloadManager.createDownload({
+        filePath: join(outDir, 'recap.mp4'), filename, mimeType: 'video/mp4', ttlMs: 3 * 3600_000, cleanup: 'on-expiry',
+      });
+      return { ...result, download: { token, url, filename } };
+    } catch (error) {
+      await this.removeExportDir(outDir);
+      this.logger.warn('Smart Recap: ' + (error as Error).message);
+      return { clips: [], skipped: matches.length, timedOut: false };
+    } finally {
+      this.exporting.delete(outDir);
+      this.reviewing = false;
+    }
   }
 
   private assistantHost(): AssistantHost {
@@ -3583,6 +3630,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       return attributes.counts;
     };
     return {
+      memory: { meta: (key) => this.store.meta(key), setMeta: (key, value) => this.store.setMeta(key, value), ffmpegPath: this.ffmpegPath },
+      archiveTimes: (id, from, to) => this.store.archiveTimes(id, this.primaryRole(id), from, to),
+      review: async (query) => {
+        const reader = this.store.archiveReader();
+        try {
+          return await reviewEvents(reader, query);
+        } finally {
+          reader.close();
+        }
+      },
+      recap: (matches, seconds, timezone) => this.smartRecap(matches, seconds, timezone),
       events: (cameraIds, opts, limit) => this.queryEvents(cameraIds, opts, limit, STATS_SCAN_ROWS),
       scan: (cameraIds, opts, visit, maxRows) => this.scanEvents(cameraIds, opts, visit, maxRows),
       personRoute: (query, opts) => this.personRoute(query, opts),

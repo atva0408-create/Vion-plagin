@@ -223,6 +223,28 @@ export class Store {
     return this.db;
   }
 
+  /** A separate WAL reader lets the recorder write between batches of a long assistant query. */
+  public archiveReader(): DatabaseSync {
+    return new DatabaseSync(this.path, { readOnly: true });
+  }
+
+  /** Index only. Loading a week of keyframe lists here can stall recording for seconds on an HDD. */
+  public archiveTimes(cameraId: string, role: string, from: number, to: number): { startTime: number; endTime: number }[] {
+    const rows = this.db
+      .prepare(`SELECT start_us,end_us FROM segments INDEXED BY segments_camera_span WHERE ${streamFrom} AND start_us < ? ORDER BY start_us`)
+      .iterate(cameraId, role, from * 1000, to * 1000) as Iterable<{ start_us: number; end_us: number }>;
+    const spans: { startTime: number; endTime: number }[] = [];
+    for (const row of rows) {
+      const startTime = Math.max(from, Math.round(row.start_us / 1000));
+      const endTime = Math.min(to, Math.round(row.end_us / 1000));
+      if (endTime <= startTime) continue;
+      const last = spans.at(-1);
+      if (last && last.endTime >= startTime) last.endTime = Math.max(last.endTime, endTime);
+      else spans.push({ startTime, endTime });
+    }
+    return spans;
+  }
+
   // --- crossings of the lines ---
 
   public addCrossings(rows: StoredCrossing[]): void {

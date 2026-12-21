@@ -1,3 +1,8 @@
+## [0.25.13]
+
+- Administratoren können einen stummen MP4-Rückblick für bis zu drei Kameras und sieben Tage anfordern. Das Video zeigt Kameranamen und Ortszeit.
+- Der Assistent erklärt Auffälligkeiten anhand früherer Ereignisse je Kamera. Sie können den letzten bestätigten Ort eines Gegenstands speichern, mit einer neuen Aufnahme vergleichen und löschen.
+
 ## [0.25.12]
 
 - Der Assistent kann Objekte und Handlungen anhand mehrerer Bilder aus der Aufzeichnung prüfen, auch ohne passende Erkennung. Er berücksichtigt Aufzeichnungslücken.

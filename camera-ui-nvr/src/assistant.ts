@@ -9,6 +9,11 @@
 // i18n-skip-file: the descriptions below are read by the model, not shown in the interface.
 
 import { inspectionPlan, OVERVIEW_EVENTS } from './inspection.js';
+import { INSIGHT_TOOLS, insightResult } from './insight-tools.js';
+import type { Highlight, ReviewWindow, reviewEvents } from './insights.js';
+import { objectMemory } from './object-memory.js';
+import type { MemoryStore } from './object-memory.js';
+import type { Recap } from './recap.js';
 import type { AssistantToolContext, AssistantToolImage, AssistantToolReference, AssistantToolResult, AssistantToolSpec } from '@camera.ui/sdk';
 import type { FaceProfile } from './faces.js';
 import type { GoneAnswer, Place } from './gone.js';
@@ -40,6 +45,10 @@ export interface UnknownSighting {
 
 /** What the tools need from the NVR; kept narrow so they are testable without a running plugin. */
 export interface AssistantHost {
+  review?(query: ReviewWindow): ReturnType<typeof reviewEvents>;
+  archiveTimes?(id: string, from: number, to: number): RecordingSegment[];
+  recap?(matches: Highlight[], seconds: number, timezone: string): Promise<Recap | 'busy'>;
+  memory?: MemoryStore;
   events(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number): Promise<{ events: RecordedEvent[]; hasMore: boolean }>;
   /**
    * Every event of a range through the same filters, newest first, one at a time and not kept; stops after `maxRows`
@@ -161,6 +170,7 @@ const HOUR_MS = 3600_000;
 const LEVELS: readonly EventLevel[] = ['green', 'yellow', 'red'];
 
 export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
+  ...INSIGHT_TOOLS,
   {
     name: 'query_events',
     description:
@@ -608,6 +618,34 @@ type Input = Record<string, unknown>;
 const ACTING_TOOLS = new Set(ASSISTANT_TOOLS.filter((tool) => tool.approval).map((tool) => tool.name));
 
 export async function callAssistantTool(host: AssistantHost, name: string, input: Input, ctx: AssistantToolContext): Promise<AssistantToolResult> {
+  if (INSIGHT_TOOLS.some((tool) => tool.name === name)) {
+    if (ctx.role !== 'admin' && ctx.role !== 'master') return { error: 'Only an administrator can do this.' };
+    if (name !== 'smart_recap' && name !== 'unusual_events') return objectMemory(host, name, input, ctx, parseTime(input.time, ctx.timezone));
+    const days = input.days === undefined ? 1 : input.days;
+    const seconds = input.seconds === undefined ? 120 : input.seconds;
+    if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 7 || (input.days !== undefined && input.from !== undefined))
+      return { error: 'Give either days (1 to 7) or from.' };
+    if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 15 || seconds > 120) return { error: 'Give 15 to 120 seconds.' };
+    if (input.unusualOnly !== undefined && typeof input.unusualOnly !== 'boolean') return { error: 'unusualOnly must be a boolean.' };
+    const timezone = safeZone(ctx.timezone);
+    const range = timeRange(input, days * DAY_MS, timezone);
+    if ('error' in range) return range;
+    const { from } = range;
+    const to = Math.min(range.to, Date.now());
+    if (!Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(to) || to <= from || to - from > 7 * DAY_MS)
+      return { error: 'Choose a past interval of up to seven days.' };
+    const also = input.also === undefined ? [] : input.also;
+    if (!Array.isArray(also) || also.length > 2) return { error: 'Choose up to two additional cameras.' };
+    const cameras: ReviewWindow['cameras'] = [];
+    for (const value of [input.camera, ...also]) {
+      const exact = typeof value === 'string' ? value.trim().toLowerCase() : '';
+      const matches = host.cameras().filter((c) => c.id === value || c.name.toLowerCase() === exact);
+      if (!exact || matches.length !== 1) return { error: 'Give a unique, exact camera name or id.' };
+      if (!cameras.some((camera) => camera.id === matches[0].id)) cameras.push(matches[0]);
+    }
+    const unusualOnly = name === 'unusual_events' || input.unusualOnly === true;
+    return insightResult(host, { cameras, from, to, timezone, unusualOnly }, name === 'smart_recap' ? seconds : undefined, ctx);
+  }
   switch (name) {
     case 'query_events':
       return queryEvents(host, input, ctx);
