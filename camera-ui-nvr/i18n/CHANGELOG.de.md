@@ -1,3 +1,7 @@
+## [0.25.19]
+
+- Bei hoher Auslastung vergleicht Nika Ereignisse mit einer Stichprobe aus dem gesamten verfügbaren Zeitraum. Der Bericht enthält die Stichprobengröße und die Zahl der geeigneten Ereignisse. Genau 4.096 Ereignisse gelten als vollständig.
+
 ## [0.25.18]
 
 - Tagesberichte zeigen die Aufnahmedauer und Lücken jeder Kamera. Fehlt die Videodatei oder wurde sie gekürzt, erstellt der freie Rekorder sie aus dem verfügbaren Archiv neu. Nika erkennt die Schaltfläche zum Herunterladen.

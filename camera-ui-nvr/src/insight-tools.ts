@@ -92,6 +92,7 @@ export const INSIGHT_TOOLS: AssistantToolSpec[] = [
     timeoutMs: 60_000,
     description:
       'What was unusual on a camera? Compare movement start and end, track duration, types, hours and event length with prior days. ' +
+      'If baselineSampled, disclose baselineEvents of baselinePopulation historical events were sampled. ' +
       'Use profile totals for counts, never count only selected samples. No shell command required. Explain gaps. Do not infer identity or wrongdoing.',
     inputSchema: { type: 'object', properties: windowProperties, required: ['camera'] },
   },

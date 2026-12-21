@@ -98,27 +98,87 @@ function priorityFor(history: Observation[], feedback: Rating[]) {
   };
 }
 
-async function observations(db: DatabaseSync, camera: ReviewWindow['cameras'][number], from: number, to: number, timezone: string, deadline: number) {
-  const local = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
-  const page = db.prepare(
-    `SELECT rowid AS cursor,id,start_ms,end_ms,favorite,
-      CASE WHEN length(CAST(data AS BLOB)) <= 2097152 AND json_valid(data)
-      THEN json_extract(data,'$.types','$.level','$.thumbnailAt','$.segments[0].firstSeen',
-        '$.segments[0].detections','$.segments[1].detections','$.segments[2].detections') END AS info
-      FROM events INDEXED BY events_camera_time WHERE camera_id=? AND start_ms>=? AND start_ms<=? AND (start_ms,rowid)<(?,?)
-      AND state='ended' AND end_ms>start_ms AND end_ms<=? ORDER BY start_ms DESC,rowid DESC LIMIT ?`,
-  );
+const MAX_OBSERVATIONS = 4096;
+const MAX_HISTORY_KEYS = MAX_OBSERVATIONS * 16;
+const WINDOW_WHERE = `camera_id=? AND start_ms>=? AND start_ms<=? AND (start_ms,rowid)<(?,?)
+  AND state='ended' AND end_ms>start_ms AND end_ms<=?`;
+const INDEXED = 'FROM events INDEXED BY events_camera_time';
+const KEY_ORDER = 'ORDER BY start_ms DESC,rowid DESC';
+
+type HistorySample = { keys: number[]; population: number } | 'incomplete' | undefined;
+
+// Only busy cameras need sampling. Look ahead using the covering index before loading any event JSON.
+async function historySample(db: DatabaseSync, id: string, from: number, to: number, deadline: number): Promise<HistorySample> {
+  if (Date.now() >= deadline) return 'incomplete';
+  const more = db.prepare(`SELECT 1 ${INDEXED} WHERE camera_id=? AND start_ms>=? AND start_ms<? LIMIT 1 OFFSET ?`);
+  if (!more.get(id, from, to, MAX_OBSERVATIONS)) return;
+
+  const page = db.prepare(`SELECT rowid AS cursor,start_ms ${INDEXED} WHERE ${WINDOW_WHERE} ${KEY_ORDER} LIMIT ?`);
+  const keys: number[] = [];
   let before = to;
   let cursor = 0;
-  let skipped = 0;
+  while (Date.now() < deadline) {
+    const rows = page.all(id, from, before, before, cursor, to, PAGE * 4);
+    for (const row of rows) {
+      cursor = Number(row.cursor);
+      before = Number(row.start_ms);
+      keys.push(cursor);
+    }
+    if (keys.length > MAX_HISTORY_KEYS) return 'incomplete';
+    if (rows.length === PAGE * 4) {
+      await yieldToRecorder();
+      continue;
+    }
+    if (keys.length <= MAX_OBSERVATIONS) return;
+
+    // One deterministic pick per disjoint, equally populated stratum. Vary the offset
+    // so alternating event types do not always land on the same side of each pair.
+    const population = keys.length;
+    const sample = Array.from({ length: MAX_OBSERVATIONS }, (_, i) => {
+      const first = Math.floor((i * population) / MAX_OBSERVATIONS);
+      const end = Math.floor(((i + 1) * population) / MAX_OBSERVATIONS);
+      const fraction = (0.5 + i * 0.618033988749895) % 1;
+      return keys[first + Math.floor((end - first) * fraction)];
+    });
+    return { keys: sample, population };
+  }
+  return 'incomplete';
+}
+
+async function observations(
+  db: DatabaseSync, camera: ReviewWindow['cameras'][number], from: number, to: number, timezone: string, deadline: number, baseline = false,
+) {
+  const local = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
   const events: Observation[] = [];
-  for (let scanned = 0; scanned < 4096 && Date.now() < deadline; scanned += PAGE) {
-    const rows = page.iterate(camera.id, from, before, before, cursor, to, PAGE) as unknown as Iterable<Row>;
+  const sample = baseline ? await historySample(db, camera.id, from, to, deadline) : undefined;
+  let skipped = 0;
+  const result = (capped: boolean) => ({
+    events,
+    skipped,
+    capped,
+    sampled: !!sample && sample !== 'incomplete',
+    population: sample && sample !== 'incomplete' ? sample.population : capped ? undefined : events.length + skipped,
+  });
+  if (sample === 'incomplete') return result(true);
+  const fields = `SELECT rowid AS cursor,id,start_ms,end_ms,favorite,
+      CASE WHEN length(CAST(data AS BLOB)) <= 2097152 AND json_valid(data)
+      THEN json_extract(data,'$.types','$.level','$.thumbnailAt','$.segments[0].firstSeen',
+        '$.segments[0].detections','$.segments[1].detections','$.segments[2].detections') END AS info`;
+  const page = db.prepare(sample
+    ? `${fields} FROM events WHERE rowid IN (SELECT value FROM json_each(?)) AND ${WINDOW_WHERE} ${KEY_ORDER}`
+    : `${fields} ${INDEXED} WHERE ${WINDOW_WHERE} ${KEY_ORDER} LIMIT ?`);
+  let before = to;
+  let cursor = 0;
+  for (let scanned = 0; scanned < MAX_OBSERVATIONS && Date.now() < deadline; scanned += PAGE) {
+    const params = [camera.id, from, before, before, cursor, to];
+    const rows = (sample
+      ? page.iterate(JSON.stringify(sample.keys.slice(scanned, scanned + PAGE)), ...params)
+      : page.iterate(...params, PAGE)) as unknown as Iterable<Row>;
     let slice = performance.now() + 12;
     let count = 0;
     for (const row of rows) {
       if (performance.now() >= slice) {
-        if (Date.now() >= deadline) return { events, skipped, capped: true };
+        if (Date.now() >= deadline) return result(true);
         await yieldToRecorder();
         slice = performance.now() + 12;
       }
@@ -155,10 +215,13 @@ async function observations(db: DatabaseSync, camera: ReviewWindow['cameras'][nu
         movement: movementOf(groups, start, end),
       });
     }
-    if (count < PAGE) return { events, skipped, capped: false };
+    if (count < PAGE) return result(!!sample);
     await yieldToRecorder();
   }
-  return { events, skipped, capped: true };
+  if (Date.now() >= deadline) return result(true);
+  if (sample) return result(false);
+  const next = db.prepare(`SELECT 1 ${INDEXED} WHERE ${WINDOW_WHERE} LIMIT 1`);
+  return result(!!next.get(camera.id, from, before, before, cursor, to));
 }
 
 function quantile(sorted: number[], p: number): number {
@@ -170,7 +233,7 @@ export async function reviewEvents(db: DatabaseSync, query: ReviewWindow, deadli
   const matches: Highlight[] = [];
   for (const camera of query.cameras) {
     const current = await observations(db, camera, query.from, query.to, query.timezone, deadline);
-    const prior = await observations(db, camera, query.from - 14 * DAY, query.from, query.timezone, deadline);
+    const prior = await observations(db, camera, query.from - 14 * DAY, query.from, query.timezone, deadline, true);
     const history = prior.events;
     const days = new Set(history.map((e) => e.date)).size;
     const ready = days >= 3 && history.length >= 24 && !prior.capped && !prior.skipped;
@@ -241,6 +304,8 @@ export async function reviewEvents(db: DatabaseSync, query: ReviewWindow, deadli
     profiles.push({
       camera: camera.name,
       baselineEvents: history.length,
+      baselinePopulation: prior.population,
+      baselineSampled: prior.sampled,
       baselineDays: days,
       ready,
       reviewed: current.events.length,

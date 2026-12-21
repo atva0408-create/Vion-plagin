@@ -1,3 +1,7 @@
+## [0.25.19]
+
+- Busy cameras now compare events against a repeatable sample covering the full history window. The report shows the sample size and the number of eligible events. A full window of 4,096 events is handled correctly.
+
 ## [0.25.18]
 
 - Daily reports now show recording coverage for each camera. Missing or truncated report files are rebuilt from available footage when the recorder is free. Nika can tell when a video download button is available.

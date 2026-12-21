@@ -91,6 +91,48 @@ try {
   assert.equal(review.profiles[1].ready, false);
   assert.equal(review.profiles[1].unusualCount, 0);
   assert.deepEqual(review.matches.map((e) => e.id).sort(), ['alert', 'long', 'night', 'rare']);
+  // Low-traffic, exactly-full and high-traffic histories must be distinguished. Repeated timestamps
+  // span multiple pages; a review must not use events that are still open at its start.
+  const baseline = (id: string, deadline?: number) => reviewEvents(store.sql, {
+    cameras: [{ id, name: id }], from, to: from + day, timezone: 'Europe/Moscow', unusualOnly: true,
+  }, deadline);
+  store.sql.exec('BEGIN');
+  for (let i = 0; i < 4096; i++) add('edge' + i, start - (1 + (i % 4)) * day, 'edge');
+  for (let i = 0; i < 8192; i++) add('busy' + i, start - (1 + (i % 14)) * day, 'busy', i % 2 ? 'vehicle' : 'person');
+  add('old', from - 15 * day, 'busy');
+  add('straddles', from - 100, 'busy');
+  add('not-unusual', start, 'busy', 'vehicle');
+  add('unseen', start + 50000, 'busy', 'animal');
+  store.sql.exec('COMMIT');
+  const edge = (await baseline('edge')).profiles[0];
+  assert.equal(edge.baselinePopulation, 4096);
+  assert.equal(edge.baselineSampled, false);
+  assert.ok(edge.ready && !edge.partial);
+  const busy = await baseline('busy');
+  assert.equal(busy.profiles[0].baselinePopulation, 8192);
+  assert.equal(busy.profiles[0].baselineEvents, 4096);
+  assert.equal(busy.profiles[0].baselineDays, 14);
+  assert.ok(busy.profiles[0].baselineSampled && busy.profiles[0].ready && !busy.profiles[0].partial);
+  assert.deepEqual(busy.matches.map((e) => e.id), ['unseen']);
+  assert.deepEqual(await baseline('busy'), busy);
+  const expired = (await baseline('busy', Date.now() - 1)).profiles[0];
+  assert.ok(expired.partial && !expired.ready);
+  // Current observations are not sampled. A full window with one extra row must remain partial.
+  store.sql.exec('BEGIN');
+  for (let i = 0; i < 4097; i++) add('now' + i, start, 'traffic');
+  store.sql.exec('COMMIT');
+  const traffic = (await baseline('traffic')).profiles[0];
+  assert.equal(traffic.reviewed, 4096);
+  assert.ok(traffic.partial && !traffic.ready);
+  // A deliberately oversized history must not be presented as a reliable sample.
+  store.sql.prepare(
+    `WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<65537)
+     INSERT INTO events (id,camera_id,start_ms,end_ms,state,data)
+     SELECT 'overflow-'||i,'overflow',?-(i%10)*86400000,?-(i%10)*86400000+1000,'ended','{}' FROM ids`,
+  ).run(start-day, start-day);
+  const overflow = (await baseline('overflow')).profiles[0];
+  assert.ok(overflow.partial && !overflow.ready && !overflow.baselineSampled);
+  assert.equal(overflow.baselinePopulation, undefined);
   for (const name of ['smart_recap', 'unusual_events', 'remember_object', 'forget_object', 'object_memory']) {
     assert.match((await call(name, args, { ...ctx, role: 'user' })).error ?? '', /administrator/i);
   }
