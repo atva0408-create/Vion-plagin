@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Any
+from typing import Any, TypeGuard
 
 TRAINED_PREFIX = "vion-trained-"
 # the manifest changes a few times a week at most: checking its mtime every few seconds is plenty
@@ -110,8 +110,7 @@ class TrainedModels:
             *(manifest.get("modules") or []),
         ]:
             if _usable(entry) and entry.get("id") == model_id:
-                found: dict[str, Any] = entry
-                return found
+                return entry
         return None
 
     def path(self, name: str) -> str:
@@ -121,7 +120,7 @@ class TrainedModels:
         return str(entry["path"])
 
 
-def _usable(entry: Any) -> bool:
+def _usable(entry: Any) -> TypeGuard[dict[str, Any]]:
     return isinstance(entry, dict) and bool(entry.get("id")) and os.path.isfile(str(entry.get("path", "")))
 
 

@@ -62,6 +62,21 @@ def test_the_plugins_carry_the_same_files():
         ), name
 
 
+def test_lookup_ignores_invalid_entries_before_a_valid_model(tmp_path: Path):
+    valid = model(tmp_path, "wheel")
+    write_manifest(
+        tmp_path,
+        {
+            "detector": None,
+            "attributes": [None, "invalid", {"id": "missing"}],
+            "modules": [False, {}, valid],
+        },
+    )
+    models = trained.TrainedModels(str(tmp_path))
+    assert models.entry("vion-trained-missing") is None
+    assert models.entry("vion-trained-wheel") == valid
+
+
 def test_a_classifier_works_on_the_cameras_of_its_module_and_one_of_before_modules_everywhere(tmp_path: Path):
     write_manifest(
         tmp_path,
