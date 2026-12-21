@@ -8,7 +8,8 @@ export const TOOL: AssistantToolSpec = {
   timeoutMs: 240000,
   description: 'For an explicit shift review («обзор смены»), compare the same local hours with the previous day or prepare one silent MP4. ' +
     'Start date and hours must be given. An end earlier than start means the following morning. Never guess cameras, create a schedule or speak. ' +
-    'Use compare for statistics only. Only request video or comparison when the administrator asked for it. Report gaps.',
+    'Use compare for statistics only. Only request video or comparison when the administrator asked for it. Report gaps. ' +
+    'When video.downloadAttached is true, the MP4 button is already in chat. Never write a URL.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -102,6 +103,24 @@ async function comparePrevious(
   }
 }
 
+// The server sends references to the chat separately. Tell the model what the user
+// can click, but never include the private download URL or ID in the model content.
+function withDelivery(result: AssistantToolResult): AssistantToolResult {
+  const data = result.content as { video?: { created?: boolean } } | undefined;
+  if (result.error || typeof data?.video?.created !== 'boolean') return result;
+  // Match emitReferences in the server, including its limit and local URL allowlist.
+  const downloadAttached = data.video.created && !!result.references?.slice(0, 12).some((ref) =>
+    ref?.kind === 'download' && typeof ref.id === 'string' && /^\/api\/download\/[0-9a-f-]+$/i.test(ref.url ?? ''),
+  );
+  const delivery = downloadAttached
+    ? 'VION has attached the silent MP4 as a download button under this answer. Tell the user to click it. ' +
+    'The URL is intentionally hidden from you. Do not write a link or repeat the export.'
+    : data.video.created
+      ? 'The recorder created a file but no download button was supplied. Do not invent a link.'
+      : 'No video was created. Do not promise a file or a link.';
+  return { ...result, content: { ...data, video: { ...data.video, downloadAttached, delivery } } };
+}
+
 export class ShiftReview {
   private busy = false;
 
@@ -134,7 +153,7 @@ export class ShiftReview {
       const scope = { camera: names[0], also: names.slice(1) };
       const present = mode === 'compare'
         ? await recorder.callAssistantTool('unusual_events', { ...scope, ...current }, ctx)
-        : await recorder.callAssistantTool('smart_recap', { ...scope, ...current, seconds: Math.min(duration, seconds), unusualOnly }, ctx);
+        : withDelivery(await recorder.callAssistantTool('smart_recap', { ...scope, ...current, seconds: Math.min(duration, seconds), unusualOnly }, ctx));
       if (present.error || mode === 'video') return present;
       const comparison = await comparePrevious(recorder, scope, ctx, present, current, date, start, end);
       return {
@@ -144,7 +163,7 @@ export class ShiftReview {
           comparison,
           guidance: 'Compare per-camera reviewed, unusualCount and alerts. Mention unrecordedSeconds, partial results and short baselines. ' +
             'If comparison.unavailable is true, report only the current shift and say no comparison is available. ' +
-            'Do not treat gaps as zero activity or infer cause. Only link the actual video returned for the requested shift.',
+            'Do not treat gaps as zero activity or infer cause. For video, follow current.video.delivery and never write a URL.',
         },
       };
     } catch {
