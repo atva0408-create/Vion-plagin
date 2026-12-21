@@ -1,3 +1,7 @@
+## [0.25.18]
+
+- Daily reports now show recording coverage for each camera. Missing or truncated report files are rebuilt from available footage when the recorder is free. Nika can tell when a video download button is available.
+
 ## [0.25.17]
 
 - Video review prioritizes active portions of a long event. The assistant can also check a single frame when a sequence is unclear.

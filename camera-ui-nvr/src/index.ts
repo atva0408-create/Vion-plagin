@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { ASSISTANT_TOOLS, callAssistantTool } from './assistant.js';
 import { ArchiveSample } from './retention-estimate.js';
 import { DailyRecaps } from './daily-recap.js';
+import { archiveCoverage } from './insight-tools.js';
 import { checkWatch } from './object-memory.js';
 import { EventDescriber } from './describer.js';
 import { checkExternalEvent } from './external.js';
@@ -3630,13 +3631,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         if (this.stopping || this.analyzingArchive) return 'busy';
         this.analyzingArchive = true;
         try {
-          const { profiles, matches } = await this.assistantHost().review!(query);
+          const host = this.assistantHost();
+          const { profiles, matches } = await host.review!(query);
           if (!current() || this.stopping) return 'busy';
           if (profiles.some((p) => p.partial && !p.reviewed)) throw new Error('Review incomplete');
+          const coverage = await archiveCoverage(host, query);
+          if (!current() || this.stopping) return 'busy';
           const reel = matches.length ? await this.smartRecap(matches, seconds, query.timezone, { path, current }) : undefined;
           if (reel === 'busy') return 'busy';
           if (reel && !reel.clips.length) throw new Error('No readable clips');
           return {
+            coverage,
             events: profiles.reduce((n, p) => n + p.reviewed, 0),
             unusual: profiles.reduce((n, p) => n + p.unusualCount, 0),
             alerts: profiles.reduce((n, p) => n + p.alerts, 0),

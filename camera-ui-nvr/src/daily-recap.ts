@@ -1,12 +1,13 @@
 // One local, opt-in schedule for the recorder. No model calls, notifications, or persistent download tokens.
 // i18n-skip-file: the JSON responses below are for the assistant.
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { dateIn, startOfDay } from './assistant.js';
 import type { AssistantToolContext, AssistantToolResult } from '@camera.ui/sdk';
 import type { ReviewWindow } from './insights.js';
+import type { ArchiveCoverage } from './insight-tools.js';
 import type { Store } from './store.js';
 
 const KEY = 'daily-recap.v1';
@@ -22,6 +23,7 @@ export interface DailySummary {
   unusual: number;
   alerts: number;
   incomplete: boolean;
+  coverage?: ArchiveCoverage[];
 }
 
 interface Plan {
@@ -38,6 +40,7 @@ interface Report extends DailySummary {
   from: number;
   to: number;
   file?: string;
+  bytes?: number;
   masks: (string | null)[];
   created: number;
 }
@@ -88,21 +91,34 @@ export class DailyRecaps {
     this.host.store.setMeta(KEY, JSON.stringify(state));
   }
 
+  private run = () => void this.tick(Date.now()).catch(() => this.host.warn('Daily recap check failed'));
+
   start() {
-    if (this.timer) return;
-    const run = () => void this.tick(Date.now()).catch(() => this.host.warn('Daily recap check failed'));
-    this.timer = setInterval(run, 60000);
+    if (this.timer || this.closed) return;
+    this.timer = setInterval(this.run, 60000);
     this.timer.unref?.();
-    void this.cleanup().catch(() => this.host.warn('Daily recap cleanup failed'));
+    // An overdue report (especially at 23:59) should not have to wait for the next local day.
+    void this.cleanup().catch(() => this.host.warn('Daily recap cleanup failed')).then(this.run);
   }
 
   stop() {
     this.closed = true;
     clearInterval(this.timer);
+    this.timer = undefined;
   }
 
   private async discard(file?: string) {
     if (file && DAILY_FILE.test(file)) await rm(join(this.host.root, file), { force: true });
+  }
+
+  private async usable(report: Report): Promise<boolean> {
+    if (!report.file || !DAILY_FILE.test(report.file)) return false;
+    const info = await lstat(join(this.host.root, report.file)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    // Old reports do not store a byte count. Preserve them until normal rotation.
+    return !!info && info.isFile() && info.size > 0 && (report.bytes === undefined || report.bytes === info.size);
   }
 
   private async cleanup() {
@@ -188,6 +204,7 @@ export class DailyRecaps {
       this.changes++;
       this.save({ plan: next });
       await this.discard(state.latest?.file);
+      if (next && this.timer) this.run();
       return { content: change };
     }
     if (!plan) return { content: { enabled: false } };
@@ -207,22 +224,21 @@ export class DailyRecaps {
     const report = state.latest;
     const now = Date.now();
     if (!report || !this.valid(plan, report, now)) return { content: { ...status, reportAvailable: false } };
-    const { file, masks: _masks, ...summary } = report;
+    const { file, bytes: _bytes, masks: _masks, ...summary } = report;
     if (!file || !DAILY_FILE.test(file)) return { content: { ...status, summary, video: false } };
     const path = join(this.host.root, file);
-    const exists = await stat(path).then(
-      (s) => s.isFile() && s.size > 0,
-      () => false,
-    );
-    if (!exists) return { content: { ...status, summary, video: false, reason: 'File no longer available' } };
+    const exists = await this.usable(report).catch(() => false);
+    if (!exists) return { content: { ...status, summary, video: false, reason: 'Movie missing or incomplete. No download available.' } };
     const label = 'vion-daily-' + report.date + '.mp4';
     const ttlMs = Math.min(3 * HOUR, report.created + LIFETIME - now);
     const available = () => !this.closed && this.read().latest?.file === file && this.valid(plan, report, Date.now());
     if (!available()) return { error: 'Report changed. Ask again.' };
     const { token, url } = await this.host.download(path, label, ttlMs);
     if (!available()) return { error: 'Report changed. Ask again.' };
+    if (!token || !/^\/api\/download\/[0-9a-f-]+$/i.test(url))
+      return { content: { ...status, summary, video: true, downloadAttached: false, reason: 'No usable download button was supplied.' } };
     return {
-      content: { ...status, summary, video: true, expiresAtLatest: new Date(now + ttlMs).toISOString() },
+      content: { ...status, summary, video: true, downloadAttached: true, expiresAtLatest: new Date(now + ttlMs).toISOString() },
       references: [
         { kind: 'download', id: token, url, label },
         ...report.selected
@@ -263,7 +279,7 @@ export class DailyRecaps {
     }
     if (wallClock(now, plan.timezone) < plan.at) return;
     const range = previousDay(now, plan.timezone);
-    if (state.latest?.date === range.date || state.invalidated === range.date) return;
+    if (state.invalidated === range.date) return;
     const retry = state.retry?.date === range.date ? state.retry : undefined;
     if ((retry && retry.next > now) || this.host.busy()) return;
     const failed = (reason: string) => {
@@ -273,6 +289,18 @@ export class DailyRecaps {
       this.save({ ...state, retry: { date: range.date, count, next: now + delay * 60000, reason } });
       if (count === 1) this.host.warn('Daily recap: ' + reason);
     };
+    // A previous result with no selected events deliberately has no movie. Only retry
+    // a completed export that has since disappeared or been truncated, under the same plan.
+    if (state.latest?.date === range.date) {
+      if (!state.latest.file) return;
+      try {
+        if (await this.usable(state.latest)) return;
+      } catch {
+        failed('Daily movie could not be checked');
+        return;
+      }
+      if (!current() || this.host.busy()) return;
+    }
     const cameras = this.cameras(plan.ids);
     if (cameras.length !== plan.ids.length) {
       failed('Camera unavailable');
@@ -288,9 +316,10 @@ export class DailyRecaps {
       if (!safe()) return;
       const report = await this.host.render({ ...range, cameras, timezone: plan.timezone, unusualOnly: plan.unusualOnly }, plan.seconds, path, safe);
       if (report === 'busy' || !safe()) return;
-      if (report.selected.length && !(await stat(path)).size) throw new Error('Empty daily movie');
+      const movie = report.selected.length ? await lstat(path) : undefined;
+      if (movie && (!movie.isFile() || !movie.size)) throw new Error('Empty daily movie');
       if (!safe()) return;
-      const latest: Report = { ...range, ...report, created: now, masks, file: report.selected.length ? file : undefined };
+      const latest: Report = { ...range, ...report, created: now, masks, file: movie ? file : undefined, bytes: movie?.size };
       this.save({ plan, latest });
       published = !!latest.file;
     } catch {

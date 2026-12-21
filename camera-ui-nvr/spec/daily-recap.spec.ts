@@ -146,7 +146,7 @@ async function successiveDays() {
     },
     download: async () => {
       issued++;
-      return { token: 'test', url: '/api/download/test' };
+      return { token: 'a0b1', url: '/api/download/a0b1' };
     },
   });
   const first = Date.parse('2026-03-27T06:00:00Z');
@@ -213,3 +213,104 @@ async function successiveDays() {
   }
 }
 await successiveDays();
+
+async function lostMovie() {
+  const dir = mkdtempSync(join(tmpdir(), 'daily-repair-'));
+  const db = new Store(join(dir, 'nvr.db'));
+  let name = '';
+  let calls = 0;
+  let serving = 0;
+  let busy = false;
+  const reports = new DailyRecaps({
+    root: dir,
+    store: db,
+    cameras: () => [{ id: 'cam', name: 'Door' }],
+    mask: () => undefined,
+    busy: () => busy,
+    warn: () => {},
+    render: async (q, _seconds, path) => {
+      name = path;
+      calls++;
+      writeFileSync(path, 'complete test MP4');
+      return {
+        events: 1, alerts: 0, unusual: 1, incomplete: false,
+        selected: [{ id: 'e', cameraId: 'cam', start: q.from + 300, at: q.from + 500, reasons: ['sample'] }],
+      };
+    },
+    download: async () => {
+      serving++;
+      return { token: 'aa55', url: '/api/download/aa55' };
+    },
+  });
+  const latest = async () => (await reports.tool('daily_recap', {}, ctx)).content as {
+    video?: boolean; downloadAttached?: boolean; reason?: string; summary?: { bytes?: number };
+  };
+  try {
+    await reports.tool('set_daily_recap', config, ctx);
+    await reports.tick(now);
+    assert.equal(calls, 1);
+    const first = name;
+    writeFileSync(first, 'x');
+    assert.equal((await latest()).video, false, 'a truncated report must not be offered for download');
+    assert.equal(serving, 0);
+    busy = true;
+    await reports.tick(now);
+    assert.equal(calls, 1);
+    busy = false;
+    await Promise.all([reports.tick(now), reports.tick(now)]);
+    assert.equal(calls, 2);
+    assert.notEqual(name, first);
+    assert.equal(existsSync(first), false);
+    const good = await latest();
+    assert.equal(good.downloadAttached, true);
+    assert.equal(good.summary?.bytes, undefined);
+    assert.ok(!JSON.stringify(good).includes('aa55'));
+    rmSync(name);
+    await reports.tick(now);
+    assert.equal(calls, 3);
+    await reports.tick(now);
+    assert.equal(calls, 3);
+    await reports.invalidate('cam', day.from, day.to);
+    await reports.tick(now);
+    assert.equal(calls, 3, 'a deliberate archive deletion must not be reversed by a repair');
+    assert.ok(!existsSync(name));
+  } finally {
+    reports.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+await lostMovie();
+
+async function checkCoverage() {
+  const { archiveCoverage } = await import('../src/insight-tools.js');
+  const cameras = [{ id: 'empty', name: 'No footage' }, { id: 'some', name: 'Partial' }, { id: 'all', name: 'Full' }];
+  const query = { cameras, timezone: ctx.timezone, from: 10000, to: 20000, unusualOnly: false };
+  const host = {
+    recorded: async () => { throw new Error('index must take priority'); },
+    archiveTimes: (id: string) => {
+      if (id === 'empty') return [];
+      if (id === 'all') return [{ startTime: 8000, endTime: 24000 }];
+      return [
+        { startTime: 8000, endTime: 12000 }, { startTime: 11000, endTime: 14000 },
+        { startTime: 13500, endTime: 13800 }, { startTime: 17000, endTime: 18000 },
+      ];
+    },
+  };
+  assert.deepEqual(await archiveCoverage(host, query), [
+    { camera: 'No footage', recordedSeconds: 0, unrecordedSeconds: 10, longestGapSeconds: 10, hasRecording: false },
+    { camera: 'Partial', recordedSeconds: 5, unrecordedSeconds: 5, longestGapSeconds: 3, hasRecording: true },
+    { camera: 'Full', recordedSeconds: 10, unrecordedSeconds: 0, longestGapSeconds: 0, hasRecording: true },
+  ]);
+  const fallback = { recorded: async () => host.archiveTimes('some').reverse() };
+  const [reordered] = await archiveCoverage(fallback, { ...query, cameras: [cameras[1]] });
+  assert.equal(reordered.recordedSeconds, 5);
+  assert.equal(reordered.longestGapSeconds, 3);
+  for (const [iso, hours] of [['2026-03-30', 23], ['2026-10-26', 25]] as const) {
+    const range = previousDay(Date.parse(iso + 'T09:00:00Z'), berlin);
+    const [gap] = await archiveCoverage(host, { ...query, ...range, timezone: berlin, cameras: [cameras[0]] });
+    assert.equal(gap.unrecordedSeconds, hours * 3600);
+  }
+  console.log('daily-recap: no footage, partial coverage, overlap, full day, unordered fallback and daylight saving time OK');
+}
+await checkCoverage();

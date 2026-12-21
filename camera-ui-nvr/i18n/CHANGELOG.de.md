@@ -1,3 +1,7 @@
+## [0.25.18]
+
+- Tagesberichte zeigen die Aufnahmedauer und Lücken jeder Kamera. Fehlt die Videodatei oder wurde sie gekürzt, erstellt der freie Rekorder sie aus dem verfügbaren Archiv neu. Nika erkennt die Schaltfläche zum Herunterladen.
+
 ## [0.25.17]
 
 - Bei langen Ereignissen werden aktive Abschnitte bevorzugt. Der Assistent kann einzelne Bilder gesondert prüfen.

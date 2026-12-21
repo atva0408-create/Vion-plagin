@@ -82,7 +82,8 @@ export const INSIGHT_TOOLS: AssistantToolSpec[] = [
     adminOnly: true,
     description:
       'Check the automatic video report schedule and fetch the latest daily MP4 for this recorder. State the actual report date, ' +
-      'missing cameras and any gaps. Do not invent a link or claim a report exists when none is available.',
+      'missing cameras and any gaps. A camera with hasRecording=false had no indexed footage, which does not imply no activity. ' +
+      'If downloadAttached is true the silent MP4 button is already under your reply. Never write a URL.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -101,7 +102,7 @@ export const INSIGHT_TOOLS: AssistantToolSpec[] = [
     description:
       'Only on explicit request for a short video or montage, including «покажи за две минуты всё необычное». Make a silent ' +
       'chronological MP4 with timestamps and a download button. Set unusualOnly true for unusual activity. Up to 7 days. ' +
-      'Explain selection and gaps. Do not invent links.',
+      'Explain selection and gaps. If video.downloadAttached is true the MP4 button is under the answer. Never write a URL.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -160,26 +161,53 @@ export const INSIGHT_TOOLS: AssistantToolSpec[] = [
   },
 ];
 
+export interface ArchiveCoverage {
+  camera: string;
+  unrecordedSeconds: number;
+  longestGapSeconds: number;
+  recordedSeconds: number;
+  hasRecording: boolean;
+}
+
+export async function archiveCoverage(host: Pick<AssistantHost, 'archiveTimes' | 'recorded'>, query: ReviewWindow): Promise<ArchiveCoverage[]> {
+  const coverage: ArchiveCoverage[] = [];
+  for (const camera of query.cameras) {
+    const spans = host.archiveTimes?.(camera.id, query.from, query.to) ??
+      (await host.recorded(camera.id, query.from, query.to)).slice().sort((a, b) => a.startTime - b.startTime);
+    let cursor = query.from;
+    let missing = 0;
+    let longest = 0;
+    // The index already merges overlaps in order. Clamp the fallback to the report boundaries as well.
+    for (const span of spans) {
+      if (!Number.isFinite(span.startTime) || !Number.isFinite(span.endTime)) continue;
+      const start = Math.max(query.from, span.startTime);
+      const end = Math.min(query.to, span.endTime);
+      if (end <= start || end <= cursor) continue;
+      const gap = Math.max(0, start - cursor);
+      missing += gap;
+      longest = Math.max(longest, gap);
+      cursor = end;
+    }
+    const tail = query.to - cursor;
+    missing += tail;
+    const recorded = query.to - query.from - missing;
+    coverage.push({
+      camera: camera.name,
+      unrecordedSeconds: Math.round(missing / 1000),
+      longestGapSeconds: Math.round(Math.max(longest, tail) / 1000),
+      recordedSeconds: Math.round(recorded / 1000),
+      hasRecording: recorded > 0,
+    });
+  }
+  return coverage;
+}
+
 export async function insightResult(
   host: AssistantHost, query: ReviewWindow, seconds: number | undefined, ctx: AssistantToolContext, synopsis = false,
 ): Promise<AssistantToolResult> {
   if (!host.review || (seconds && !host.recap)) return { error: 'Archive analysis unavailable.' };
   const { profiles, matches } = await host.review(query);
-  const coverage = [];
-  for (const camera of query.cameras) {
-    let cursor = query.from;
-    let missing = 0;
-    let largest = 0;
-    const spans = host.archiveTimes?.(camera.id, query.from, query.to) ?? (await host.recorded(camera.id, query.from, query.to));
-    for (const span of spans) {
-      const gap = Math.max(0, Math.min(span.startTime, query.to) - cursor);
-      missing += gap;
-      largest = Math.max(largest, gap);
-      cursor = Math.max(cursor, span.endTime);
-    }
-    const tail = Math.max(0, query.to - cursor);
-    coverage.push({ camera: camera.name, unrecordedSeconds: Math.round((missing + tail) / 1000), longestGapSeconds: Math.round(Math.max(largest, tail) / 1000) });
-  }
+  const coverage = await archiveCoverage(host, query);
   let reel: Recap | undefined;
   if (seconds && matches.length && host.recap) {
     const made = await host.recap(matches, synopsis ? 96 : seconds, query.timezone, synopsis ? ctx.language || 'en' : undefined);
@@ -228,6 +256,7 @@ export async function insightResult(
       video: seconds
         ? {
             created: !!reel?.download,
+            downloadAttached: references.some((ref) => ref.kind === 'download' && /^\/api\/download\/[0-9a-f-]+$/i.test(ref.url ?? '')),
             skippedAttempts: reel?.skipped ?? 0,
             timedOut: reel?.timedOut ?? false,
             maximumSeconds: seconds,
