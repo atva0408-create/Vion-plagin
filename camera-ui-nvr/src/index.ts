@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, statfs, writeFile }
 import { dirname, join } from 'node:path';
 
 import { ASSISTANT_TOOLS, callAssistantTool } from './assistant.js';
+import { ArchiveSample } from './retention-estimate.js';
 import { DailyRecaps } from './daily-recap.js';
 import { checkWatch } from './object-memory.js';
 import { EventDescriber } from './describer.js';
@@ -2477,7 +2478,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const GB = 1024 ** 3;
     const s = this.setting;
     const cameras: StorageStats['cameras'] = {};
-    const recorded = await this.store.storageSizes();
+    const sample = new ArchiveSample(Date.now() * 1000);
+    const recorded = await this.store.storageSizes(sample);
     for (const row of recorded) {
       const hours = Math.max(1 / 60, (row.newest - row.oldest) / 3.6e9);
       const managed = this.cameras.get(row.camera_id);
@@ -2489,6 +2491,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         segmentCount: row.count,
         oldestDay,
         newestDay,
+        oldestMs: Math.floor(row.oldest / 1000),
+        newestMs: Math.floor(row.newest / 1000),
         daysCount: Math.max(1, Math.round((new Date(newestDay).getTime() - new Date(oldestDay).getTime()) / 86_400_000) + 1),
         bandwidthMBh: Math.round((row.bytes / 1024 ** 2 / hours) * 10) / 10,
         recordingMode: shownMode(managed?.device),
@@ -2507,7 +2511,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         isRecording: [...managed.recorders.values()].some((r) => r.isRecording),
       };
     }
-    return {
+    const stats: StorageStats = {
+      sampleDays: sample.days,
       diskTotalGB: round2(total / GB),
       diskUsedGB: round2((total - free) / GB),
       diskFreeGB: round2(free / GB),
@@ -2520,6 +2525,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       paused: this.paused,
       cameras,
     };
+    stats.capacity = sample.estimate(stats, s.minFreePercent);
+    return stats;
   }
 
   /** Ends the events still "active" that no update reached for STALE_ACTIVE_MS. */

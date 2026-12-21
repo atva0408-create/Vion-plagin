@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join, posix, relative, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import type { ArchiveSample } from './retention-estimate.js';
 import { inPortions } from './portions.js';
 
 import type { StatementSync } from 'node:sqlite';
@@ -505,7 +506,7 @@ export class Store {
 
   /** One snapshot of the covering index for a large on-disk archive. A separate WAL reader lets
    * the recorder insert and close files between portions without changing the rows under this cursor. */
-  private async readSizes(): Promise<CameraStats[]> {
+  private async readSizes(sample?: ArchiveSample): Promise<CameraStats[]> {
     const reader = new DatabaseSync(this.path, { readOnly: true });
     try {
       const byCamera = new Map<string, CameraStats>();
@@ -513,6 +514,7 @@ export class Store {
       let until = performance.now() + 16;
       let count = 0;
       for (const row of query.iterate() as Iterable<Pick<SegmentRow, 'camera_id' | 'start_us' | 'end_us' | 'bytes'>>) {
+        sample?.add(row.start_us, row.bytes);
         const stats = byCamera.get(row.camera_id);
         if (stats) {
           stats.bytes += row.bytes;
@@ -538,8 +540,14 @@ export class Store {
     return !!this.path && this.path !== ':memory:' && this.largeArchive();
   }
 
-  public async storageSizes(): Promise<CameraStats[]> {
-    return this.canReadSizesInPortions() ? this.readSizes() : this.cameraStats();
+  public async storageSizes(sample?: ArchiveSample): Promise<CameraStats[]> {
+    if (this.canReadSizesInPortions()) return this.readSizes(sample);
+    if (sample) {
+      // At most 512 segments for a small on-disk database. No await between the two reads.
+      const rows = this.db.prepare('SELECT start_us, bytes FROM segments').iterate();
+      for (const row of rows) sample.add(Number(row.start_us), Number(row.bytes));
+    }
+    return this.cameraStats();
   }
 
   public async retentionBytes(): Promise<number> {

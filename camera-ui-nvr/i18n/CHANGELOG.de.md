@@ -1,3 +1,8 @@
+## [0.25.16]
+
+- Die Aufnahmeübersicht schätzt die Archivdauer anhand von bis zu sieben vollen Tagen. Speicherreserve und Archivlimit werden berücksichtigt.
+- Bei der Prüfung einer Handlung kann der Assistent Bilder vor und nach dem Ereignis abrufen. Aufnahmelücken und Bilder außerhalb des Ereignisses sind gesondert gekennzeichnet.
+
 ## [0.25.15]
 
 - Administratoren können Ereignisse bewerten. Übereinstimmende Bewertungen ähnlicher Bewegungen an drei früheren Tagen beeinflussen die Auswahl. Alarme bleiben sichtbar.

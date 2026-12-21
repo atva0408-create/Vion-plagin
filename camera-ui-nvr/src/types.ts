@@ -323,6 +323,19 @@ export interface NvrPlaybackCallbacks {
 }
 
 export interface StorageStats {
+  /** Full rolling days with a known start of the archive. Absent on older recorders. */
+  sampleDays?: number;
+  capacity?: {
+    sampleDays: number;
+    writingGBPerDay: number;
+    reservePercent: number;
+    archiveRoomGB: number;
+    requiredGB: number;
+    shortfallGB: number;
+    daysOfSpace: number;
+    archiveDays: number;
+    limitedBy: 'disk' | 'quota' | 'retention';
+  };
   diskTotalGB: number;
   diskUsedGB: number;
   diskFreeGB: number;
@@ -339,6 +352,8 @@ export interface StorageStats {
       segmentCount: number;
       oldestDay: string;
       newestDay: string;
+      oldestMs?: number;
+      newestMs?: number;
       daysCount: number;
       bandwidthMBh: number;
       recordingMode: string;

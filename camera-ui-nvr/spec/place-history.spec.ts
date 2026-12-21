@@ -199,6 +199,14 @@ const call = async (input: Record<string, unknown>) => nvr.callAssistantTool('pl
   assert.ok(result.references!.every((r) => r.kind === 'camera' && r.cameraId === 'desk' && r.timestamp! >= T + 9000 && r.timestamp! < T + 16_000));
   const byEvent = await review({ eventId: 'taker' });
   assert.equal(byEvent.error, undefined);
+  const expanded = await review({eventId:'taker', contextSeconds: 8, from:iso(T+9000), to:iso(T+16000)});
+  assert.equal(expanded.error,undefined);
+  const evidence = expanded.content as {pictures:{phase:string;eventId?:string;at:string}[];evidence:{before:number;during:number;after:number;missingDuringMs:number}};
+  assert.deepEqual([...new Set(evidence.pictures.map(p => p.phase))],['before','during','after']);
+  assert.ok(evidence.evidence.during>0 && evidence.evidence.missingDuringMs===0);
+  assert.ok(evidence.pictures.every(p=> (p.phase==='during')===(p.eventId==='taker') && Date.parse(p.at)>=T+9000 && Date.parse(p.at)<T+16000));
+  assert.ok(expanded.images!.length<=12 && pixel(expanded.images![0]!.data)<30 && pixel(expanded.images!.at(-1)!.data)>60);
+  assert.match((await review({eventId:'taker',contextSeconds:8,from:iso(T+14_000),to:iso(T+15_000)})).error ?? '',/overlap/);
   assert.ok(pixel(byEvent.images![0]!.data) < 30 && pixel(byEvent.images!.at(-1)!.data) > 60, 'the change inside one event');
   const device = (cameras.get('desk') as { device: { zones?: unknown } }).device;
   device.zones = {

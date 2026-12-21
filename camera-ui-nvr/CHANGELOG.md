@@ -1,3 +1,8 @@
+## [0.25.16]
+
+- The recording overview estimates archive depth from up to seven full 24-hour windows and accounts for free space reserved on disk and the archive quota.
+- When reviewing an action, the assistant can check footage on either side of an event. Missing footage and frames from outside the event are explicitly marked.
+
 ## [0.25.15]
 
 - Administrators can rate a recorded event. Consistent feedback on similar movements across three earlier days adjusts ranking without hiding alerts.

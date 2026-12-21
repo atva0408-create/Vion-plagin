@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 import contract from '../contract.js';
 import { dateIn, normalizePlate, plateKey, startOfDay } from '../src/assistant.js';
-import { inspectionPlan } from '../src/inspection.js';
+import { actionPlan, inspectionPlan } from '../src/inspection.js';
 import VionNvr from '../src/index.js';
 
 import type { AssistantToolContext } from '@camera.ui/sdk';
@@ -252,7 +252,9 @@ assert.match((await call('search_events_by_text', { text: 'пакет', from: da
 // Inspecting an event of another camera must not return any frames, references or the event details.
 {
   const review = (input: Record<string, unknown>) => call('inspect_recording', { camera: 'Входная дверь', ...input });
-  const other = await review({ eventId: 'e-29-cat' });
+  const other = await review({ eventId: 'e-29-cat', contextSeconds: 8 });
+  for (const invalid of [-1, 0.5, '8', 31, null]) assert.match((await review({ eventId: 'e-29-titled', contextSeconds: invalid })).error ?? '', /contextSeconds/);
+  assert.match((await review({ contextSeconds: 8 })).error ?? '', /contextSeconds/);
   assert.match(other.error ?? '', /No such event/);
   assert.equal(other.images, undefined);
   assert.equal(other.content, undefined);
@@ -301,6 +303,15 @@ assert.match((await call('search_events_by_text', { text: 'пакет', from: da
     103000,
     [],
   );
+  const incident = { id: 'target', startTime: 5000, endTime: 99000 } as RecordedEvent;
+  const adjacent = actionPlan([{startTime: 0, endTime: 5000}, {startTime: 99000, endTime: 105000}],1000,103000,incident);
+  assert.equal(adjacent.missingDuringMs, 94000);
+  assert.ok(adjacent.times.length > 0 && adjacent.times.every(t => !adjacent.samples.get(t) && adjacent.phases.get(t)!=='during'));
+  const all = actionPlan([{startTime:0, endTime:105000}],2000,102000,incident);
+  assert.equal(all.times.length,12);
+  assert.equal(all.missingDuringMs,0);
+  assert.deepEqual([...new Set(all.times.map(t => all.phases.get(t)))],['before','during','after']);
+  assert.ok(all.times.every(t => t>=2000 && t<102000 && (all.samples.get(t)==='target')===(t>=5000 && t<99000)));
   assert.equal(gaps.recordedMs, 8000);
   assert.equal(gaps.intervals, 2);
   assert.ok(gaps.times.every((t) => t >= 1000 && t < 103000 && (t < 5000 || t >= 99000)));

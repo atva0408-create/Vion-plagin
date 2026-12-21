@@ -71,3 +71,30 @@ export function inspectionPlan(runs: RecordingSegment[], from: number, to: numbe
   const times = [...samples.keys()].sort((a, b) => a - b);
   return { times, samples, overview, recordedMs: whole.duration, intervals: whole.pieces.length };
 }
+
+/** Extra context is explicit and bounded by the user's time window. Never label an adjacent
+ * clip as the event, even when the entire event is missing or undecodable. */
+export function actionPlan(runs: RecordingSegment[], from: number, to: number, event: RecordedEvent) {
+  const end = event.endTime ?? to;
+  const before = visit(runs, from, Math.min(event.startTime, to));
+  const during = visit(runs, Math.max(event.startTime, from), Math.min(end, to), event.id);
+  const after = visit(runs, Math.max(from, end), to);
+  const whole = visit(runs, from, to);
+  const samples = new Map<number, string | undefined>();
+  const phases = new Map<number, 'before' | 'during' | 'after'>();
+  function add(v: Visit, phase: 'before' | 'during' | 'after', budget: number): void {
+    if (!v.duration) return;
+    const count = Math.min(budget, Math.max(1, Math.floor(v.duration / 250)));
+    for (const offset of offsets(v.duration, count)) {
+      const t = instant(v, offset);
+      samples.set(t, v.eventId);
+      phases.set(t, phase);
+    }
+  }
+  add(before, 'before', 2);
+  add(after, 'after', 2);
+  add(during, 'during', MAX_PICTURES - samples.size);
+  const times = [...samples.keys()].sort((a, b) => a - b);
+  return { times, samples, phases, overview: false, recordedMs: whole.duration, intervals: whole.pieces.length,
+    missingDuringMs: Math.max(0, Math.min(end, to) - Math.max(event.startTime, from) - during.duration) };
+}

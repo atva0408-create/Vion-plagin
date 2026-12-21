@@ -118,3 +118,98 @@ try {
   store.close();
   rmSync(root, { recursive: true, force: true });
 }
+
+// Run separate calendar days against the same SQLite file, including an actual close and reopen.
+async function successiveDays() {
+  const dir = mkdtempSync(join(tmpdir(), 'nvr-daily-days-'));
+  const filename = join(dir, 'nvr.db');
+  let db = new Store(filename);
+  let recording = true;
+  let events = true;
+  let renders = 0;
+  let issued = 0;
+  const opened: string[] = [];
+  const schedule = () => new DailyRecaps({
+    root: dir,
+    store: db,
+    cameras: () => [{ id: 'cam', name: 'Door' }],
+    mask: () => undefined,
+    busy: () => false,
+    warn: () => {},
+    render: async (q, _seconds, path) => {
+      renders++;
+      const summary = { events: events ? 1 : 0, unusual: 0, alerts: 0, incomplete: false };
+      if (!events) return { ...summary, selected: [] };
+      opened.push(path);
+      writeFileSync(path, recording ? 'movie' : '');
+      return { ...summary, selected: [{ id: 'e', cameraId: 'cam', start: q.from, at: q.from, reasons: [] }] };
+    },
+    download: async () => {
+      issued++;
+      return { token: 'test', url: '/api/download/test' };
+    },
+  });
+  const first = Date.parse('2026-03-27T06:00:00Z');
+  const realNow = Date.now;
+  let clock = first;
+  Date.now = () => clock;
+  let reports = schedule();
+  const status = async () => (await reports.tool('daily_recap', {}, ctx)).content as {
+    video?: boolean; lastIssue?: string; summary?: { date: string; events: number };
+  };
+  try {
+    assert.equal((await reports.tool('set_daily_recap', { ...config, at: '09:00' }, ctx)).error, undefined);
+    await reports.tick(clock - 1);
+    assert.equal(renders, 0);
+    await reports.tick(clock);
+    assert.equal((await status()).summary?.date, '2026-03-26');
+    assert.equal(issued, 1);
+    reports.stop();
+    db.close();
+    db = new Store(filename);
+    reports = schedule();
+    await reports.tick(clock);
+    assert.equal(renders, 1);
+    assert.ok(existsSync(opened[0]));
+    clock += 86400000;
+    events = false;
+    await reports.tick(clock);
+    const quiet = await status();
+    assert.equal(quiet.summary?.date, '2026-03-27');
+    assert.equal(quiet.summary?.events, 0);
+    assert.equal(quiet.video, false);
+    assert.equal(issued, 1);
+    assert.ok(!existsSync(opened[0]));
+    clock += 86400000;
+    events = true;
+    recording = false;
+    await reports.tick(clock);
+    assert.ok((await status()).lastIssue);
+    assert.ok(!existsSync(opened[1]));
+    assert.equal(issued, 1);
+    recording = true;
+    await reports.tick(clock + 119999);
+    assert.equal(renders, 3);
+    clock += 120000;
+    await reports.tick(clock);
+    assert.equal(renders, 4);
+    const recovered = await status();
+    assert.equal(recovered.lastIssue, undefined);
+    assert.equal(recovered.video, true);
+    assert.equal(recovered.summary?.date, '2026-03-28');
+    assert.equal(issued, 2);
+    assert.ok(existsSync(opened[2]));
+    clock += 86400000;
+    await reports.tick(clock);
+    assert.equal((await status()).summary?.date, '2026-03-29');
+    assert.ok(!existsSync(opened[2]));
+    assert.equal(renders, 5);
+    console.log('daily-recap: four days, SQLite reopen, no events, empty video, retry, recovery and rotation OK');
+  } finally {
+    Date.now = realNow;
+    reports.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+await successiveDays();

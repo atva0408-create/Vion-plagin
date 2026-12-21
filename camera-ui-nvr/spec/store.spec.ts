@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { ArchiveSample } from '../src/retention-estimate.js';
 import { Store } from '../src/store.js';
 
 import type { RecordedEvent } from '../src/types.js';
@@ -298,7 +299,9 @@ function planOf(store: Store, run: () => unknown, values: number[] = [1]): strin
     store.addSegment(segment('new', 3000, 901));
     inserted = true;
   });
-  assert.deepEqual(await store.storageSizes(), snapshot, 'a concurrent write cannot change an active measurement');
+  const sample = new ArchiveSample(86_400_000_000 + 1001 * 200);
+  assert.deepEqual(await store.storageSizes(sample), snapshot, 'a concurrent write cannot change an active measurement');
+  assert.equal(sample.days, 1, 'the shared WAL snapshot includes the earliest day');
   assert.equal(inserted, true, 'the recorder can write before a large scan finishes');
   assert.equal(await store.retentionBytes(), before + 901, 'a new pass includes the write');
   store.close();

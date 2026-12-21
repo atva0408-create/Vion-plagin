@@ -23,6 +23,7 @@ const tests = [
   'trace-retention',
   'trace-cap',
   'retention',
+  'retention-estimate',
   'backup',
   'orphans',
   'filters',
