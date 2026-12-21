@@ -1,3 +1,16 @@
+## [0.25.15]
+
+- Administrators can rate a recorded event. Consistent feedback on similar movements across three earlier days adjusts ranking without hiding alerts.
+
+- Video Synopsis preview combines motion in separate regions of a fixed camera from two different times. Both regions carry their own colour and timestamp.
+- Reports count unusual directions and prolonged tracks separately across the entire reviewed interval.
+
+## [0.25.14]
+
+- Administrators can schedule a silent local video recap of the previous day and retrieve the latest report in chat.
+- The assistant compares movement paths and duration with earlier days on the same camera. Incident reports align recorded frames from up to three cameras.
+- You can opt in to watching a marked item. Possible matches remain separate from confirmed locations. Recording health checks read the time index.
+
 ## [0.25.13]
 
 - Administrators can ask the assistant for a silent MP4 of selected events from up to three cameras over seven days. The video shows the camera and local time.

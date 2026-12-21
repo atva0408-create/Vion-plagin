@@ -9,7 +9,9 @@
 // i18n-skip-file: the descriptions below are read by the model, not shown in the interface.
 
 import { inspectionPlan, OVERVIEW_EVENTS } from './inspection.js';
+import { incident } from './incident.js';
 import { INSIGHT_TOOLS, insightResult } from './insight-tools.js';
+import type { DailyRecaps } from './daily-recap.js';
 import type { Highlight, ReviewWindow, reviewEvents } from './insights.js';
 import { objectMemory } from './object-memory.js';
 import type { MemoryStore } from './object-memory.js';
@@ -45,9 +47,11 @@ export interface UnknownSighting {
 
 /** What the tools need from the NVR; kept narrow so they are testable without a running plugin. */
 export interface AssistantHost {
+  feedback?(eventId: string, rating: string, preview: boolean): AssistantToolResult;
+  daily?: DailyRecaps['tool'];
   review?(query: ReviewWindow): ReturnType<typeof reviewEvents>;
   archiveTimes?(id: string, from: number, to: number): RecordingSegment[];
-  recap?(matches: Highlight[], seconds: number, timezone: string): Promise<Recap | 'busy'>;
+  recap?(matches: Highlight[], seconds: number, timezone: string, synopsis?: string): Promise<Recap | 'busy'>;
   memory?: MemoryStore;
   events(cameraIds: string[] | undefined, opts: GetEventsOptions, limit: number): Promise<{ events: RecordedEvent[]; hasMore: boolean }>;
   /**
@@ -620,17 +624,26 @@ const ACTING_TOOLS = new Set(ASSISTANT_TOOLS.filter((tool) => tool.approval).map
 export async function callAssistantTool(host: AssistantHost, name: string, input: Input, ctx: AssistantToolContext): Promise<AssistantToolResult> {
   if (INSIGHT_TOOLS.some((tool) => tool.name === name)) {
     if (ctx.role !== 'admin' && ctx.role !== 'master') return { error: 'Only an administrator can do this.' };
-    if (name !== 'smart_recap' && name !== 'unusual_events') return objectMemory(host, name, input, ctx, parseTime(input.time, ctx.timezone));
+    if (name === 'set_daily_recap' || name === 'daily_recap') {
+      return host.daily?.(name, input, ctx) ?? { error: 'Daily reports unavailable.' };
+    }
+    if (name === 'recap_feedback') {
+      if (typeof input.eventId !== 'string' || typeof input.rating !== 'string' || !host.feedback) return { error: 'Give an event id and rating.' };
+      return host.feedback(input.eventId, input.rating, input.__preview === true);
+    }
+    if (!['smart_recap', 'unusual_events', 'incident_report', 'video_synopsis'].includes(name))
+      return objectMemory(host, name, input, ctx, parseTime(input.time, ctx.timezone));
     const days = input.days === undefined ? 1 : input.days;
     const seconds = input.seconds === undefined ? 120 : input.seconds;
-    if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 7 || (input.days !== undefined && input.from !== undefined))
-      return { error: 'Give either days (1 to 7) or from.' };
+    if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 7) return { error: 'Choose 1 to 7 days.' };
     if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 15 || seconds > 120) return { error: 'Give 15 to 120 seconds.' };
     if (input.unusualOnly !== undefined && typeof input.unusualOnly !== 'boolean') return { error: 'unusualOnly must be a boolean.' };
     const timezone = safeZone(ctx.timezone);
     const range = timeRange(input, days * DAY_MS, timezone);
     if ('error' in range) return range;
     const { from } = range;
+    if (input.days !== undefined && input.from !== undefined && Math.abs(range.to - from - days * DAY_MS) > 60_000)
+      return { error: 'The date range conflicts with days. Give one or the other.' };
     const to = Math.min(range.to, Date.now());
     if (!Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(to) || to <= from || to - from > 7 * DAY_MS)
       return { error: 'Choose a past interval of up to seven days.' };
@@ -643,7 +656,18 @@ export async function callAssistantTool(host: AssistantHost, name: string, input
       if (!exact || matches.length !== 1) return { error: 'Give a unique, exact camera name or id.' };
       if (!cameras.some((camera) => camera.id === matches[0].id)) cameras.push(matches[0]);
     }
+    if (name === 'incident_report') {
+      const time = parseTime(input.time, timezone);
+      const radius = input.radius === undefined ? 10 : input.radius;
+      if (!time || !Number.isSafeInteger(time) || time < 0 || time > Date.now()) return { error: 'Give a valid recorded time.' };
+      if (typeof radius !== 'number' || !Number.isInteger(radius) || radius < 3 || radius > 90) return { error: 'Choose a radius of 3-90 seconds.' };
+      return incident(host, cameras, time, radius, { ...ctx, timezone });
+    }
     const unusualOnly = name === 'unusual_events' || input.unusualOnly === true;
+    if (name === 'video_synopsis') {
+      if (cameras.length !== 1) return { error: 'A synopsis requires exactly one fixed camera.' };
+      return insightResult(host, { cameras, from, to, timezone, unusualOnly }, 18, ctx, true);
+    }
     return insightResult(host, { cameras, from, to, timezone, unusualOnly }, name === 'smart_recap' ? seconds : undefined, ctx);
   }
   switch (name) {
@@ -1745,6 +1769,7 @@ async function recordingHealth(host: AssistantHost, input: Input, ctx: Assistant
       to: iso(to),
       timezone: ctx.timezone,
       cameras: rows,
+      coverageBasis: 'Indexed recording intervals and active writers. This does not verify each file can still be decoded.',
       causes: 'Causes come from what the recorder logged since it last started; an older gap has no known cause.',
     },
   };

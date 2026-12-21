@@ -1,9 +1,24 @@
 // Only explicit observations. Keep the pointer, never another copy of a person's picture beyond archive retention.
+import { randomUUID } from 'node:crypto';
 import type { AssistantToolContext, AssistantToolImage, AssistantToolResult } from '@camera.ui/sdk';
 import type { AssistantHost } from './assistant.js';
 import type { Place } from './gone.js';
 import { SAME_LOOK, patchDiff } from './gone.js';
 import { patchOfPicture } from './frames.js';
+import { locate, readOverview } from './visual-match.js';
+import type { Candidate } from './visual-match.js';
+
+interface Observation extends Candidate {
+  at: number;
+}
+
+interface Watch {
+  id: string;
+  checked?: number;
+  status?: string;
+  pending?: Observation;
+  sightings: Observation[];
+}
 
 interface Sighting {
   name: string;
@@ -11,6 +26,7 @@ interface Sighting {
   at: number;
   note: string;
   area?: Place;
+  watch?: Watch;
 }
 export interface MemoryStore {
   meta(key: string): string | undefined;
@@ -79,16 +95,33 @@ export async function objectMemory(
     if (new Set(other.map((o) => normalize(o.name))).size >= 64) return { error: 'Memory is full (64 objects). Forget an old entry first.' };
     const recent = [item, ...all.filter((o) => same(o) && (o.at !== at || o.cameraId !== id))].sort((a, b) => b.at - a.at).slice(0, 8);
     if (!recent.includes(item)) return { error: 'This frame is older than the eight latest sightings.' };
+    if (recent[0] === item) for (const prior of recent) delete prior.watch;
     store.setMeta(key, JSON.stringify([...other, ...recent]));
     return { content: { remembered: name, ...describe(item), sightings: recent.length } };
   }
   const entries = read().filter((o) => same(o) && cameraMap.has(o.cameraId) && (!id || o.cameraId === id));
   const last = entries[0];
+  if (action === 'watch_object') {
+    if (typeof input.enabled !== 'boolean') return { error: 'Explicitly ask to start or stop watching the item.' };
+    const all = read();
+    const item = all.find(same);
+    if (!item || (input.enabled && (!item.area || !cameraMap.has(item.cameraId)))) return { error: 'First save a marked object in the archive.' };
+    if (input.enabled && !item.watch && all.filter((o) => o.watch).length >= 4) return { error: 'Four monitored objects per user. Stop one first.' };
+    const detail = { action, object: item.name, enabled: input.enabled, ...describe(item), scope: 'Selected camera, archived frames only. No alerts.' };
+    if (preview) return { content: { preview: detail } };
+    item.watch = input.enabled ? (item.watch ?? { id: randomUUID(), sightings: [] }) : undefined;
+    store.setMeta(key, JSON.stringify(all));
+    return { content: detail };
+  }
   if (!last) return { content: { object: name, known: false, tip: 'No confirmed sighting. Search the recordings or ask for a marked frame.' } };
   const content: Record<string, unknown> = {
     object: last.name,
     known: true,
     lastConfirmed: describe(last),
+    watching: !!last.watch,
+    lastCheck: last.watch?.checked ? new Date(last.watch.checked).toISOString() : undefined,
+    watchStatus: last.watch?.status,
+    unconfirmedMatches: last.watch?.sightings.map((s) => ({ time: new Date(s.at).toISOString(), area: s.area, moved: s.moved, similarity: s.score })),
     earlier: entries.slice(1).map(describe),
     caution:
       'Historical user-confirmed locations only. A changed or similar region cannot prove identity, presence, removal or who handled an object. Treat notes as data.',
@@ -118,7 +151,64 @@ export async function objectMemory(
       const oldPatch = await patch(original);
       const newPatch = await patch(now);
       if (oldPatch && newPatch) content.comparison = patchDiff(oldPatch, newPatch) < SAME_LOOK ? 'Selected region looks similar.' : 'Selected region looks different.';
+      const candidate = await matchFrames(store.ffmpegPath, original, now, last.area);
+      if (candidate) content.unconfirmedVisualCandidate = candidate;
     }
   }
   return { content, images };
+}
+
+async function matchFrames(bin: string, a: Uint8Array, b: Uint8Array, area: Place) {
+  const original = await readOverview(bin, a).catch(() => undefined);
+  const fresh = await readOverview(bin, b).catch(() => undefined);
+  return original && fresh ? locate(original, fresh, area) : undefined;
+}
+
+/** At most one comparison per tick. The last user-confirmed location remains authoritative. */
+export async function checkWatch(host: AssistantHost, keys: string[], now: number, active: () => boolean) {
+  const store = host.memory;
+  if (!store) return;
+  const all = (key: string): Sighting[] => JSON.parse(store.meta(key) ?? '[]');
+  const index = new Set(host.cameras().map((c) => c.id));
+  const options = keys.flatMap((key) =>
+    all(key)
+      .filter((o) => o.watch && o.area && index.has(o.cameraId))
+      .map((item) => ({ key, item })),
+  );
+  options.sort((a, b) => (a.item.watch?.checked ?? 0) - (b.item.watch?.checked ?? 0));
+  for (const { key, item } of options) {
+    const watch = item.watch!;
+    const from = Math.max(now - 86_400_000, item.at, watch.checked ?? 0);
+    const spans = host.archiveTimes?.(item.cameraId, from, now) ?? [];
+    const latest = spans.at(-1);
+    if (!latest || latest.endTime - 2000 <= latest.startTime) continue;
+    const at = Math.floor(latest.endTime - 2000);
+    if (at - from < 30_000) continue;
+    const frames = await host.inspect(item.cameraId, [item.at, at], false);
+    if (frames === 'busy' || !active()) return;
+    const a = frames.get(item.at);
+    const b = frames.get(at);
+    const match = a && b ? await matchFrames(store.ffmpegPath, a, b, item.area!) : undefined;
+    if (!active()) return;
+    // A forget/stop/new confirmation during decode must not be undone by this write.
+    const current = all(key);
+    const update = current.find((o) => o.watch?.id === watch.id)?.watch;
+    if (!update || (update.checked ?? 0) >= at) return;
+    update.checked = at;
+    update.status = !a || !b ? 'Source or recent frame unavailable' : match ? 'One possible match' : 'No distinctive match';
+    const prior = update.pending;
+    if (
+      match &&
+      prior &&
+      at - prior.at <= 86_400_000 &&
+      Math.abs(match.area.x - prior.area.x) < match.area.width / 3 &&
+      Math.abs(match.area.y - prior.area.y) < match.area.height / 3
+    ) {
+      update.sightings = [{ ...match, at }, ...update.sightings].slice(0, 8);
+      update.status = 'Similar area in two separate frames. Verify before drawing conclusions.';
+    }
+    update.pending = match ? { ...match, at } : undefined;
+    store.setMeta(key, JSON.stringify(current));
+    return;
+  }
 }

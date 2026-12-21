@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { capture, FRAME_REACH_US, seekOf } from './frames.js';
 import { groupKey, shortlist } from './insights.js';
 import { keyframeAtOrBefore } from './reader.js';
+import { combine } from './synopsis.js';
 import type { Highlight } from './insights.js';
 import type { SegmentRow } from './store.js';
 
@@ -17,6 +18,7 @@ export interface Recap {
 interface Source {
   ffmpegPath: string;
   dir: string;
+  synopsis?: string;
   segment: (ev: Highlight) => SegmentRow | undefined;
   mask: (id: string) => string | undefined;
   available: (id: string) => boolean;
@@ -55,7 +57,8 @@ export async function makeRecap(source: Source, matches: Highlight[], seconds: n
       continue;
     }
     const end = Math.min(event.end, segment.end_us / 1000);
-    const at = Math.ceil(Math.max(event.start, segment.start_us / 1000, Math.min(event.anchor - 2000, end - (frames * 1000) / 12)));
+    const seekAt = source.synopsis && event.movement ? event.movement.at - 500 : event.anchor - 2000;
+    const at = Math.ceil(Math.max(event.start, segment.start_us / 1000, Math.min(seekAt, end - (frames * 1000) / 12)));
     const count = Math.min(frames, Math.floor(((end - at) * 12) / 1000));
     const keyframe = keyframeAtOrBefore(segment, at * 1000);
     if (count < 12 || !keyframe || at * 1000 - keyframe.tsUs > FRAME_REACH_US) {
@@ -76,7 +79,7 @@ export async function makeRecap(source: Source, matches: Highlight[], seconds: n
       'pad=960:540:(ow-iw)/2:(oh-ih)/2',
       'setsar=1',
       'format=yuv420p',
-      'drawtext=textfile=stamp.txt:expansion=none:fontsize=21:fontcolor=white:x=16:y=h-th-16:box=1:boxcolor=black@0.75:boxborderw=6',
+      !source.synopsis && 'drawtext=textfile=stamp.txt:expansion=none:fontsize=21:fontcolor=white:x=16:y=h-th-16:box=1:boxcolor=black@0.75:boxborderw=6',
     ]
       .filter(Boolean)
       .join(',');
@@ -133,10 +136,13 @@ export async function makeRecap(source: Source, matches: Highlight[], seconds: n
   }
   if (!parts.length) return { clips: [], skipped, timedOut };
   parts.sort((a, b) => a.at - b.at);
-  await writeFile(join(scratch, 'list.txt'), parts.map((p) => "file '" + p.file + "'").join('\n') + '\n');
+  const montage = source.synopsis ? await combine(parts, scratch, source.synopsis, stamp, ffmpeg, deadline) : undefined;
+  const files = montage?.files ?? parts.map((p) => p.file);
+  if (!files.length) return { clips: [], skipped, timedOut: Date.now() >= deadline - 3000 };
+  await writeFile(join(scratch, 'list.txt'), files.map((name) => "file '" + name + "'").join('\n') + '\n');
   await ffmpeg(['-f', 'concat', '-safe', '1', '-i', 'list.txt', '-map', '0:v:0', '-an', '-c', 'copy', '-movflags', '+faststart', join(dir, 'recap.mp4')], 12_000);
   await rm(scratch, { recursive: true, force: true });
   if (parts.some((p) => !source.available(p.event.cameraId) || source.mask(p.event.cameraId) !== p.mask))
     throw new Error('Camera or privacy settings changed during export');
-  return { clips: parts.map(({ event, at }) => ({ event, at })), skipped, timedOut };
+  return { clips: (montage?.shown ?? parts).map(({ event, at }) => ({ event, at })), skipped, timedOut };
 }

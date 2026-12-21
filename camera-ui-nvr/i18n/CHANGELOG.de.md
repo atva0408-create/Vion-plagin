@@ -1,3 +1,16 @@
+## [0.25.15]
+
+- Administratoren können Ereignisse bewerten. Übereinstimmende Bewertungen ähnlicher Bewegungen an drei früheren Tagen beeinflussen die Auswahl. Alarme bleiben sichtbar.
+
+- Die Vorschau von Video Synopsis kombiniert Bewegungen aus zwei verschiedenen Zeitpunkten einer festen Kamera. Farben und Zeitstempel unterscheiden die Bildbereiche.
+- Ungewöhnliche Richtungen und lange Bewegungen werden für den gesamten ausgewerteten Zeitraum getrennt gezählt.
+
+## [0.25.14]
+
+- Administratoren können einen täglichen stummen Videorückblick für den Vortag planen und den letzten Bericht im Chat abrufen.
+- Der Assistent vergleicht Bewegungsrichtungen und Dauer mit früheren Tagen derselben Kamera. Bei Vorfällen ordnet er Bilder aus bis zu drei Kameras zeitlich ein.
+- Markierte Gegenstände lassen sich auf Wunsch beobachten. Mögliche Treffer bleiben von bestätigten Orten getrennt. Die Prüfung auf Lücken nutzt den Zeitindex.
+
 ## [0.25.13]
 
 - Administratoren können einen stummen MP4-Rückblick für bis zu drei Kameras und sieben Tage anfordern. Das Video zeigt Kameranamen und Ortszeit.

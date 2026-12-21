@@ -1,6 +1,8 @@
 // Camera-local, rolling baseline. Never fit the reference distribution on the period being reported.
 import { setImmediate as yieldToRecorder } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
+import { learnRoutes, movementOf, routeReasons } from './route-patterns.js';
+import type { Movement } from './route-patterns.js';
 
 const DAY = 86_400_000;
 const PAGE = 64;
@@ -24,6 +26,7 @@ interface Observation {
   slot: number;
   level: string;
   favorite: boolean;
+  movement?: Movement;
 }
 
 export interface Highlight extends Observation {
@@ -41,12 +44,67 @@ interface Row {
   info: string | null;
 }
 
+interface Rating {
+  eventId: string;
+  rating: 'routine' | 'important';
+}
+
+const feedbackKey = (cameraId: string) => 'review-feedback.v1.' + cameraId;
+
+function ratings(db: DatabaseSync, id: string): Rating[] {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(feedbackKey(id));
+  return row ? JSON.parse(String(row.value)) : [];
+}
+
+export function rateEvent(db: DatabaseSync, eventId: string, rating: string, preview: boolean, cameras: ReviewWindow['cameras']) {
+  const row = db.prepare("SELECT camera_id,start_ms FROM events WHERE id=? AND state='ended'").get(eventId);
+  const camera = cameras.find((c) => c.id === row?.camera_id);
+  if (!camera || !row || !['routine', 'important', 'clear'].includes(rating)) return { error: 'Choose a recorded event and routine, important or clear.' };
+  const details = {
+    action: 'recap_feedback', camera: camera.name, time: new Date(Number(row.start_ms)).toISOString(),
+    eventId, rating, scope: 'Shared recap ranking only',
+  };
+  if (preview) return { content: { preview: details } };
+  const list = ratings(db, camera.id).filter((entry) => entry.eventId !== eventId);
+  if (rating === 'routine' || rating === 'important') list.unshift({ eventId, rating });
+  db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run(feedbackKey(camera.id), JSON.stringify(list.slice(0, 256)));
+  return { content: details };
+}
+
+// Ratings change ordering only. Never suppress a rule alert, change the detector, or fit on the period under review.
+function priorityFor(history: Observation[], feedback: Rating[]) {
+  const votes = new Map(feedback.map((f) => [f.eventId, f.rating]));
+  const examples = history.filter((e) => votes.has(e.id));
+  return (event: Observation) => {
+    if (event.level !== 'green') return;
+    const direct = votes.get(event.id);
+    if (direct) return { rating: direct, days: 0 };
+    const matching = new Set<string>();
+    let rating: Rating['rating'] | undefined;
+    for (const e of examples) {
+      if (event.type !== e.type || event.slot !== e.slot) continue;
+      const ratio = (event.end - event.start) / (e.end - e.start);
+      if (ratio < 0.6 || ratio > 1.65) continue;
+      const a = event.movement;
+      const b = e.movement;
+      if (!a || a.label !== b?.label) continue;
+      if (Math.hypot(a.fromX - b.fromX, a.fromY - b.fromY, a.toX - b.toX, a.toY - b.toY) > 0.23) continue;
+      const choice = votes.get(e.id)!;
+      if (rating && choice !== rating) return;
+      rating = choice;
+      matching.add(e.date);
+    }
+    if (rating && matching.size >= 3) return { rating, days: matching.size };
+  };
+}
+
 async function observations(db: DatabaseSync, camera: ReviewWindow['cameras'][number], from: number, to: number, timezone: string, deadline: number) {
   const local = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
   const page = db.prepare(
     `SELECT rowid AS cursor,id,start_ms,end_ms,favorite,
       CASE WHEN length(CAST(data AS BLOB)) <= 2097152 AND json_valid(data)
-      THEN json_extract(data,'$.types','$.level','$.thumbnailAt','$.segments[0].firstSeen') END AS info
+      THEN json_extract(data,'$.types','$.level','$.thumbnailAt','$.segments[0].firstSeen',
+        '$.segments[0].detections','$.segments[1].detections','$.segments[2].detections') END AS info
       FROM events INDEXED BY events_camera_time WHERE camera_id=? AND start_ms>=? AND start_ms<=? AND (start_ms,rowid)<(?,?)
       AND state='ended' AND end_ms>start_ms AND end_ms<=? ORDER BY start_ms DESC,rowid DESC LIMIT ?`,
   );
@@ -71,7 +129,7 @@ async function observations(db: DatabaseSync, camera: ReviewWindow['cameras'][nu
         skipped++;
         continue;
       }
-      const [types, level, thumbnail, first] = JSON.parse(row.info);
+      const [types, level, thumbnail, first, ...groups] = JSON.parse(row.info);
       const objects = Array.isArray(types)
         ? types
             .filter((s): s is string => typeof s === 'string' && s !== 'motion')
@@ -94,6 +152,7 @@ async function observations(db: DatabaseSync, camera: ReviewWindow['cameras'][nu
         type: objects.join('+').slice(0, 120) || 'motion',
         level: level === 'red' || level === 'yellow' ? level : 'green',
         favorite: row.favorite === 1,
+        movement: movementOf(groups, start, end),
       });
     }
     if (count < PAGE) return { events, skipped, capped: false };
@@ -124,12 +183,22 @@ export async function reviewEvents(db: DatabaseSync, query: ReviewWindow, deadli
       byType.set(ev.type, durations);
     }
     for (const durations of byType.values()) durations.sort((a, b) => a - b);
+    const patterns = learnRoutes(ready ? history : []);
+    const priority = priorityFor(ready ? history : [], ratings(db, camera.id));
+    let adjusted = 0;
+    const movementCounts = { unusualRoutes: 0, prolongedTracks: 0 };
+    let routeOutliers = 0;
     let unusualCount = 0;
     let alerts = 0;
     for (const ev of current.events) {
       const reasons: string[] = [];
+      const deviations = routeReasons(patterns, ev.movement, movementCounts);
+      if (deviations.length) {
+        reasons.push(...deviations);
+        routeOutliers++;
+      }
       const durations = byType.get(ev.type) ?? [];
-      let score = 0;
+      let score = deviations.length * 28;
       if (ready) {
         if (!durations.length || (history.length >= 100 && durations.length / history.length <= 0.01)) {
           reasons.push('Rare type (' + durations.length + '/' + history.length + ')');
@@ -153,13 +222,21 @@ export async function reviewEvents(db: DatabaseSync, query: ReviewWindow, deadli
         score += ev.level === 'red' ? 200 : 90;
       }
       if (query.unusualOnly && !unusual && ev.level === 'green') continue;
+      const preference = priority(ev);
+      if (preference) {
+        adjusted++;
+        score += (preference.rating === 'important' ? 1 : -1) * (preference.days ? 12 : 32);
+        const source = preference.days ? 'similar feedback across ' + preference.days + ' prior days' : 'administrator rating';
+        reasons.push(preference.rating + ' (' + source + ')');
+      }
       if (ev.favorite) {
         reasons.push('Favorite');
         score += 10;
       }
       if (ev.type !== 'motion') score += 5;
       if (!reasons.length) reasons.push('Sample');
-      matches.push({ ...ev, reasons, score, unusual });
+      const anchor = deviations.length && ev.movement ? ev.movement.at + Math.min(3000, ev.movement.elapsed / 2) : ev.anchor;
+      matches.push({ ...ev, anchor, reasons, score, unusual });
     }
     profiles.push({
       camera: camera.name,
@@ -168,6 +245,10 @@ export async function reviewEvents(db: DatabaseSync, query: ReviewWindow, deadli
       ready,
       reviewed: current.events.length,
       unusualCount,
+      routeOutliers,
+      adjusted,
+      ...movementCounts,
+      learnedTracks: Object.fromEntries([...patterns].map(([label, profile]) => [label, profile.examples.length])),
       alerts,
       partial: current.capped || prior.capped || !!(current.skipped + prior.skipped),
     });

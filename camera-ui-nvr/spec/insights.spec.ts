@@ -98,6 +98,8 @@ try {
     assert.ok((await call('smart_recap', { ...args, ...invalid })).error);
   }
   const empty = await call('smart_recap', args);
+  assert.equal((await call('unusual_events', { ...args, days: 1 })).error, undefined);
+  assert.ok((await call('unusual_events', { ...args, days: 2 })).error);
   assert.equal(empty.references?.length, 0);
   assert.equal(download, '');
   const obj = { camera: 'door', object: 'Box', time: start + 1000, area: { x: 0.6, y: 0.1, width: 0.3, height: 0.4 } };

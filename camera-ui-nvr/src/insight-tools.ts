@@ -19,12 +19,79 @@ const windowProperties = {
 
 export const INSIGHT_TOOLS: AssistantToolSpec[] = [
   {
+    name: 'recap_feedback',
+    description:
+      'Only for explicit administrator feedback on a specific recorded event. Rank as routine or important in future recaps or clear the rating. ' +
+      'Shared by recorder administrators. No changes to rules, recording or notifications. Always use an actual event id from this chat.',
+    inputSchema: { type: 'object', properties: {
+      eventId: { type: 'string' }, rating: { type: 'string', enum: ['routine', 'important', 'clear'] },
+    }, required: ['eventId', 'rating'] },
+    adminOnly: true,
+    approval: true,
+  },
+  {
+    name: 'video_synopsis',
+    description:
+      'On explicit request for Video Synopsis or simultaneous motion from different times, combine distinct areas of one fixed camera. ' +
+      'Up to six pairs of three seconds. These are unrelated moments. Never infer interaction. Use smart_recap for ordinary video.',
+    inputSchema: {
+      type: 'object',
+      properties: { camera, from: time, to: time, days: windowProperties.days, unusualOnly: { type: 'boolean' } },
+      required: ['camera'],
+    },
+    adminOnly: true,
+    timeoutMs: 240_000,
+  },
+  {
+    name: 'incident_report',
+    description:
+      'Reconstruct a short incident from actual frames before, during and after a known moment on up to three named cameras. ' +
+      'For who brought, took, passed, opened or moved an item use this after inspect_recording locates the action. Explain visible actions and gaps.',
+    adminOnly: true,
+    timeoutMs: 155_000,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        camera, also: windowProperties.also, time,
+        radius: { type: 'integer', minimum: 3, maximum: 90, description: 'Seconds on each side of the action. Default 10.' },
+      },
+      required: ['camera', 'time'],
+    },
+  },
+  {
+    name: 'set_daily_recap',
+    adminOnly: true,
+    approval: true,
+    description:
+      'Only for an explicit request to schedule or stop a daily MP4 on this recorder. One shared schedule for admins. ' +
+      'Replaces the previous report. Builds yesterday locally at HH:mm, no push, no speech. For a one-time request use smart_recap.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean' },
+        cameras: { type: 'array', items: camera, minItems: 1, maxItems: 3, description: 'Required when enabling.' },
+        at: { type: 'string', description: 'Required when enabling. HH:mm local time, 24-hour clock.' },
+        seconds: { type: 'integer', minimum: 15, maximum: 120 },
+        unusualOnly: { type: 'boolean' },
+      },
+      required: ['enabled'],
+    },
+  },
+  {
+    name: 'daily_recap',
+    adminOnly: true,
+    description:
+      'Check the automatic video report schedule and fetch the latest daily MP4 for this recorder. State the actual report date, ' +
+      'missing cameras and any gaps. Do not invent a link or claim a report exists when none is available.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'unusual_events',
     adminOnly: true,
     timeoutMs: 60_000,
     description:
-      'What was unusual on a camera? Find rare detection types, unusual local hours, long events and camera alerts relative ' +
-      'to prior days. Explain reasons and gaps. No video export. Do not infer wrongdoing.',
+      'What was unusual on a camera? Compare movement start and end, track duration, types, hours and event length with prior days. ' +
+      'Use profile totals for counts, never count only selected samples. No shell command required. Explain gaps. Do not infer identity or wrongdoing.',
     inputSchema: { type: 'object', properties: windowProperties, required: ['camera'] },
   },
   {
@@ -66,6 +133,15 @@ export const INSIGHT_TOOLS: AssistantToolSpec[] = [
     },
   },
   {
+    name: 'watch_object',
+    adminOnly: true,
+    approval: true,
+    description:
+      'Only when explicitly asked to start or stop local automatic matching of one previously marked item. Uses new archived frames of the same ' +
+      'camera. Two separate similar views give an unconfirmed candidate only. No alerts. Stop removes candidates, keeps confirmed sightings.',
+    inputSchema: { type: 'object', properties: { object, enabled: { type: 'boolean' } }, required: ['object', 'enabled'] },
+  },
+  {
     name: 'object_memory',
     adminOnly: true,
     timeoutMs: 45_000,
@@ -84,7 +160,9 @@ export const INSIGHT_TOOLS: AssistantToolSpec[] = [
   },
 ];
 
-export async function insightResult(host: AssistantHost, query: ReviewWindow, seconds: number | undefined, ctx: AssistantToolContext): Promise<AssistantToolResult> {
+export async function insightResult(
+  host: AssistantHost, query: ReviewWindow, seconds: number | undefined, ctx: AssistantToolContext, synopsis = false,
+): Promise<AssistantToolResult> {
   if (!host.review || (seconds && !host.recap)) return { error: 'Archive analysis unavailable.' };
   const { profiles, matches } = await host.review(query);
   const coverage = [];
@@ -104,7 +182,7 @@ export async function insightResult(host: AssistantHost, query: ReviewWindow, se
   }
   let reel: Recap | undefined;
   if (seconds && matches.length && host.recap) {
-    const made = await host.recap(matches, seconds, query.timezone);
+    const made = await host.recap(matches, synopsis ? 96 : seconds, query.timezone, synopsis ? ctx.language || 'en' : undefined);
     if (made === 'busy') return { error: 'The recorder is busy. No video made. Retry later.' };
     reel = made;
   }
@@ -140,9 +218,12 @@ export async function insightResult(host: AssistantHost, query: ReviewWindow, se
       profiles,
       coverage,
       method:
+        'Use per-camera totals for counts. unusualRoutes and prolongedTracks can overlap. routeOutliers is their union. ' +
+        'If learnedTracks is empty say there is insufficient trajectory history. Selected events are examples only. ' +
         'Completed events within the window. Prior 14 days per camera. At least 3 active days and 24 observations. Alerts are ' +
         'separate. Missing recordings and event-only capture can leave gaps. Never infer absence or danger.',
       matchingEvents: matches.length,
+      montage: synopsis ? 'A/B regions from different times. Pairs follow selected order. Never infer simultaneous presence. No file if no usable pair.' : undefined,
       selected,
       video: seconds
         ? {
