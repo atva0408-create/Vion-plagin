@@ -598,6 +598,32 @@
       "node": ">=22.0.0"
     }
   },
+  "@vionvision/camera-ui-shift-recap": {
+    "displayName": "VION Shift Recap",
+    "category": "recording",
+    "featured": false,
+    "tagline": "Ask Nika for a shift video and compare the selected cameras with the same hours on the previous day.",
+    "i18n": {
+      "en": {
+        "tagline": "Ask Nika for a shift video and compare the selected cameras with the same hours on the previous day."
+      },
+      "ru": {
+        "tagline": "Видеообзор смены на выбранных камерах и сравнение с теми же часами предыдущих суток по запросу администратора через Нику."
+      },
+      "de": {
+        "tagline": "Nika erstellt auf Anfrage ein Schichtvideo und vergleicht die ausgewählten Kameras mit demselben Zeitraum am Vortag."
+      }
+    },
+    "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/camera-ui-shift-recap/logo.png",
+    "screenshots": [],
+    "protocolLevel": 2,
+    "os": [],
+    "cpu": [],
+    "engines": {
+      "camera.ui": ">=2.6.60",
+      "node": ">=22.13.0"
+    }
+  },
   "@vionvision/camera-ui-smtp": {
     "displayName": "SMTP",
     "category": "detection",

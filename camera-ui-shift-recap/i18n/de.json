@@ -1,0 +1,8 @@
+{
+  "Видеообзор смены на выбранных камерах и сравнение с теми же часами предыдущих суток по запросу администратора через Нику.": "Nika erstellt auf Anfrage ein Schichtvideo und vergleicht die ausgewählten Kameras mit demselben Zeitraum am Vortag.",
+  "Maximum video length": "Maximale Videolänge",
+  "Ask Nika for a shift recap with the camera, start date and hours. Requires VION NVR. No scheduled playback.": "Bitte Nika um einen Schichtrückblick mit Kamera, Startdatum und Uhrzeiten. VION NVR erforderlich. Keine automatische Wiedergabe.",
+  "30 seconds": "30 Sekunden",
+  "1 minute": "1 Minute",
+  "2 minutes": "2 Minuten"
+}

@@ -8,6 +8,7 @@ export const NODE = {
   'camera-ui-hikvision': '',
   'camera-ui-homeassistant': '',
   'camera-ui-nvr': '',
+  'camera-ui-shift-recap': '',
   'camera-ui-pamdiff': '',
   'camera-ui-rust-motion': '',
   'camera-ui-smtp': '',

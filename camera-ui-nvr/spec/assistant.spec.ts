@@ -304,6 +304,25 @@ assert.match((await call('search_events_by_text', { text: 'пакет', from: da
     [],
   );
   const incident = { id: 'target', startTime: 5000, endTime: 99000 } as RecordedEvent;
+  const activity = {
+    ...incident,
+    segments: [
+      { firstSeen: 7100, lastSeen: 12500, thumbnailAt: 8400, attributes: [], detections: [] },
+      { firstSeen: 24100, lastSeen: 28600, thumbnailAt: 26000, attributes: [], detections: [] },
+    ],
+  };
+  const full = [{ startTime: 0, endTime: 110000 }];
+  for (const plan of [actionPlan(full, 2000, 102000, activity), inspectionPlan(full, 2000, 102000, [activity])]) {
+    assert.ok(plan.times.includes(8400) && plan.times.includes(26000), 'short visits must survive a long alarm tail');
+    assert.ok(plan.times.length <= 12 && plan.times.some(t => t > 90000), 'reserve context and respect the frame limit');
+    assert.deepEqual(plan.times, [...new Set(plan.times)].sort((a, b) => a - b));
+  }
+  const sparse = actionPlan([{ startTime: 9260, endTime: 16000 }, { startTime: 40000, endTime: 98000 }], 9500, 97000, activity);
+  assert.ok(sparse.times.some(t => t >= 9500 && t <= 12500), 'use the recorded intersection when the thumbnail is unavailable');
+  assert.ok(sparse.times.every(t => (t >= 9500 && t < 16000) || (t >= 40000 && t < 97000)));
+  const tiny = actionPlan([{ startTime: 8300, endTime: 8500 }], 5000, 99000, activity);
+  assert.deepEqual(tiny.times, [8400]);
+
   const adjacent = actionPlan([{startTime: 0, endTime: 5000}, {startTime: 99000, endTime: 105000}],1000,103000,incident);
   assert.equal(adjacent.missingDuringMs, 94000);
   assert.ok(adjacent.times.length > 0 && adjacent.times.every(t => !adjacent.samples.get(t) && adjacent.phases.get(t)!=='during'));

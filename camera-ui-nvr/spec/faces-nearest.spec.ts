@@ -66,4 +66,23 @@ assert.equal(match(), undefined, 'removed evidence is immediately forgotten');
 faces.deleteFace('Борис');
 assert.equal(match(), 'Анна');
 
+// A weak match in a larger gallery needs three distinct supporting references.
+const group = 'independent-crops';
+const ref = (s: number) => face(s, Math.sqrt(1 - s * s));
+const lookup = () => faces.matchNearest([face(1)], group)[0];
+faces.enroll('A', group, ref(0.50), undefined);
+faces.enroll('B', group, ref(0.40), undefined);
+faces.enroll('A', group, ref(0.41), undefined);
+faces.enroll('A', group, ref(0.405), undefined);
+assert.equal(lookup()?.identity, undefined, 'second reference almost ties the competitor');
+assert.equal(lookup()?.closest, 'A');
+faces.enroll('A', group, ref(0.47), undefined);
+assert.equal(lookup()?.identity, 'A', 'three separate views, with a clear second reference');
+const sparse = 'two-against-one';
+for (const s of [0.20, 0.47, 0.51, 0.47]) faces.enroll('A', sparse, ref(s), undefined);
+faces.enroll('B', sparse, ref(0.40), undefined);
+assert.equal(faces.match([face(1)], sparse)[0], null, 'a repeated second picture cannot provide the third vote');
+faces.enroll('A', sparse, ref(0.82), undefined);
+assert.equal(faces.match([face(1)], sparse)[0]?.identity, 'A', 'a clear lead remains available');
+
 console.log('faces-nearest.spec: a clear face is named, a look-alike of two is not, a stranger says whom they came closest to — ok');

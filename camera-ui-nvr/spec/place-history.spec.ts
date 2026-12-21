@@ -199,6 +199,11 @@ const call = async (input: Record<string, unknown>) => nvr.callAssistantTool('pl
   assert.ok(result.references!.every((r) => r.kind === 'camera' && r.cameraId === 'desk' && r.timestamp! >= T + 9000 && r.timestamp! < T + 16_000));
   const byEvent = await review({ eventId: 'taker' });
   assert.equal(byEvent.error, undefined);
+  const single = await review({ eventId: 'taker', mode: 'detail' });
+  assert.equal(single.images?.length, 1);
+  assert.equal((single.content as { mode: string }).mode, 'detail');
+  assert.match((await review({ mode: 'detail' })).error ?? '', /eventId/);
+  assert.match((await review({ eventId: 'taker', mode: 'detail', contextSeconds: 1 })).error ?? '', /context/);
   const expanded = await review({eventId:'taker', contextSeconds: 8, from:iso(T+9000), to:iso(T+16000)});
   assert.equal(expanded.error,undefined);
   const evidence = expanded.content as {pictures:{phase:string;eventId?:string;at:string}[];evidence:{before:number;during:number;after:number;missingDuringMs:number}};

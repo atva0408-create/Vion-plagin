@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ShiftReview, shiftWindow, TOOL } from '../dist/review.js';
+import ShiftRecap from '../dist/index.js';
+
+const ctx = { userId: 'owner', role: 'master', language: 'ru', timezone: 'Europe/Moscow' };
+const request = { camera: 'Door', date: '2026-12-20', start: '22:00', end: '06:00', mode: 'video_and_compare' };
+const now = Date.parse('2026-12-21T09:00:00Z');
+const current = { from: '2026-12-20T19:00:00.000Z', to: '2026-12-21T03:00:00.000Z' };
+const prior = { from: '2026-12-19T19:00:00.000Z', to: '2026-12-20T03:00:00.000Z' };
+const details = { profiles: [{ alerts: 1 }], coverage: [{ unrecordedSeconds: 30 }] };
+const movie = { content: { ...current, ...details }, references: [{ kind: 'download', id: 'one' }] };
+const run = (service, overrides = {}, context = ctx) => service.run(TOOL.name, { ...request, ...overrides }, context, 60, now);
+
+test('one silent movie and only prior totals for an overnight shift', async () => {
+  const calls = [];
+  const review = new ShiftReview(async () => ({
+    async callAssistantTool(name, input, context) {
+      calls.push({ name, input, context });
+      return calls.length === 1 ? movie : { content: { ...prior, ...details, selected: ['private'] } };
+    },
+  }));
+  const result = await run(review, { also: ['Lobby'], unusualOnly: true, seconds: 45, schedule: 'daily' });
+  assert.deepEqual(calls, [
+    { name: 'smart_recap', input: { camera: 'Door', also: ['Lobby'], ...current, seconds: 45, unusualOnly: true }, context: ctx },
+    { name: 'unusual_events', input: { camera: 'Door', also: ['Lobby'], ...prior }, context: ctx },
+  ]);
+  assert.deepEqual(result.references, movie.references);
+  assert.deepEqual(result.content.current, movie.content);
+  assert.deepEqual(result.content.comparison, { ...prior, ...details });
+});
+
+test('compare never exports, video never loads the preceding shift', async () => {
+  const calls = [];
+  const review = new ShiftReview(async () => ({ async callAssistantTool(name) { calls.push(name); return movie; } }));
+  await run(review, { mode: 'compare' }, { ...ctx, role: 'admin' });
+  assert.deepEqual(calls, ['unusual_events', 'unusual_events']);
+  calls.length = 0;
+  assert.equal(await run(review, { mode: 'video' }), movie);
+  assert.deepEqual(calls, ['smart_recap']);
+});
+
+test('reject invalid, unauthorised and unfinished requests before contacting NVR', async () => {
+  let count = 0;
+  const review = new ShiftReview(async () => { count++; });
+  for (const invalid of [{ start: '24:00' }, { start: '06:00' }, { camera: ' ' }, { end: '15:00' }, { date: '2026-02-29' },
+    { mode: 'auto' }, { also: [' door '] }, { also: ['a', 'b', 'c'] }, { seconds: 121 }, { seconds: 2 },
+    { unusualOnly: 'false' }, { __preview: true }]) assert.ok((await run(review, invalid)).error);
+  for (const bad of [{ role: 'viewer' }, { userId: ' ' }, { timezone: 'Invalid' }]) assert.ok((await run(review, {}, { ...ctx, ...bad })).error);
+  assert.ok((await review.run('other', request, ctx, 60, now)).error);
+  assert.equal(count, 0);
+});
+
+test('calendar comparison follows DST and rejects ambiguous or skipped boundaries', () => {
+  const zone = 'Europe/Berlin';
+  for (const day of ['2026-03-29', '2026-10-25']) assert.throws(() => shiftWindow(day, '02:30', '06:00', zone), RangeError);
+  const local = shiftWindow('2026-03-28', '22:00', '06:00', zone);
+  const earlier = shiftWindow('2026-03-28', '22:00', '06:00', zone, true);
+  assert.equal(Date.parse(local.to) - Date.parse(local.from), 7 * 3600000);
+  assert.equal(Date.parse(earlier.to) - Date.parse(earlier.from), 8 * 3600000);
+  assert.equal(shiftWindow('2026-12-31', '23:30', '00:30', 'America/New_York').to, '2027-01-01T05:30:00.000Z');
+});
+
+test('loss of comparison never removes the existing video', async () => {
+  const review = new ShiftReview(async () => ({ async callAssistantTool(name) {
+    if (name === 'smart_recap') return movie;
+    throw new Error('RPC unavailable');
+  } }));
+  const result = await run(review);
+  assert.deepEqual(result.references, movie.references);
+  assert.deepEqual(result.content.comparison, { ...prior, unavailable: true });
+});
+
+test('serialises work, releases lock on recorder failure and handles missing NVR', async () => {
+  let unlock;
+  const gate = new Promise((resolve) => { unlock = resolve; });
+  let n = 0;
+  const review = new ShiftReview(async () => {
+    await gate;
+    if (++n === 1) throw new Error('RPC');
+    if (n === 2) return undefined;
+    return { async callAssistantTool() { return movie; } };
+  });
+  const first = run(review);
+  assert.match((await run(review)).error, /already/);
+  unlock();
+  assert.ok((await first).error);
+  assert.ok((await run(review)).error);
+  assert.equal(await run(review, { mode: 'video' }), movie);
+});
+
+test('the installed service honours the owner setting even for longer requests', async () => {
+  const calls = [];
+  const api = { coreManager: { async connectToPlugin(id) {
+    assert.equal(id, '@vionvision/camera-ui-nvr');
+    return { async callAssistantTool(_, args) { calls.push(args.seconds); return movie; } };
+  } } };
+  const plugin = new ShiftRecap({}, api, { values: { duration: '30' } });
+  assert.equal(plugin.assistantTools()[0].adminOnly, true);
+  assert.equal(plugin.storageSchema[0].defaultValue, '60');
+  for (const seconds of [undefined, 20, 120]) {
+    const reply = await plugin.callAssistantTool('review_shift', { ...request, date: '2020-12-20', seconds, mode: 'video' }, ctx);
+    assert.deepEqual(reply, movie);
+  }
+  assert.deepEqual(calls, [30, 20, 30]);
+});

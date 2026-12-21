@@ -1,3 +1,8 @@
+## [0.25.17]
+
+- Bei langen Ereignissen werden aktive Abschnitte bevorzugt. Der Assistent kann einzelne Bilder gesondert prüfen.
+- Wenn zwei Personen ähnlich aussehen, werden schwache Treffer in großen Profilen anhand mehrerer verschiedener Bilder geprüft.
+
 ## [0.25.16]
 
 - Die Aufnahmeübersicht schätzt die Archivdauer anhand von bis zu sieben vollen Tagen. Speicherreserve und Archivlimit werden berücksichtigt.

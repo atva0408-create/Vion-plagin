@@ -50,6 +50,60 @@ function offsets(duration: number, count: number): number[] {
   return [...extra, ...Array.from({ length: steps + 1 }, (_, i) => Math.round((i * last) / steps))];
 }
 
+/** Alarm tails can outlast the actual activity by a minute. Sample the recorded part of
+ * detections first, keeping the rest of the budget for context and unlabelled actions.
+ * A timestamp is a sampling hint only. It never certifies what the picture shows. */
+function visitSamples(v: Visit, count: number, event?: RecordedEvent) {
+  const anchors: number[] = [];
+  const budget = Math.max(1, Math.floor(count / 2));
+  const segments = event?.segments ?? [];
+  const activity: Piece[] = [];
+  const add = (time: number) => {
+    if (anchors.length < budget && anchors.every((prior) => Math.abs(time - prior) >= 250)) anchors.push(time);
+  };
+  if (segments.length) {
+    // Limit both the number of ranges and work over fragmented archives. Keep the latest activity too.
+    const windows = Math.min(segments.length, 32);
+    for (let i = 0; i < windows; i++) {
+      const s = segments[Math.round((i * (segments.length - 1)) / Math.max(1, windows - 1))];
+      if (!Number.isSafeInteger(s.firstSeen) || !Number.isSafeInteger(s.lastSeen) || s.lastSeen < s.firstSeen) continue;
+      const thumb = s.thumbnailAt;
+      let best: Piece | undefined;
+      for (const piece of v.pieces) {
+        if (piece.start > s.lastSeen) break;
+        const start = Math.max(s.firstSeen, piece.start);
+        const end = Math.min(s.lastSeen + 1, piece.end);
+        if (start >= end) continue;
+        if (thumb !== undefined && Number.isSafeInteger(thumb) && start <= thumb && thumb < end) {
+          add(thumb);
+          best = { start, end };
+          break;
+        }
+        if (!best || end - start > best.end - best.start) best = { start, end };
+      }
+      if (!best) continue;
+      activity.push(best);
+      if (thumb === undefined || !Number.isSafeInteger(thumb) || thumb < best.start || thumb >= best.end) add(Math.floor((best.start + best.end) / 2));
+      if (anchors.length === budget) break;
+    }
+    for (const fraction of [0.5, 0.85, 0.15]) {
+      for (const { start, end } of activity) add(Math.floor(start + fraction * (end - start)));
+    }
+  }
+  if (!anchors.length) return offsets(v.duration, count).map((offset) => instant(v, offset));
+  const times = [...anchors];
+  const fill = (n: number, spacing: number) => {
+    for (const offset of offsets(v.duration, n)) {
+      if (times.length >= count) break;
+      const t = instant(v, offset);
+      if (times.every((prior) => Math.abs(t - prior) >= spacing)) times.push(t);
+    }
+  };
+  if (times.length < count) fill(count - times.length, 250);
+  if (times.length < count) fill(count, 125);
+  return times;
+}
+
 export function inspectionPlan(runs: RecordingSegment[], from: number, to: number, events: RecordedEvent[]) {
   const whole = visit(runs, from, to);
   const visits = events
@@ -66,7 +120,8 @@ export function inspectionPlan(runs: RecordingSegment[], from: number, to: numbe
   }
   const samples = new Map<number, string | undefined>();
   for (const v of visits) {
-    for (const offset of offsets(v.duration, v.count)) samples.set(instant(v, offset), v.eventId);
+    const event = v.eventId ? events.find((e) => e.id === v.eventId) : undefined;
+    for (const time of visitSamples(v, v.count, event)) samples.set(time, v.eventId);
   }
   const times = [...samples.keys()].sort((a, b) => a - b);
   return { times, samples, overview, recordedMs: whole.duration, intervals: whole.pieces.length };
@@ -74,7 +129,7 @@ export function inspectionPlan(runs: RecordingSegment[], from: number, to: numbe
 
 /** Extra context is explicit and bounded by the user's time window. Never label an adjacent
  * clip as the event, even when the entire event is missing or undecodable. */
-export function actionPlan(runs: RecordingSegment[], from: number, to: number, event: RecordedEvent) {
+export function actionPlan(runs: RecordingSegment[], from: number, to: number, event: RecordedEvent, detail = false) {
   const end = event.endTime ?? to;
   const before = visit(runs, from, Math.min(event.startTime, to));
   const during = visit(runs, Math.max(event.startTime, from), Math.min(end, to), event.id);
@@ -85,15 +140,16 @@ export function actionPlan(runs: RecordingSegment[], from: number, to: number, e
   function add(v: Visit, phase: 'before' | 'during' | 'after', budget: number): void {
     if (!v.duration) return;
     const count = Math.min(budget, Math.max(1, Math.floor(v.duration / 250)));
-    for (const offset of offsets(v.duration, count)) {
-      const t = instant(v, offset);
+    for (const t of visitSamples(v, count, phase === 'during' ? event : undefined)) {
       samples.set(t, v.eventId);
       phases.set(t, phase);
     }
   }
-  add(before, 'before', 2);
-  add(after, 'after', 2);
-  add(during, 'during', MAX_PICTURES - samples.size);
+  if (!detail) {
+    add(before, 'before', 2);
+    add(after, 'after', 2);
+  }
+  add(during, 'during', detail ? 1 : MAX_PICTURES - samples.size);
   const times = [...samples.keys()].sort((a, b) => a - b);
   return { times, samples, phases, overview: false, recordedMs: whole.duration, intervals: whole.pieces.length,
     missingDuringMs: Math.max(0, Math.min(end, to) - Math.max(event.startTime, from) - during.duration) };

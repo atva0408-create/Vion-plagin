@@ -171,20 +171,31 @@ export class FaceStore {
       if (!v.some((x) => x !== 0) || !v.every(Number.isFinite)) return null;
       const people = new Map<string, number>();
       const support = new Map<string, number>();
+      const third = new Map<string, number>();
       for (const k of known) {
         if (v.length !== k.vec.length) continue;
         const score = dot(v, k.vec);
         const best = people.get(k.name) ?? -Infinity;
         if (score > best) people.set(k.name, score);
         const other = Math.min(best, score);
-        if (other > (support.get(k.name) ?? -Infinity)) support.set(k.name, other);
+        const backup = support.get(k.name) ?? -Infinity;
+        if (other > backup) support.set(k.name, other);
+        const next = Math.min(backup, other);
+        if (next > (third.get(k.name) ?? -Infinity)) third.set(k.name, next);
       }
       const [first, second] = [...people].sort((a, b) => b[1] - a[1]);
       if (!first) return null;
       const runnerUp = second ? { runnerUp: second[0], runnerUpScore: round(second[1]) } : {};
       const lead = second ? first[1] - second[1] : Infinity;
       const contested = second && second[1] >= SENSITIVITY.relaxed && lead < CLEAR_LEAD;
-      const likeBoth = lead < AMBIGUOUS_MARGIN || (contested && (support.get(first[0]) ?? -Infinity) <= second[1]);
+      // In a larger gallery a weak leader gets many chances to win by accident. When another
+      // profile is plausible, require corroboration beyond a near tie, never lower the user's bar.
+      const backup = support.get(first[0]) ?? -Infinity;
+      const thirdScore = third.get(first[0]);
+      const weakLead = first[1] < SENSITIVITY.strict && thirdScore !== undefined;
+      const likeBoth =
+        lead < AMBIGUOUS_MARGIN ||
+        (contested && (backup <= second[1] || (weakLead && (backup - second[1] < AMBIGUOUS_MARGIN || thirdScore <= second[1]))));
       if (first[1] >= threshold && !likeBoth) return { identity: first[0], score: round(first[1]), ...runnerUp };
       return { closest: first[0], closestScore: round(first[1]), ...runnerUp };
     });

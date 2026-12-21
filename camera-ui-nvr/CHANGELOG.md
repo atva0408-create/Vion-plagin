@@ -1,3 +1,8 @@
+## [0.25.17]
+
+- Video review prioritizes active portions of a long event. The assistant can also check a single frame when a sequence is unclear.
+- A close face match in a large profile now needs support from multiple distinct references when another profile is plausible.
+
 ## [0.25.16]
 
 - The recording overview estimates archive depth from up to seven full 24-hour windows and accounts for free space reserved on disk and the archive quota.

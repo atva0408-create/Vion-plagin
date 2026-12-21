@@ -44,6 +44,7 @@ const CATEGORY_OVERRIDES: Record<string, Category> = {
   'camera-ui-homekit': 'automation',
   'camera-ui-ncnn': 'ai-model',
   'camera-ui-nvr': 'recording',
+  'camera-ui-shift-recap': 'recording',
   'camera-ui-onnx': 'ai-model',
   'camera-ui-onnx-legacy': 'ai-model',
   'camera-ui-onvif': 'camera-source',
