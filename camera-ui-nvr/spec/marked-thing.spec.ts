@@ -50,6 +50,11 @@ const shelfPath = join(dir, 'shelf.ts');
   ]);
   assert.equal(made.status, 0, made.stderr?.toString());
 }
+const deliveryPath = join(dir, 'arrival.ts');
+{
+  const result = spawnSync(FFMPEG, ['-loglevel', 'error', '-i', path, '-vf', 'reverse', '-c:v', 'libx264', '-g', '10', '-bf', '0', '-f', 'mpegts', deliveryPath]);
+  assert.equal(result.status, 0, result.stderr?.toString());
+}
 /** The keyframes of a file as the recorder indexes them. */
 function keyframesOf(file: string): number[][] {
   const probed = spawnSync(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'format=start_time:packet=pos,pts_time,flags', '-of', 'json', file], { encoding: 'utf8' });
@@ -132,10 +137,12 @@ const nvr = new VionNvr(logger as never, api as never, storage as never);
 const cameraMap = (nvr as unknown as { cameras: Map<string, unknown> }).cameras;
 cameraMap.set('desk', { device: { id: 'desk', name: 'Стол' }, recorders: new Map(), subscriptions: [] } as never);
 cameraMap.set('shelf', { device: { id: 'shelf', name: 'Полка' }, recorders: new Map(), subscriptions: [] } as never);
+cameraMap.set('delivery', { device: { id: 'delivery', name: 'Вход' }, recorders: new Map(), subscriptions: [] } as never);
 type Store = { addSegment(row: Record<string, unknown>): number; addTrace(eventId: string, ticks: { tMs: number }[]): void };
 const store = (nvr as unknown as { store: Store }).store;
 for (const [camera, file] of [
   ['desk', path],
+  ['delivery', deliveryPath],
   ['shelf', shelfPath],
 ]) {
   store.addSegment({
@@ -187,6 +194,29 @@ for (let s = 11; s <= 20; s += 0.5) {
   });
 }
 store.addTrace('taker', ticks);
+await nvr.ingestDetectionEvent(
+  'delivery',
+  'end' as never,
+  {
+    id: 'giver',
+    cameraId: 'delivery',
+    state: 'ended',
+    startTime: T + 10_000,
+    endTime: T + 19_000,
+    lastUpdate: T + 19_000,
+    types: ['person'],
+    triggers: [],
+    segmentIndex: 0,
+    segments: [{ firstSeen: T + 10_000, lastSeen: T + 19_000, detections: [{ label: 'person', score: 0.9 }] }],
+  } as never,
+);
+store.addTrace(
+  'giver',
+  ticks
+    .slice()
+    .reverse()
+    .map((t) => ({ ...t, tMs: T + 30_000 - (t.tMs - T) })),
+);
 
 const seconds = (ms: number | undefined) => (ms! - T) / 1000;
 /** The width of a JPEG, from its frame header. */
@@ -226,6 +256,48 @@ const MARKED = { x: 140 / W, y: 140 / H, width: 50 / W, height: 40 / H };
   const answer = await nvr.markedThing({ cameraId: 'shelf', place: MARKED, atMs: T + 2_000, toMs: T + 29_000, carried: false });
   assert.equal(answer.state, 'still-there', JSON.stringify({ ...answer, pictures: undefined }));
   assert.ok(seconds(answer.turnedMs) >= 19 && seconds(answer.turnedMs) < 20, `turned after ${seconds(answer.turnedMs)} s`);
+}
+
+// A real encoded delivery, persisted through the assistant. The selected frame is later
+// than the action. Never seed the search from another user or an automatic candidate.
+{
+  const ctx: AssistantToolContext = { timezone: 'Europe/Moscow', language: 'ru', userId: 'owner', role: 'master' };
+  const time = new Date(T + 28_000).toISOString();
+  const mark = { camera: 'Вход', time, area: MARKED, object: 'Сумка' };
+  const saved = await nvr.callAssistantTool('remember_object', mark, ctx);
+  assert.ok(saved.content, JSON.stringify(saved.error));
+  const query = { object: '  сумка ', mode: 'appeared', carried: true, from: new Date(T + 1000).toISOString() };
+  for (const invalid of [
+    { ...query, camera: 'Стол' },
+    { ...query, area: MARKED },
+    { ...query, to: time },
+    { ...query, from: time },
+    { ...query, mode: 'unknown' },
+  ]) {
+    assert.ok((await nvr.callAssistantTool('marked_thing', invalid, ctx)).error);
+  }
+  assert.ok((await nvr.callAssistantTool('marked_thing', query, { ...ctx, userId: 'other' })).error);
+  const result = await nvr.callAssistantTool('marked_thing', query, ctx);
+  const answer = result.content as {
+    firstThere?: string;
+    lastAbsent?: string;
+    gone?: string;
+    carried?: { with?: { event: string; confirmed: boolean }; firstSeenAtEdge?: boolean };
+  };
+  assert.ok(answer?.firstThere && answer.lastAbsent && !answer.gone, JSON.stringify(result.content ?? result.error));
+  assert.equal(answer.carried?.with?.event, 'giver');
+  assert.equal(answer.carried?.with?.confirmed, false);
+  assert.equal(answer.carried?.firstSeenAtEdge, true);
+  assert.equal(result.images?.length, 4);
+  const times = result.references?.filter((r) => r.kind === 'camera').map((r) => r.timestamp!);
+  assert.equal(times?.length, 4);
+  assert.deepEqual(
+    times,
+    times?.slice().sort((a, b) => a - b),
+  );
+  assert.ok(Math.abs(seconds(times![2]) - 18) < 1.6);
+  assert.ok((await nvr.callAssistantTool('forget_object', { object: mark.object }, ctx)).content);
+  assert.ok((await nvr.callAssistantTool('marked_thing', query, ctx)).error);
 }
 
 // ---- the assistant: in the person's clock, the pictures, the buttons, the one it went with

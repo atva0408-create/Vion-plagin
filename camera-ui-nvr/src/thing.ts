@@ -5,8 +5,7 @@
 // the same look inside it (a box drawn on an empty table is outlined too, as some part of the table: its look tells
 // it from the thing). A look without it is confirmed by another a few seconds on (someone in front of it is no going).
 // Where it went: from the last picture with it, twice a second, the thing is looked for near where it was and in the
-// hands of the people the camera tracked there; who carried it is the one it was seen with most, and nobody when it
-// was seen with nobody (a person standing by the place is not named for it).
+// tracked people's boxes. Only a single track moving consistently with it is offered for visual verification.
 // Reading the recording, asking the plugin and the events are given (index.ts), so this is tested on its own.
 
 import { patchDiff, PATCH, SAME_LOOK, widened } from './gone.js';
@@ -49,6 +48,7 @@ export interface ThingLook {
 export interface PersonThere {
   eventId: string;
   trackId: number;
+  tickMs?: number;
   box: Place;
 }
 
@@ -65,7 +65,7 @@ export interface ThingSources {
    * the moments a place stopped looking as at a time, from its keyframe looks, in time order (place.ts, gone); and
    * when the camera turned (the place is elsewhere in the picture after it: the thing is not looked for there)
    */
-  changes(place: Place, atMs: number, toMs: number): Promise<{ changes: { beforeMs: number; afterMs: number }[]; turnedMs?: number }>;
+  changes(place: Place, atMs: number, toMs: number, backwards?: boolean): Promise<{ changes: { beforeMs: number; afterMs: number }[]; turnedMs?: number }>;
   /** the people the camera tracked about a time, with their boxes */
   people(atMs: number): Promise<PersonThere[]>;
   /** the clock the time of a question is counted by (Date.now; tests give theirs) */
@@ -74,7 +74,7 @@ export interface ThingSources {
 
 export interface ThingAnswer {
   /** cut: the time (or the pictures) of a question ran out before the thing was told there or gone */
-  state: 'gone' | 'still-there' | 'not-outlined' | 'no-recording' | 'no-outliner' | 'failed' | 'cut';
+  state: 'gone' | 'still-there' | 'not-outlined' | 'no-recording' | 'no-outliner' | 'failed' | 'cut' | 'uncertain';
   /** the moment marked, and the outline of the thing then */
   markedMs: number;
   outline?: Place;
@@ -103,7 +103,8 @@ export interface Carried {
   lastSeenMs?: number;
   lastBox?: Place;
   leftPicture: boolean;
-  /** the person it went with: the one whose box it was seen in most; nobody when it was seen in no one's */
+  uncertainty?: 'multiple-tracks' | 'insufficient-motion' | 'archive-gap' | 'similar-objects' | 'incomplete';
+  /** One candidate moving with the region. This is not a verified identity or proof of contact. */
   by?: { eventId: string; trackId: number; times: number };
 }
 
@@ -223,7 +224,113 @@ function grid(box: Place, n: number): { x: number; y: number }[] {
   return points;
 }
 
-export async function followThing(sources: ThingSources, query: { place: Place; atMs: number; toMs: number; carried: boolean; budgetMs?: number }): Promise<ThingAnswer> {
+interface MotionSample {
+  at: number;
+  object: ReturnType<typeof centre>;
+  person: ReturnType<typeof centre>;
+}
+
+// A track is only a lead. Compare the two displacements across a continuous series of
+// distinct trace ticks. Stationary bystanders, single crossings and ties give no lead.
+class JointMotion {
+  private tracks = new Map<string, { eventId: string; trackId: number; samples: MotionSample[] }>();
+
+  observe(at: number, box: Place, people: PersonThere[]) {
+    const object = centre(box);
+    for (const p of people) {
+      if (!inside(object, widened(p.box, 0.1))) continue;
+      const key = JSON.stringify([p.eventId, p.trackId]);
+      const track = this.tracks.get(key) ?? { eventId: p.eventId, trackId: p.trackId, samples: [] as MotionSample[] };
+      const tick = p.tickMs ?? at;
+      const prior = track.samples.at(-1);
+      if (prior && tick <= prior.at) continue;
+      track.samples.push({ at: tick, object, person: centre(p.box) });
+      this.tracks.set(key, track);
+    }
+  }
+
+  assess(carried: Carried) {
+    if (carried.uncertainty) return;
+    const leads: NonNullable<Carried['by']>[] = [];
+    for (const { eventId, trackId, samples } of this.tracks.values()) {
+      if (samples.length < 3 || samples.length * 2 < carried.track.length) continue;
+      let longest = 0;
+      for (let i = 0; i + 2 < samples.length; i++) {
+        const first = samples[i];
+        for (let j = i + 1; j < samples.length; j++) {
+          const last = samples[j];
+          if (last.at - samples[j - 1].at > 3 * FOLLOW_STEP_MS) break;
+          if (j - i < 2 || last.at - first.at < 2 * FOLLOW_STEP_MS) continue;
+          const dx = last.object.x - first.object.x,
+            dy = last.object.y - first.object.y;
+          const px = last.person.x - first.person.x,
+            py = last.person.y - first.person.y;
+          const distance = Math.hypot(dx, dy),
+            travel = Math.hypot(px, py);
+          if (distance < 0.025 || travel < 0.02 || dx * px + dy * py < 0.75 * distance * travel) continue;
+          if (Math.hypot(dx - px, dy - py) > 0.025 + 0.35 * distance) continue;
+          longest = Math.max(longest, j - i + 1);
+        }
+      }
+      if (longest >= 3 && longest * 2 >= carried.track.length) leads.push({ eventId, trackId, times: longest });
+    }
+    if (leads.length === 1) carried.by = leads[0];
+    else carried.uncertainty = leads.length ? 'multiple-tracks' : 'insufficient-motion';
+  }
+}
+
+export interface ThingQuery {
+  cameraId: string;
+  place: Place;
+  atMs: number;
+  /** Search backwards from the mark for an arrival if supplied. Otherwise search forward to toMs. */
+  fromMs?: number;
+  toMs: number;
+  carried: boolean;
+}
+
+type Search = Omit<ThingQuery, 'cameraId'> & { budgetMs?: number };
+
+/** Look outwards from a confirmed mark in either direction. Only the search clock is
+ * reversed. Archive reads, actual trace ticks and the returned timeline use wall time.
+ * lastThere/before is the present side, gone/after the absent side of the transition. */
+export async function followThing(sources: ThingSources, query: Search): Promise<ThingAnswer> {
+  const { fromMs, atMs } = query;
+  if (fromMs === undefined) return followOutwards(sources, query);
+  if (fromMs >= atMs) return { state: 'failed', markedMs: atMs, pictures: {}, looks: 0, problem: 'from must precede the mark' };
+  const flip = (t: number) => atMs + (atMs - t);
+  const reverse: ThingSources = {
+    recorded: (a, b) =>
+      sources
+        .recorded(flip(b), flip(a))
+        .slice()
+        .reverse()
+        .map((s) => ({ startMs: flip(s.endMs), endMs: flip(s.startMs) })),
+    frame: (t) => sources.frame(flip(t)),
+    outline: (image, prompts) => sources.outline(image, prompts),
+    lookOf: (image, mask) => sources.lookOf(image, mask),
+    changes: async (place, a, b) => {
+      const result = await sources.changes(place, flip(b), flip(a), true);
+      return {
+        changes: result.changes.map((c) => ({ beforeMs: flip(c.afterMs), afterMs: flip(c.beforeMs) })).sort((x, y) => x.afterMs - y.afterMs),
+        ...(result.turnedMs !== undefined ? { turnedMs: flip(result.turnedMs) } : {}),
+      };
+    },
+    people: async (t) => (await sources.people(flip(t))).map((p) => (p.tickMs === undefined ? p : { ...p, tickMs: flip(p.tickMs) })),
+    now: () => sources.now?.() ?? Date.now(),
+  };
+  const result = await followOutwards(reverse, { ...query, toMs: flip(fromMs) });
+  if (result.lastThereMs !== undefined) result.lastThereMs = flip(result.lastThereMs);
+  if (result.goneMs !== undefined) result.goneMs = flip(result.goneMs);
+  if (result.turnedMs !== undefined) result.turnedMs = flip(result.turnedMs);
+  if (result.carried) {
+    result.carried.track = result.carried.track.reverse().map((p) => ({ ...p, atMs: flip(p.atMs) }));
+    if (result.carried.lastSeenMs !== undefined) result.carried.lastSeenMs = flip(result.carried.lastSeenMs);
+  }
+  return result;
+}
+
+async function followOutwards(sources: ThingSources, query: Search): Promise<ThingAnswer> {
   const { atMs } = query;
   const clock = () => (sources.now ? sources.now() : Date.now());
   const started = clock();
@@ -232,7 +339,7 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
   const answer: ThingAnswer = { state: 'failed', markedMs: atMs, pictures: {}, looks: 0 };
   if (budget <= 0) return { ...answer, state: 'cut', cut: true };
   const recorded = sources.recorded(atMs, query.toMs);
-  if (!recorded.length) return { ...answer, state: 'no-recording' };
+  if (!recorded.some((s) => s.startMs <= atMs && s.endMs >= atMs)) return { ...answer, state: 'no-recording' };
   let toMs = Math.min(query.toMs, recorded[recorded.length - 1].endMs);
 
   let problem: string | undefined;
@@ -264,8 +371,8 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
   };
   // an outline thinner than 2 px has no look to cut (ffmpeg was asked a crop of width 0 and failed the question)
   const cuttable = (outline: Outline | undefined) => (outline && outline.width >= 2 && outline.height >= 2 ? outline : undefined);
-  const boxed = cuttable(byBox?.mask);
-  const pointed = cuttable(byPoint?.mask);
+  const boxed = byBox?.present ? cuttable(byBox.mask) : undefined;
+  const pointed = byPoint?.present ? cuttable(byPoint.mask) : undefined;
   const mask = boxed && byBox.score >= MARK_SCORE ? boxed : pointed && byPoint.score >= MARK_SCORE && within(pointed.box) ? pointed : undefined;
   const look = mask ? await sources.lookOf(marked, mask) : undefined;
   if (!mask || !look) return { ...answer, state: 'not-outlined', pictures: { marked } };
@@ -277,31 +384,49 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
    * The thing's outline on a picture, `prompts` the places it is looked for at: null where it is not, undefined where
    * it could not be looked for (the outliner failed or the looks ran out: not to be taken for the thing gone).
    */
+  let ambiguous = false;
   const found = async (picture: Uint8Array, prompts: Prompt[], carried: boolean): Promise<Outline | null | undefined> => {
     const answers = await outlined(picture, prompts);
-    if (!answers) return undefined;
-    let best: { outline: Outline; diff: number } | undefined;
+    if (answers?.length !== prompts.length) return undefined;
+    let unreadable = false;
+    const possible: { outline: Outline; diff: number }[] = [];
     for (const a of answers) {
-      const mask = cuttable(a.mask);
+      const mask = a.present ? cuttable(a.mask) : undefined;
       if (!mask) continue;
       const size = mask.area / thing.area;
       const limit = carried ? CARRIED_SIZE : SAME_SIZE;
       if (size > limit || size < 1 / limit) continue;
       if (!carried && overlap(mask.box, thing.box) < SAME_PLACE) continue;
       const seen = await sources.lookOf(picture, mask);
-      if (!seen || !sameThing(thing.look, seen, carried ? CARRIED_LOOK / SAME_LOOK : 1)) continue;
+      if (!seen) {
+        unreadable = true;
+        continue;
+      }
+      if (!sameThing(thing.look, seen, carried ? CARRIED_LOOK / SAME_LOOK : 1)) continue;
       const diff = patchDiff(thing.look.patch, seen.patch);
-      if (!best || diff < best.diff) best = { outline: mask, diff };
+      possible.push({ outline: mask, diff });
     }
-    return best?.outline ?? null;
+    const best = possible.sort((a, b) => a.diff - b.diff)[0];
+    if (carried && best && possible.some((p) => p.diff - best.diff < 0.035 && overlap(p.outline.box, best.outline.box) < 0.15)) {
+      ambiguous = true;
+      return undefined;
+    }
+    // A failed crop is missing evidence, not an empty place.
+    return best?.outline ?? (unreadable ? undefined : null);
   };
   // at its place: the box of its outline, hardly wider, and a point at its middle. A box twice as wide was outlined as
   // the size of the box (the thing and what is around it) and the point alone as a part of the thing (a bag's pocket):
   // the real SAM found 8 of 15 things on the very picture they were marked on that way, all 15 by the box of the outline
   const atPlace = (): Prompt[] => [{ box: widened(thing.box, 0.1) }, { points: [centre(thing.box)] }];
   const pictures = new Map<number, Uint8Array | undefined>();
+  let confirmed = atMs;
   const frame = async (t: number) => {
-    if (!pictures.has(t)) pictures.set(t, await sources.frame(t));
+    if (!recorded.some((span) => span.startMs <= t && t <= span.endMs)) return undefined;
+    if (!pictures.has(t)) {
+      // A primary-stream JPEG can be several MB. Re-read old evidence if evicted.
+      if (pictures.size >= 8) pictures.delete(pictures.keys().next().value!);
+      pictures.set(t, await sources.frame(t));
+    }
     return pictures.get(t);
   };
   /** whether the thing is at its place at a time: true, false, or undefined where it cannot be told */
@@ -309,6 +434,7 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
     const picture = await frame(t);
     if (!picture) return undefined;
     const outline = await found(picture, atPlace(), false);
+    if (outline) confirmed = Math.max(confirmed, t);
     return outline === undefined ? undefined : outline !== null;
   };
   /** someone the camera tracked over its place at a time */
@@ -328,7 +454,7 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
       if (seen) return false;
       if (!(await covered(again))) return true;
     }
-    return true;
+    return undefined;
   };
 
   // the moments its place changed after the mark, from the cheap keyframe looks; the outline says at which the thing went
@@ -343,7 +469,7 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
     const gone = await absent(change.afterMs);
     if (gone === undefined) break;
     if (!gone) {
-      lastThere = change.afterMs;
+      lastThere = confirmed;
       continue;
     }
     firstGone = change.afterMs;
@@ -356,7 +482,8 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
     if (goneAtEnd === undefined && problem) return { ...answer, state: 'no-outliner', problem };
     // the time ran out before the end was looked at: neither there nor gone can be said
     if (goneAtEnd === undefined && answer.cut) return { ...answer, state: 'cut', lastThereMs: lastThere };
-    if (goneAtEnd !== true) return { ...answer, state: 'still-there', lastThereMs: goneAtEnd === false ? toMs : lastThere };
+    if (goneAtEnd === undefined) return { ...answer, state: 'uncertain', lastThereMs: confirmed };
+    if (!goneAtEnd) return { ...answer, state: 'still-there', lastThereMs: confirmed };
     firstGone = toMs;
   }
   // narrowed to a second between a picture with it and one without (looks that cannot be told end the narrowing)
@@ -365,7 +492,8 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
     const gone = await absent(middle);
     if (gone === undefined) break;
     if (gone) firstGone = middle;
-    else lastThere = middle;
+    else if (confirmed > lastThere && confirmed < firstGone) lastThere = confirmed;
+    else break;
   }
   answer.state = 'gone';
   answer.lastThereMs = lastThere;
@@ -377,12 +505,16 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
 
   // where it went: from the last picture with it, near where it was and in the hands of the people there
   const carried: Carried = { track: [], leftPicture: false };
-  const withWhom = new Map<string, { eventId: string; trackId: number; times: number }>();
+  if (answer.gap) return { ...answer, carried: { ...carried, uncertainty: 'archive-gap' } };
+  const motion = new JointMotion();
   let last = thing.box;
   let misses = 0;
   for (let t = lastThere + FOLLOW_STEP_MS; t <= Math.min(toMs, lastThere + FOLLOW_MS) && !answer.cut; t += FOLLOW_STEP_MS) {
     const picture = await frame(t);
-    if (!picture) continue;
+    if (!picture) {
+      carried.uncertainty = 'archive-gap';
+      break;
+    }
     const near = widened(last, 2);
     const people = (await sources.people(t)).filter((p) => overlap(p.box, widened(last, 3)) > 0 || inside(centre(last), widened(p.box, 0.2)));
     const prompts: Prompt[] = [
@@ -396,7 +528,10 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
     ];
     const seen = await found(picture, prompts, true);
     // the outliner failed: what was followed so far is the answer
-    if (seen === undefined) break;
+    if (seen === undefined) {
+      carried.uncertainty = 'incomplete';
+      break;
+    }
     if (seen === null) {
       if (++misses >= LOST_AFTER) break;
       continue;
@@ -404,13 +539,7 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
     misses = 0;
     last = seen.box;
     carried.track.push({ atMs: t, box: seen.box });
-    for (const p of people) {
-      if (!inside(centre(seen.box), widened(p.box, 0.1))) continue;
-      const key = `${p.eventId}:${p.trackId}`;
-      const known = withWhom.get(key) ?? { eventId: p.eventId, trackId: p.trackId, times: 0 };
-      known.times++;
-      withWhom.set(key, known);
-    }
+    motion.observe(t, seen.box, people);
   }
   const lastSeen = carried.track[carried.track.length - 1];
   if (lastSeen) {
@@ -420,7 +549,9 @@ export async function followThing(sources: ThingSources, query: { place: Place; 
     carried.leftPicture = b.x < EDGE || b.y < EDGE || b.x + b.width > 1 - EDGE || b.y + b.height > 1 - EDGE;
     answer.pictures.lastSeen = await frame(lastSeen.atMs);
   }
-  carried.by = [...withWhom.values()].sort((a, b) => b.times - a.times)[0];
+  if (ambiguous) carried.uncertainty = 'similar-objects';
+  else if (answer.cut || problem) carried.uncertainty = 'incomplete';
+  motion.assess(carried);
   answer.carried = carried;
   return { ...answer, problem };
 }

@@ -1,3 +1,7 @@
+## [0.25.20]
+
+- Nika can look backwards for when a marked item arrived, or forwards for when it left. Reuse a confirmed selection by name. Review the timeline before attributing an action. Ambiguous movement and recording gaps are flagged. Visual search checks hue when available and handles short clips.
+
 ## [0.25.19]
 
 - Busy cameras now compare events against a repeatable sample covering the full history window. The report shows the sample size and the number of eligible events. A full window of 4,096 events is handled correctly.

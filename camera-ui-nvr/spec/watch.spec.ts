@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { callAssistantTool } from '../src/assistant.js';
 import { checkWatch, objectMemory } from '../src/object-memory.js';
 import { H, W, locate } from '../src/visual-match.js';
 import type { AssistantHost } from '../src/assistant.js';
@@ -21,6 +22,53 @@ assert.equal(await locate(original, view([24, 108]), area), undefined);
 assert.equal(await locate(view([]), view([]), area), undefined);
 assert.equal(await locate(original, view([]), area), undefined);
 
+const coloured = (objects: [number, number, number][]) => {
+  const size = W * H;
+  const data = new Uint8Array(size * 3).fill(128);
+  data.set(view(objects.map(([x]) => x)));
+  for (const [left, u, v] of objects)
+    for (let row = 24; row < 60; row++) {
+      const offset = row * W + left;
+      data.fill(u, size + offset, size + offset + 36);
+      data.fill(v, 2 * size + offset, 2 * size + offset + 36);
+    }
+  return data;
+};
+const red = coloured([[24, 90, 222]]);
+assert.equal(await locate(red, coloured([[108, 212, 105]]), area), undefined, 'matching pattern, opposite hue');
+const match = await locate(
+  red,
+  coloured([
+    [24, 212, 105],
+    [108, 103, 183],
+  ]),
+  area,
+);
+assert.equal(match?.moved, true);
+assert.equal(match?.colourCompared, true);
+assert.equal(
+  await locate(
+    red,
+    coloured([
+      [24, 90, 222],
+      [108, 90, 222],
+    ]),
+    area,
+  ),
+  undefined,
+);
+assert.equal((await locate(red, coloured([[108, 128, 128]]), area))?.colourCompared, false, 'infrared');
+assert.equal(
+  (
+    await locate(
+      original,
+      moved.map((v) => Math.round(v * 0.78)),
+      area,
+    )
+  )?.moved,
+  true,
+  'dimmer',
+);
 const jpeg = (gray: Uint8Array) =>
   execFileSync(
     bin,
@@ -62,4 +110,50 @@ await act('watch_object', { enabled: true });
 interrupt = () => act('forget_object');
 await run(180000);
 assert.equal((await latest()).known, false);
+interrupt = undefined;
+await act('remember_object', { camera: 'Door', area });
+const short = {
+  ...host,
+  archiveTimes: (cameraId: string) => [
+    { cameraId, startTime: at + 60_000, endTime: at + 60_800 },
+    { cameraId, startTime: at + 1000, endTime: at + 5000 },
+  ],
+};
+const lookup = await objectMemory(short, 'object_memory', { object: 'toy', checkLatest: true }, ctx);
+assert.deepEqual(
+  lookup.references?.map((r) => r.timestamp),
+  [at, at + 60400],
+);
+const missing = await objectMemory({ ...host, inspect: async () => new Map() }, 'object_memory', { object: 'toy' }, ctx);
+assert.equal((missing.content as { sourceFrameAvailable: boolean }).sourceFrameAvailable, false);
+assert.equal(missing.references?.length, 0);
+interrupt = () => act('forget_object');
+const removed = await act('object_memory');
+assert.ok(removed.error && !removed.images && !removed.content);
+interrupt = undefined;
+await act('remember_object', { camera: 'Door', area });
+const request = { object: 'toy', carried: true, mode: 'appeared' };
+const revoked = await callAssistantTool(
+  {
+    ...host,
+    markedThing: async (query) => {
+      await act('forget_object');
+      return { state: 'uncertain', markedMs: query.atMs, pictures: { marked: old }, looks: 1 };
+    },
+  },
+  'marked_thing',
+  request,
+  ctx,
+);
+assert.ok(revoked.error && !revoked.images && !revoked.content);
+await act('remember_object', { camera: 'Door', area });
+assert.ok((await callAssistantTool(host, 'marked_thing', request, { ...ctx, role: 'user' } as AssistantToolContext)).error);
+const uncertain = await callAssistantTool(
+  { ...host, markedThing: async (query) => ({ state: 'uncertain', markedMs: query.atMs, pictures: { marked: old }, looks: 1 }) },
+  'marked_thing',
+  request,
+  ctx,
+);
+assert.ok((uncertain.content as { uncertain?: string }).uncertain);
+assert.ok(!('stillThere' in (uncertain.content as object)));
 console.log('watch.spec: movement, same spot, duplicates, low texture, two separate sightings, no write after forget OK');

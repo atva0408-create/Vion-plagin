@@ -315,4 +315,103 @@ const query = (carried: boolean) => ({ place: { x: 0.42, y: 0.52, width: 0.12, h
   assert.ok(!sameThing(RED, { ...RED, colour: [30, 30, 200] }), 'the same pattern of another colour is another thing');
 }
 
-console.log('thing.spec: a marked thing outlined, when it went (a passer-by skipped, to the second), where it was carried and by whom, still there, the night, nothing outlined, the outliner failing — ok');
+// Loss of frame data or a partial response must not be interpreted as removal.
+{
+  const { sources } = world({ stays: true });
+  const loss = await followThing({
+    ...sources,
+    lookOf: async (image, outline) => decode(image) === MARK ? sources.lookOf(image, outline) : undefined,
+  }, query(true));
+  assert.equal(loss.state, 'uncertain');
+  assert.equal(loss.carried, undefined);
+  const partial = await followThing({
+    ...sources,
+    outline: async (image, prompts) => decode(image) === MARK ? sources.outline(image, prompts) : [],
+  }, query(true));
+  assert.equal(partial.state, 'uncertain');
+}
+
+// A box intersection does not establish a hand-off, even when it lasts several frames.
+{
+  const blocked = await followThing(world({ stays: true, hidden: [END - 60 * S, END] }).sources, query(true));
+  assert.equal(blocked.state, 'uncertain', 'occluded throughout all confirmation frames');
+  const missing = await followThing(
+    {
+      ...world().sources,
+      recorded: () => [
+        { startMs: MARK, endMs: TAKEN - 100 },
+        { startMs: TAKEN + 2100, endMs: END },
+      ],
+    },
+    query(true),
+  );
+  assert.equal(missing.gap, true);
+  assert.equal(missing.carried?.by, undefined);
+  const check = (people: ThingSources['people']) => followThing({ ...world().sources, people }, query(true));
+  const passer = { eventId: 'stopped', trackId: 2, box: { x: 0.55, y: 0.25, width: 0.44, height: 0.55 } };
+  const still = await check(async () => [passer]);
+  assert.equal(still.carried?.by, undefined, 'standing by a moving object is insufficient');
+  const once = await check(async (t) => (t >= TAKEN && t < TAKEN + 500 ? [passer, passer, passer] : []));
+  assert.equal(once.carried?.by, undefined, 'one tick cannot count several times');
+  const both = await check(async (t) => {
+    const person = peopleAt(t).find((p) => p.eventId === 'ev-took');
+    return person ? [person, { ...person, eventId: 'other' }] : [];
+  });
+  assert.equal(both.carried?.by, undefined, 'equal tracks cannot be resolved by insertion order');
+  assert.equal(both.carried?.uncertainty, 'multiple-tracks');
+  const moving = await check(async (t) => [...peopleAt(t), passer]);
+  assert.equal(moving.carried?.by?.eventId, 'ev-took');
+}
+// A delivery seen from the final mark must play back in the camera's own time.
+{
+  const flip = (t: number) => END + MARK - t;
+  const { sources } = world();
+  const reversed: ThingSources = {
+    ...sources,
+    recorded: (a, b) => {
+      assert.deepEqual([a, b], [MARK, END]);
+      return [{ startMs: MARK, endMs: END }];
+    },
+    frame: async (t) => {
+      assert.ok(t >= MARK && t <= END);
+      return encode(flip(t));
+    },
+    people: async (t) => peopleAt(flip(t)).map((p) => ({ ...p, tickMs: t })),
+    changes: async (_, a, b, backwards) => {
+      assert.deepEqual([a, b, backwards], [MARK, END, true]);
+      return { changes: [{ beforeMs: flip(TAKEN + 9000), afterMs: flip(TAKEN - 1000) }] };
+    },
+  };
+  const ask = { ...query(true), atMs: END, fromMs: MARK };
+  const arrival = await followThing(reversed, ask);
+  assert.equal(arrival.carried?.by?.eventId, 'ev-took');
+  assert.ok(arrival.goneMs! < arrival.lastThereMs! && Math.abs(arrival.lastThereMs! - flip(TAKEN)) < 1500);
+  assert.equal(decode(arrival.pictures.before!), flip(arrival.lastThereMs!));
+  const path = arrival.carried!.track.map((p) => p.atMs);
+  assert.deepEqual(
+    path,
+    path.slice().sort((a, b) => a - b),
+  );
+  assert.equal(arrival.carried!.lastSeenMs, path[0]);
+  const gap = await followThing(
+    {
+      ...reversed,
+      recorded: () => [
+        { startMs: MARK, endMs: flip(TAKEN + 2100) },
+        { startMs: flip(TAKEN - 100), endMs: END },
+      ],
+    },
+    ask,
+  );
+  assert.equal(gap.gap, true);
+  assert.equal(gap.carried?.by, undefined);
+  const turn = await followThing({ ...reversed, changes: async () => ({ changes: [], turnedMs: flip(PASS) }) }, ask);
+  assert.equal(turn.turnedMs, flip(PASS));
+  assert.equal(turn.state, 'still-there');
+  const stale = await followThing({ ...reversed, people: async (t) => peopleAt(flip(t)).map((p) => ({ ...p, tickMs: MARK })) }, ask);
+  assert.equal(stale.carried?.by, undefined);
+}
+
+console.log(
+  'thing.spec: a marked thing outlined, when it went (a passer-by skipped, to the second), where it was carried and by whom, still there, the night, nothing outlined, the outliner failing — ok',
+);

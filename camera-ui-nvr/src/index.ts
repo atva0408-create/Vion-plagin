@@ -54,7 +54,7 @@ import type { PersonHit, PersonVector } from './people.js';
 import type { ClipEncoder, ClipReindexStatus, ClipSearchResult, TextEmbedding, TextFindAnswer } from './semantic.js';
 import type { GoneAnswer, Place } from './gone.js';
 import type { PlaceHistoryAnswer, PlaceLook, PlaceMode } from './place.js';
-import type { Outlined, PersonThere, Prompt, ThingAnswer } from './thing.js';
+import type { Outlined, PersonThere, Prompt, ThingAnswer, ThingQuery } from './thing.js';
 import type { EventRow, Keyframe, SegmentRow } from './store.js';
 import type { IndexFilter } from './vector-index.js';
 import type { H264Encoder } from './media/transcode.js';
@@ -4146,7 +4146,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * carried and with whom, by its outline (SAM 2 of a detection plugin, on the CPU: about 2 s a picture, minutes for an
    * answer). One at a time with objectGone and placeHistory: each decodes the recording for minutes.
    */
-  public async markedThing(query: { cameraId: string; place: Place; atMs: number; toMs: number; carried: boolean }): Promise<ThingAnswer> {
+  public async markedThing(query: ThingQuery): Promise<ThingAnswer> {
     await this.ready;
     // the question's time counts from now: a wait behind another question was not in it, and the assistant's call ended
     // after 10 minutes while the work went on
@@ -4156,7 +4156,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return run;
   }
 
-  private async markedThingNow(query: { cameraId: string; place: Place; atMs: number; toMs: number; carried: boolean }, asked: number): Promise<ThingAnswer> {
+  private async markedThingNow(query: ThingQuery, asked: number): Promise<ThingAnswer> {
     const { cameraId } = query;
     const deadline = asked + THING_BUDGET_MS;
     const role = this.primaryRole(cameraId);
@@ -4167,6 +4167,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     let problem: string | undefined;
     // whether a picture is the night one (infrared, no colour), once a picture: its things' colours are not compared
     const nights = new WeakMap<Uint8Array, boolean>();
+    // Box, grid and person prompts may all outline the same object. Decode a crop
+    // once per frame and rectangle while applying each distinct mask separately.
+    const crops = new WeakMap<Uint8Array, Map<string, Uint8Array>>();
     const nightOf = async (picture: Uint8Array) => {
       if (!nights.has(picture)) nights.set(picture, ((await colourOfPicture(ffmpeg, picture)) ?? 0) < NIGHT_COLOUR);
       return nights.get(picture)!;
@@ -4186,7 +4189,14 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         outline: (picture, prompts) => this.askOutliner(picture, prompts, deadline),
         lookOf: async (picture, outline) => {
           try {
-            const rgb = await rgbPatchOfPicture(ffmpeg, picture, outline.box);
+            let regions = crops.get(picture);
+            if (!regions) {
+              regions = new Map();
+              crops.set(picture, regions);
+            }
+            const key = JSON.stringify(outline.box);
+            const rgb = regions.get(key) ?? (await rgbPatchOfPicture(ffmpeg, picture, outline.box));
+            if (rgb) regions.set(key, rgb);
             return rgb ? thingLook(rgb, outline, await nightOf(picture)) : undefined;
           } catch (error) {
             // one outline that cannot be cut is no thing there; the question goes on
@@ -4196,7 +4206,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
           }
         },
         // the place's keyframe looks, as placeHistory takes them: the cheap first pass that finds the moments
-        changes: async (place, from, to) => {
+        changes: async (place, from, to, backwards) => {
           const read = new Map<number, PlaceLook | undefined>();
           const looks = await placeHistory(
             {
@@ -4217,17 +4227,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
                 return seen;
               },
             },
-            { place, atMs: from, fromMs: from, toMs: to, mode: 'gone' },
+            { place, atMs: backwards ? to : from, fromMs: from, toMs: to, mode: backwards ? 'appeared' : 'gone' },
           );
           const turn = looks.changes.find((change) => change.kind === 'turned');
           return {
             changes: looks.changes.filter((change) => change.kind === 'changed').map(({ beforeMs, afterMs }) => ({ beforeMs, afterMs })),
-            ...(turn ? { turnedMs: turn.beforeMs } : {}),
+            ...(turn ? { turnedMs: backwards ? turn.afterMs : turn.beforeMs } : {}),
           };
         },
         people: async (atMs) => this.peopleAt(cameraId, atMs),
       },
-      { place: insidePicture(query.place), atMs: query.atMs, toMs: query.toMs, carried: query.carried, budgetMs: deadline - Date.now() },
+      { place: insidePicture(query.place), atMs: query.atMs, fromMs: query.fromMs, toMs: query.toMs, carried: query.carried, budgetMs: deadline - Date.now() },
     );
     if (unreadable) this.logger.warn(`The marked thing of ${cameraId}: ${unreadable} picture(s) could not be read: ${problem}`);
     // the pictures as crops around the thing (whole frames of the main stream are megabytes for the model to look at)
@@ -4290,7 +4300,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         await new Promise((resolve) => setTimeout(resolve, FIND_LOAD_POLL_MS));
         continue;
       }
-      return (answer.pictures[0]?.answers ?? prompts.map(() => ({ score: 0, present: false }))).map((a) => ({
+      const answers = answer.pictures[0]?.answers;
+      if (answers?.length !== prompts.length) return { problem: 'incomplete outline response' };
+      return answers.map((a) => ({
         score: Number(a.score) || 0,
         present: a.present === true,
         ...(a.mask ? { mask: { ...a.mask, data: new Uint8Array(a.mask.data) } } : {}),
@@ -4303,7 +4315,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const people: PersonThere[] = [];
     let unread = 0;
     for (const { eventId, data } of this.store.traceNear(cameraId, atMs, PEOPLE_NEAR_MS, EVENT_LONGEST_MS)) {
-      let tick: { world?: { id?: number; label?: string; box?: number[] }[] };
+      let tick: { tMs?: number; world?: { id?: number; label?: string; box?: number[] }[] };
       try {
         tick = JSON.parse(data) as typeof tick;
       } catch {
@@ -4314,7 +4326,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       for (const tracked of tick.world ?? []) {
         const box = tracked.box;
         if (tracked.label !== 'person' || !Array.isArray(box) || box.length < 4 || typeof tracked.id !== 'number') continue;
-        people.push({ eventId, trackId: tracked.id, box: { x: box[0], y: box[1], width: box[2], height: box[3] } });
+        if (!box.slice(0, 4).every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) continue;
+        const tickMs = Math.round(Number(tick.tMs));
+        if (!Number.isSafeInteger(tickMs) || Math.abs(tickMs - atMs) > PEOPLE_NEAR_MS) continue;
+        people.push({ eventId, trackId: tracked.id, tickMs, box: { x: box[0], y: box[1], width: box[2], height: box[3] } });
       }
     }
     if (unread) this.logger.debug(`${unread} trace tick(s) of ${cameraId} about ${atMs} could not be read`);

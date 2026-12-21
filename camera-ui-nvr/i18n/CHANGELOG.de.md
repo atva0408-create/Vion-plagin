@@ -1,3 +1,7 @@
+## [0.25.20]
+
+- Nika sucht vor und nach einer Markierung nach dem Auftauchen oder Verschwinden eines Gegenstands. Gespeicherte Markierungen lassen sich per Name abrufen. Bei mehrdeutigen Bewegungen und Aufnahmelücken bleibt die Zuordnung offen. Die Bildsuche berücksichtigt Farben und kurze Aufnahmen.
+
 ## [0.25.19]
 
 - Bei hoher Auslastung vergleicht Nika Ereignisse mit einer Stichprobe aus dem gesamten verfügbaren Zeitraum. Der Bericht enthält die Stichprobengröße und die Zahl der geeigneten Ereignisse. Genau 4.096 Ereignisse gelten als vollständig.

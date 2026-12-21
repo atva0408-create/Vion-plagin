@@ -150,7 +150,7 @@ export const INSIGHT_TOOLS: AssistantToolSpec[] = [
     description:
       'Where was a remembered object last seen? Read my own confirmed locations and the archived frame. Only for a request ' +
       'about its current state, set checkLatest to compare the last recorded view of that place. Do not claim identity or ' +
-      'presence from similarity.',
+      'presence from similarity. Use marked_thing with this saved object for who brought (appeared) or took (gone) it.',
     inputSchema: { type: 'object', properties: { object, camera, checkLatest: { type: 'boolean' } }, required: ['object'] },
   },
   {
