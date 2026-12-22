@@ -44,6 +44,7 @@ export interface RecorderOptions {
 
 interface Gop {
   tsUs: number;
+  lastUs: number;
   packets: Buffer[];
   bytes: number;
 }
@@ -187,6 +188,7 @@ export class Recorder {
   private soundMs: number | undefined;
   /** The stream was started again for its lost sound: once per connection, the next one watches anew. */
   private soundRestarted = false;
+  private soundDeferred = false;
   private keyframeWarned = false;
   private gop: Gop | undefined;
   private ring: Gop[] = [];
@@ -217,6 +219,7 @@ export class Recorder {
         // comes in many chunks): a continuous recording begins with that GOP, it waited for the next keyframe (the
         // first GOP of every connection was lost, 50 s on the Xiaomi's second stream)
         if (this.opts.mode === 'continuous' && !this.segment && this.gop && !this.stopped) this.openSegment(this.gop.tsUs, [this.gop]);
+        else if (this.triggeredAtUs) this.tryBufferedStart();
       }
     });
   }
@@ -261,12 +264,14 @@ export class Recorder {
   public trigger(untilUs: number): void {
     if (!this.segment && !this.triggeredAtUs) this.triggeredAtUs = Date.now() * 1000;
     this.recordUntilUs = Math.max(this.recordUntilUs, untilUs);
+    if (!this.segment) this.tryBufferedStart();
   }
 
   /** Records until `untilUs` whatever the detections say; 0 ends the manual recording (detections keep theirs). */
   public setManual(untilUs: number): void {
     if (untilUs > 0 && !this.segment && !this.triggeredAtUs) this.triggeredAtUs = Date.now() * 1000;
     this.manualUntilUs = untilUs;
+    if (untilUs > 0 && !this.segment) this.tryBufferedStart();
   }
 
   /** Detach first. The old process or HTTP request can still deliver data and close after the next start. */
@@ -397,6 +402,7 @@ export class Recorder {
     this.videoMs = undefined;
     this.soundMs = undefined;
     this.soundRestarted = false;
+    this.soundDeferred = false;
     this.gop = undefined;
     this.ring = [];
     // the next connection may carry another codec, resolution or PID (camera reconfigured, fallback
@@ -448,6 +454,14 @@ export class Recorder {
     const now = Date.now();
     // the video has stopped too: the whole stream stalls, and the end of the file and of the stream deal with that
     if (now - this.videoMs > VIDEO_STALL_MS || now - this.soundMs <= SOUND_GAP_MS) return;
+    // Reconnecting the audio input also tears down the video. Preserve a
+    // requested recording (including the wait for its first keyframe) and
+    // retry when it ends only if sound has still not returned.
+    if (now * 1000 < Math.max(this.recordUntilUs, this.manualUntilUs) || (this.opts.mode === 'event' && this.segment)) {
+      if (!this.soundDeferred) this.opts.log('warn', `${this.label} sound interrupted during recording, keeping video until the event ends`);
+      this.soundDeferred = true;
+      return;
+    }
     this.soundRestarted = true;
     const gapS = Math.round((now - this.soundMs) / 1000);
     this.opts.log('warn', `${this.label} the sound stopped ${gapS} s ago while the video goes on: starting the stream again to get it back`);
@@ -475,7 +489,10 @@ export class Recorder {
     }
     const audio = this.opts.audio === true && pid === this.demux.audioPid;
     if ((pid !== this.demux.videoPid && !audio) || !this.demux.codec) return;
-    if (audio) this.soundMs = Date.now();
+    if (audio) {
+      this.soundMs = Date.now();
+      this.soundDeferred = false;
+    }
 
     if (pusi && !audio) {
       // the frame before this one ended without a picture (parameter sets or SEI alone): it starts nothing
@@ -576,7 +593,13 @@ export class Recorder {
     this.held = undefined;
     // a hole in the video: the file ends before it (FRAME_GAP_US)
     if (this.segment && held.tsUs !== undefined && held.tsUs - this.segment.endUs > FRAME_GAP_US) this.closeSegmentSoon();
+    if (this.gop && held.tsUs !== undefined && held.tsUs - this.gop.lastUs > FRAME_GAP_US) {
+      // Never replay the old keyframe and packets on the other side of a stall.
+      this.gop = undefined;
+      this.ring = [];
+    }
     if (keyframe && held.tsUs !== undefined) this.onKeyframe(held.tsUs);
+    if (this.gop && held.tsUs !== undefined) this.gop.lastUs = Math.max(this.gop.lastUs, held.tsUs);
     for (const pkt of held.packets) this.keep(pkt);
     if (this.segment && held.tsUs !== undefined) this.segment.endUs = Math.max(this.segment.endUs, held.tsUs);
   }
@@ -609,7 +632,7 @@ export class Recorder {
       let total = this.ring.reduce((n, g) => n + g.bytes, 0);
       while (this.ring.length > 1 && total > 64 * 1024 * 1024) total -= this.ring.shift()!.bytes;
     }
-    this.gop = { tsUs, packets: [], bytes: 0 };
+    this.gop = { tsUs, lastUs: tsUs, packets: [], bytes: 0 };
 
     const wantRecord = this.opts.mode === 'continuous' || tsUs < this.recordUntilUs || tsUs < this.manualUntilUs;
     if (this.segment) {
@@ -623,18 +646,37 @@ export class Recorder {
         this.segment.keyframes.push([this.segment.bytes, tsUs]);
       }
     } else if (wantRecord && this.codec) {
-      // event mode: start from the buffered GOPs covering the pre-buffer
-      const fromUs = Math.min(tsUs, this.triggeredAtUs || tsUs) - this.opts.preBufferSec * 1_000_000;
-      this.triggeredAtUs = 0;
-      // the GOP containing `fromUs` and everything after it
-      let first = this.ring.length;
-      for (let idx = this.ring.length - 1; idx >= 0; idx--) {
-        first = idx;
-        if (this.ring[idx].tsUs <= fromUs) break;
-      }
-      const backlog = this.opts.mode === 'event' ? this.ring.slice(first).filter((g) => g.tsUs > this.lastWrittenGopUs) : [];
-      this.openSegment(backlog[0]?.tsUs ?? tsUs, backlog);
+      this.startFromBuffer(tsUs, false);
     }
+  }
+
+  /** An event can begin and end between two keyframes. Its first keyframe
+   * and the video since then are already in memory. Flush those packets
+   * once and append new packets directly to the same segment. */
+  private tryBufferedStart(): void {
+    const current = this.gop;
+    if (this.stopped || this.segment || this.opts.mode !== 'event' || !this.codec || !current?.packets.length) return;
+    const now = Date.now();
+    if (now * 1000 >= Math.max(this.recordUntilUs, this.manualUntilUs) || current.tsUs <= this.lastWrittenGopUs) return;
+    if (this.videoMs === undefined || now - this.videoMs > VIDEO_STALL_MS) return;
+    this.startFromBuffer(now * 1000, true);
+  }
+
+  private startFromBuffer(tsUs: number, includeCurrent: boolean): void {
+    const current = this.gop!;
+    const fromUs = Math.min(tsUs, this.triggeredAtUs || tsUs) - this.opts.preBufferSec * 1_000_000;
+    let first = this.ring.length;
+    if (!includeCurrent || fromUs < current.tsUs) {
+      // Keep the entire group containing the start of the pre-buffer.
+      for (let i = this.ring.length - 1; i >= 0; i--) {
+        first = i;
+        if (this.ring[i].tsUs <= fromUs) break;
+      }
+    }
+    const backlog = this.opts.mode === 'event' ? this.ring.slice(first).filter((g) => g.tsUs > this.lastWrittenGopUs) : [];
+    if (includeCurrent) backlog.push(current);
+    this.openSegment(backlog[0]?.tsUs ?? tsUs, backlog);
+    if (this.segment) this.triggeredAtUs = 0;
   }
 
   private openSegment(startUs: number, backlog: Gop[]): void {
@@ -684,6 +726,7 @@ export class Recorder {
     for (const gop of backlog) {
       this.segment.keyframes.push([this.segment.bytes, gop.tsUs]);
       for (const p of gop.packets) this.write(p);
+      this.segment.endUs = Math.max(this.segment.endUs, gop.lastUs);
     }
     if (this.gop && !backlog.includes(this.gop)) this.segment.keyframes.push([this.segment.bytes, this.gop.tsUs]);
     // index the first keyframes now: playback and scrub reaching a brand-new segment (rollover at the

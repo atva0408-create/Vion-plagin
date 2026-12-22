@@ -1,3 +1,7 @@
+## [0.25.22]
+
+- A short event or manual recording can now start from the buffered keyframe without waiting for the next one. When sound drops during a requested recording, the recorder keeps the video and retries the audio connection after the event if needed.
+
 ## [0.25.21]
 
 - Nika now reviews the moments around detected activity, including the end of long events and short clips. You can recheck one time in detail. Incident reports flag missing footage and unreadable frames for each camera.

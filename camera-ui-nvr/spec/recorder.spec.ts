@@ -954,6 +954,71 @@ Date.now = () => clock;
   quiet.store.close();
 }
 
+// Short requests inside a long group of pictures must reach disk even if the next
+// keyframe arrives only after the recording window has closed.
+for (const codec of ['h264', 'h265'] as const) {
+  for (const manual of [false, true]) {
+    const name = 'short-' + codec + (manual ? '-manual' : '-event');
+    const t0 = clock;
+    const { rec, store, feed } = recorder(name, { mode: 'event' });
+    for (let n = 0; n < 12; n++) {
+      clock = t0 + n * 1000;
+      if (n === 5 || n === 6) {
+        const until = (t0 + 8000) * 1000;
+        if (manual) rec.setManual(until);
+        else rec.trigger(until);
+        assert.equal(rec.isRecording, true, 'begin with the buffered keyframe without waiting');
+      }
+      feed(stream(codec, { gops: 1, firstGop: n, keyframes: n === 0 || n === 10 }));
+    }
+    await rec.stop();
+    const rows = store.segments(name, 'high', 0, Number.MAX_SAFE_INTEGER);
+    assert.equal(rows.length, 1, 'repeated triggers reuse one file');
+    const [row] = rows;
+    assert.equal(row.start_us, t0 * 1000);
+    assert.equal(row.end_us, (t0 + 10000) * 1000);
+    const keys = parseKeyframes(row.keyframes);
+    assert.equal(keys.length, 1);
+    assert.ok((await readKeyframe(row, keys[0]))?.data.length);
+    assert.equal(row.bytes, statSync(row.path).size);
+    const previous = stream(codec, { gops: 1 });
+    const tail = stream(codec, { gops: 1, firstGop: 1, keyframes: false });
+    assert.equal(row.bytes, previous.length + 9 * (tail.length - 2 * TS), '100 pictures stored once and both MPEG-TS tables');
+    store.close();
+  }
+}
+{
+  const { rec, store, feed } = recorder('short-backlog', { mode: 'event' });
+  rec.update({ preBufferSec: 3 });
+  const start = clock;
+  for (let n = 0; n < 7; n++) {
+    clock = start + n * 1000;
+    feed(stream('h264', { gops: 1, firstGop: n }));
+  }
+  clock = start + 6800;
+  rec.trigger((clock + 2000) * 1000);
+  await rec.stop();
+  const [row] = store.segments('short-backlog', 'high', 0, Number.MAX_SAFE_INTEGER);
+  assert.deepEqual(parseKeyframes(row.keyframes).map((k) => (k.tsUs - start * 1000) / US), [3, 4, 5, 6]);
+  assert.equal(row.end_us, start * 1000 + 6900000, 'a stop before another packet preserves the latest buffered frame time');
+  store.close();
+}
+{
+  const { rec, store, feed } = recorder('short-stalled', { mode: 'event' });
+  feed(stream('h264', { gops: 1 }));
+  clock += 35_000;
+  rec.trigger((clock + 10000) * 1000);
+  assert.equal(rec.isRecording, false, 'a stale picture cannot start a request after a stall');
+  feed(stream('h264', { gops: 1, firstGop: 35, keyframes: false }));
+  assert.equal(rec.isRecording, false, 'do not join motion to an old keyframe across a gap');
+  clock += 1000;
+  feed(stream('h264', { gops: 1, firstGop: 36 }));
+  await rec.stop();
+  const [fresh] = store.segments('short-stalled', 'high', 0, Number.MAX_SAFE_INTEGER);
+  assert.equal(fresh.start_us, clock * 1000);
+  store.close();
+}
+
 // ------------------------------------------------------------------ the demuxer once the codec is known
 {
   // The recorder's demuxer learns the codec and the size of the picture from the first keyframe. It was given every
@@ -1119,6 +1184,24 @@ Date.now = () => clock;
   }
   const seconds = (withSound: number, without: number) => [...Array<boolean>(withSound).fill(true), ...Array<boolean>(without).fill(false)];
 
+  for (const recover of [false, true]) {
+    const name = recover ? 'sound-returns' : 'sound-waits';
+    const { rec, feed, store } = recorder(name, { mode: 'event' });
+    rec.update({ audio: true });
+    const kills: number[] = [];
+    (rec as unknown as { proc: { kill(signal: string): void } }).proc = { kill: () => kills.push(clock) };
+    const counters = { video: { value: 0 }, sound: { value: 0 } };
+    const start = clock;
+    for (let n = 0; n < 42; n++) {
+      clock = start + n * 1000;
+      if (n === 2) rec.trigger((start + 35_000) * 1000);
+      feed(second(n, n < 5 || (recover && n >= 30), counters));
+      if (n < 35) assert.equal(kills.length, 0, 'recovering the microphone must not kill video during the event');
+    }
+    assert.equal(kills.length, recover ? 0 : 1, 'only a persistent sound outage is retried once the event has ended');
+    await rec.stop();
+    store.close();
+  }
   const lost = await run('sound-lost', true, seconds(5, 40));
   assert.equal(lost.restarts.length, 1, `sound gone for 40 s with the video going on: the stream starts again once (${lost.restarts.length})`);
   const after = lost.restarts[0]! - lost.lastSound!;
@@ -1138,6 +1221,6 @@ Date.now = () => clock;
 Date.now = realNow;
 
 console.log(
-  'recorder.spec: keyframes behind parameter sets and a long SEI (H.264, HEVC), no-keyframe warning, failing index database, broken file, stop() waits for a closing file, frame times (healthy stream as before, stalls, drift), sound on: the MPEG-TS video with the sound of the camera, the MPEG-TS alone without sound, a new address while go2rtc is asked, no restart by an update that does not name the sound, a file ends with its last frame, the demuxer only until the codec is known, a file without a keyframe goes with its row — ok',
+  'recorder.spec: keyframes behind parameter sets and a long SEI (H.264, HEVC), no-keyframe warning, failing index database, broken file, stop() waits for a closing file, frame times (healthy stream as before, stalls, drift), short event and manual recording within a GOP, audio reconnect deferred during events, sound on: the MPEG-TS video with the sound of the camera, the MPEG-TS alone without sound, a new address while go2rtc is asked, no restart by an update that does not name the sound, a file ends with its last frame, the demuxer only until the codec is known, a file without a keyframe goes with its row — ok',
 );
 process.exit(0);

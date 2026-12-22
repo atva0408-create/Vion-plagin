@@ -1,3 +1,7 @@
+## [0.25.22]
+
+- Kurze Ereignisse und manuelle Aufnahmen können mit dem gepufferten Schlüsselbild beginnen. Bei einem Tonausfall während einer angeforderten Aufnahme läuft das Video weiter. Die Verbindung wird nach dem Ereignis nur bei weiterhin fehlendem Ton neu aufgebaut.
+
 ## [0.25.21]
 
 - Nika prüft Bilder kurz vor und nach erkannter Bewegung, auch bei kurzen Aufnahmen und am Ende langer Ereignisse. Einzelne Zeitpunkte lassen sich erneut prüfen. Der Vorfallbericht nennt Aufnahmelücken und nicht lesbare Bilder für jede Kamera.
