@@ -18,6 +18,8 @@ Der Videorekorder von VION: Er zeichnet Ihre Kameras auf und speichert das Archi
 
 ## Einstellungen
 
-- „Aufzeichnungen aufbewahren, Tage“: Ältere Videos und Ereignisse werden automatisch gelöscht; nicht länger, als der Tarif erlaubt.
+- „Aufzeichnungen aufbewahren, Tage“: Ältere Videos und Ereignisse werden automatisch gelöscht, außer Favoriten; nicht länger, als der Tarif erlaubt. Eine einzelne Kamera kann in ihren Einstellungen eine eigene Frist haben.
+- „Hohe Auflösung aufbewahren, Tage“: Das Video in hoher Auflösung geht früher, das in niedriger bleibt: Auf dieselbe Festplatte passen mehr Tage.
+- „Videos der Favoriten, GB“: wie viel Video von Favoriten nach der Frist bleibt.
 - „Archivlimit, GB“ und „Minimaler freier Speicherplatz, %“: Überschreitet das Archiv das Limit oder ist weniger Speicherplatz frei, werden die ältesten Aufzeichnungen gelöscht.
 - „Ton aufzeichnen“: speichert den Ton der Kameras im Archiv; standardmäßig aus.

@@ -6,7 +6,8 @@ const config: CameraUiBuildOptions = {
   input: ['src/index.ts'],
   mode: mode === 'development' ? 'development' : 'production',
   external: [],
-  additionalFiles: ['i18n'],
+  // the font of the date on exported video (src/stamp.ts)
+  additionalFiles: ['i18n', 'assets'],
 };
 
 export default config;

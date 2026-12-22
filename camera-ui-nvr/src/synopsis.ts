@@ -141,7 +141,7 @@ export async function combine(parts: Part[], dir: string, language: string, stam
     const when = (v: View) => stamp.format(v.part.at + v.offset * 1000);
     for (const [id, label] of [title, 'A    ' + when(first), 'B    ' + when(second)].entries()) await writeFile(join(dir, 'label-' + id + '.txt'), label);
     const text = (n: number, color: string, x: number, y: number) =>
-      'drawtext=textfile=label-' + n + '.txt:expansion=none:fontsize=21:fontcolor=' + color + ':x=' + x + ':y=' + y;
+      'drawtext=fontfile=stamp.ttf:textfile=label-' + n + '.txt:expansion=none:fontsize=21:fontcolor=' + color + ':x=' + x + ':y=' + y;
     const colors = ['0x51D3F9', '0xFFC35F'];
     const segment = (n: number, v: View, crop: string, out: string) =>
       '[' +

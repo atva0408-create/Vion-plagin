@@ -1,3 +1,14 @@
+## [0.25.25]
+
+- Videos der Favoriten bleiben jetzt erhalten: Sie werden weder nach Alter noch bei Platzmangel gelöscht, solange sie in ihr eigenes Limit passen („Videos der Favoriten, GB“, standardmäßig 10 GB). Die Frist des Tarifs gilt auch für sie.
+- Mehr Tage auf derselben Festplatte: Videos in hoher Auflösung können früher gelöscht werden, die in niedriger bleiben bis zum Ende der Frist („Hohe Auflösung aufbewahren, Tage“). Standardmäßig aus.
+- Eine Kamera kann eine eigene Archivfrist haben (Kameraeinstellungen → „Aufnahme“, der VION-Server muss dieses Feld kennen). Wird der Platz knapp, gehen zuerst die Aufnahmen, deren Frist am weitesten abgelaufen ist.
+- War der Hauptstream unterbrochen und der leichtere lief weiter, lässt sich diese Zeit jetzt ansehen: Der Player wechselt den Stream von selbst.
+- Die Übersicht zeigt, wie jede Kamera wirklich aufgezeichnet wird: Auflösung, Codec und Bitrate jedes Streams, gemessen an den neuesten Dateien, mit Hinweisen, wenn Qualität oder Platzbedarf besser sein können. Auch der Assistent kann es nennen.
+- Ein exportiertes Video kann Datum, Uhrzeit und Kameranamen im Bild zeigen. Die Schrift wird mit dem Plugin geliefert.
+- Die Exportschätzung nennt, wie viel Zeit in jeder Datei nicht aufgezeichnet wurde, und die längsten Pausen.
+- Behoben: Unter Windows mit dem ffmpeg von VION blieb der Videoüberblick des Assistenten ohne Ausschnitte, weil ffmpeg keine Schrift für das Datum fand.
+
 ## [0.25.24]
 
 - Markieren Sie eine Stelle im Kamerabild und sehen Sie, wer dort war: Personen, Fahrzeuge und Tiere mit Uhrzeit, kleinem Bild und dem Moment in der Aufnahme. Die Liste stammt aus den gespeicherten Bewegungsspuren und braucht weder den Assistenten noch ein neuronales Netz.

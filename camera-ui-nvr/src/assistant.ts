@@ -16,11 +16,14 @@ import type { Highlight, ReviewWindow, reviewEvents } from './insights.js';
 import { confirmedMark, objectMemory } from './object-memory.js';
 import type { MemoryStore } from './object-memory.js';
 import type { Recap } from './recap.js';
+import { ADVICE_WORDS } from './quality.js';
+
 import type { AssistantToolContext, AssistantToolImage, AssistantToolReference, AssistantToolResult, AssistantToolSpec } from '@camera.ui/sdk';
 import type { FaceProfile } from './faces.js';
 import type { GoneAnswer, Place } from './gone.js';
 import type { PlaceHistoryAnswer, PlaceMode, PlaceQuery } from './place.js';
 import type { PlaceVisit, PlaceVisits } from './visits.js';
+import type { StreamQuality } from './quality.js';
 import type { ThingAnswer, ThingQuery } from './thing.js';
 import type { ClipSearchResult } from './semantic.js';
 import type {
@@ -546,8 +549,10 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
     name: 'storage_forecast',
     description:
       'How long the archive lasts: the disk (total, used, free), the recorder quota and retention, per camera the days in the archive and the ' +
-      'stream in MB/h, and how many days of recording the space holds at the current rate, or that the retention limits the archive first. ' +
-      'Says first when recording is paused for lack of space.',
+      'stream in MB/h, and how many days of recording the space holds at the current rate, or that the retention limits the archive first; the ' +
+      'days of the high resolution, of single cameras, and the room of the favourites. To fit more days: fewer days of the high resolution. ' +
+      'Also how good the picture of the archive is: per camera the resolution, codec, bit rate and key frames of each recorded stream, with ' +
+      'advice where it can be better or smaller. Says first when recording is paused for lack of space.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -1941,6 +1946,12 @@ function causeOf(events: SystemEvent[], cameraId: string, start: number, end: nu
   return event ? `${event.type}: ${event.message}` : undefined;
 }
 
+/** «high 1920x1080 h264, 2.1 Mbit/s, a key frame every 2 s». */
+function streamInWords(stream: StreamQuality): string {
+  const interval = stream.keyframeSec ? `, a key frame every ${stream.keyframeSec} s` : '';
+  return `${stream.role} ${stream.width}x${stream.height} ${stream.codec}, ${Math.round(stream.kbps / 100) / 10} Mbit/s${interval}`;
+}
+
 async function storageForecast(host: AssistantHost, ctx: AssistantToolContext): Promise<AssistantToolResult> {
   const stats = await host.storage(ctx.timezone);
   const names = cameraNames(host);
@@ -1951,13 +1962,29 @@ async function storageForecast(host: AssistantHost, ctx: AssistantToolContext): 
     usedGB: Math.round((cam.usedBytes / 1024 ** 3) * 100) / 100,
     daysInArchive: cam.daysCount,
     ...(cam.oldestDay ? { oldestDay: cam.oldestDay } : {}),
+    ...(cam.retentionDays ? { ownRetentionDays: cam.retentionDays } : {}),
+    ...(cam.oneStream ? { oneStream: 'recorded in one stream: it is kept for the whole retention' } : {}),
     streamMBh: cam.bandwidthMBh,
+    ...(cam.streams?.length ? { recordedAs: cam.streams.map(streamInWords) } : {}),
+    ...(cam.advice?.length ? { qualityAdvice: cam.advice.map((advice) => ADVICE_WORDS[advice]) } : {}),
   }));
   return {
     content: {
       ...(stats.paused ? { paused: 'Recording is paused: there is not enough free disk space. Free space or lower the retention.' } : {}),
       disk: { totalGB: stats.diskTotalGB, usedGB: stats.diskUsedGB, freeGB: stats.diskFreeGB, freePercent: stats.diskFreePercent },
-      archive: { usedGB: stats.nvrUsedGB, quotaGB: stats.nvrQuotaGB || 'none', retentionDays: stats.retentionDays },
+      archive: {
+        usedGB: stats.nvrUsedGB,
+        quotaGB: stats.nvrQuotaGB || 'none',
+        retentionDays: stats.retentionDays,
+        highResolutionDays: stats.fullQualityDays === 0 ? 'as long as the rest' : stats.fullQualityDays,
+        ...(stats.favorites
+          ? {
+              favorites:
+                `video of favourite events: ${stats.favorites.usedGB} of ${stats.favorites.limitGB} GB` +
+                (stats.favorites.full ? '; no room left, the video of other favourites goes with the rest' : ''),
+            }
+          : {}),
+      },
       forecast: forecast(stats, host.minFreePercent()),
       cameras,
     },

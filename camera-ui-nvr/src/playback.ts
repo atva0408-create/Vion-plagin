@@ -4,16 +4,19 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { probeCodec } from './media/codec.js';
 import { H264Place, readFramesAsH264 } from './media/transcode.js';
 import { keyframeAtOrBefore, readFrames } from './reader.js';
+import { STREAMS } from './keeping.js';
 import { parseKeyframes } from './store.js';
 
 import type { H264Encoder } from './media/transcode.js';
-import type { Store } from './store.js';
+import type { SegmentRow, Store } from './store.js';
 import type { NvrPlaybackCallbacks } from './types.js';
 
 /** Frames may be sent this far ahead of real time; the browser pipeline buffers and paces them. */
 const LEAD_US = 1_500_000;
 /** A jump larger than this between segments is reported as a gap. */
 const GAP_US = 3_000_000;
+/** A hole of the stream played longer than this is played from another stream that has the time. */
+const HOLE_US = 10_000_000;
 /**
  * Playback asked for a moment just before the recording (an event that starts while the camera is
  * still connecting, a long keyframe interval) starts at the first recorded frame instead.
@@ -90,6 +93,34 @@ function position(session: Session, nowUs: number): number {
 export class PlaybackManager {
   private readonly sessions = new Map<string, Session>();
 
+  /**
+   * The stream to go on with past `lastTs` instead of the one played: the better one asked for once it has the time, or
+   * whichever has it when the one played has a hole there. The better picture is kept for fewer days than the light
+   * one, but for favourites: playback went from such a piece to the first day of the better picture, over all between.
+   */
+  private otherStream(
+    cameraId: string,
+    role: string,
+    better: string | undefined,
+    lastTs: number,
+    next: SegmentRow | undefined,
+  ): { role: string; segment: SegmentRow } | undefined {
+    const has = (stream: string) => {
+      const segment = this.store.segmentAt(cameraId, stream, lastTs + 1);
+      return segment && segment.start_us <= lastTs + GAP_US && segment.end_us - lastTs > GAP_US ? { role: stream, segment } : undefined;
+    };
+    if (better && better !== role) {
+      const back = has(better);
+      if (back) return back;
+    }
+    if (next && next.start_us - lastTs <= HOLE_US) return undefined;
+    for (const stream of STREAMS) {
+      const other = stream === role ? undefined : has(stream);
+      if (other) return other;
+    }
+    return undefined;
+  }
+
   constructor(
     private readonly store: Store,
     private readonly isLive: (segmentId: number) => boolean,
@@ -140,14 +171,15 @@ export class PlaybackManager {
   /**
    * `asH264`: the H.265 recordings go out as H.264, made while they are played (a client that cannot decode H.265).
    * `then`: the stream to go on with where the recordings of `role` end and it goes on (a lighter recording of before,
-   * whose recorder stopped keeping it: the H.264 copy of an H.265 camera).
+   * whose recorder stopped keeping it: the H.264 copy of an H.265 camera). `better`: the stream asked for, gone back to
+   * as soon as it has the time again.
    */
   public play(
     cameraId: string,
     tsUs: number,
     role: string,
     cb: NvrPlaybackCallbacks,
-    opts: { audio?: boolean; asH264?: boolean; then?: { role: string; asH264: boolean } } = {},
+    opts: { audio?: boolean; asH264?: boolean; then?: { role: string; asH264: boolean }; better?: string } = {},
   ): AsyncGenerator<void> {
     return untilClientGone(this.stream(cameraId, tsUs, role, cb, opts));
   }
@@ -157,7 +189,7 @@ export class PlaybackManager {
     tsUs: number,
     role: string,
     cb: NvrPlaybackCallbacks,
-    opts: { audio?: boolean; asH264?: boolean; then?: { role: string; asH264: boolean } },
+    opts: { audio?: boolean; asH264?: boolean; then?: { role: string; asH264: boolean }; better?: string },
   ): AsyncGenerator<void> {
     let asH264 = opts.asH264;
     let then = opts.then;
@@ -241,6 +273,14 @@ export class PlaybackManager {
           startUs = lastTs + 1000;
           ({ role, asH264 } = then);
           then = undefined;
+        } else {
+          const other = this.otherStream(cameraId, role, opts.better, lastTs, next);
+          if (other) {
+            ({ role } = other);
+            next = other.segment;
+            fromUs = lastTs;
+            startUs = lastTs + 1000;
+          }
         }
         if (!next) break;
         if (next.start_us - lastTs > GAP_US) call('onNoData', { ts: lastTs });

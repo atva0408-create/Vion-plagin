@@ -7,6 +7,7 @@ import { inPortions } from './portions.js';
 
 import type { StatementSync } from 'node:sqlite';
 import type { VideoCodec } from './media/ts-demux.js';
+import type { MeasuredStream } from './quality.js';
 import type { RecordedEvent, StoredCrossing } from './types.js';
 
 /**
@@ -19,6 +20,8 @@ const stillOn = (table = '') => `(${table}end_ms IS NULL AND ${table}state = 'ac
 // Most files last one minute. Keep the exceptions in a small covering index, including repaired files and
 // recordings made with a different segment length. A seek can then skip the entire history before this bound.
 const SHORT_SPAN_US = 120_000_000;
+// The files kept for a favourite are out of what goes by age and for room (kept_segments).
+const NOT_KEPT = 'segments.id NOT IN (SELECT id FROM kept_segments)';
 // The first three parameters of a stream query are camera, role and the timestamp in microseconds.
 const streamFrom = `camera_id = ? AND role = ? AND end_us >= ? AND start_us >= ?3 - COALESCE(
   (SELECT MAX(span_us) FROM long_segments WHERE camera_id = ?1 AND role = ?2), ${SHORT_SPAN_US})`;
@@ -209,6 +212,15 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS crossings_time ON crossings (at_ms);
       CREATE INDEX IF NOT EXISTS crossings_camera_time ON crossings (camera_id, at_ms);
+      -- files past their days that stay for a favourite: out of what is deleted for room, of the oldest recording and
+      -- of the forecast. A row goes with its file, whoever deletes it
+      CREATE TABLE IF NOT EXISTS kept_segments (id INTEGER PRIMARY KEY);
+      CREATE TRIGGER IF NOT EXISTS kept_segments_delete AFTER DELETE ON segments BEGIN
+        DELETE FROM kept_segments WHERE id = OLD.id;
+      END;
+      -- the favourites, asked for at every retention pass: a few rows, not a read of every event
+      CREATE INDEX IF NOT EXISTS events_favorite ON events (camera_id, start_ms, end_ms) WHERE favorite = 1;
+      CREATE INDEX IF NOT EXISTS episodes_favorite ON episodes (id) WHERE favorite = 1;
     `);
     // databases created before recorded sound have no such column
     const columns = this.db.prepare('PRAGMA table_info(segments)').all() as { name: string }[];
@@ -438,10 +450,131 @@ export class Store {
    * its row, and without a place to go on from the next read began with that row again: a pass went round it for good.
    */
   public oldestSegments(limit: number, after?: Pick<SegmentRow, 'start_us' | 'id'>): SegmentRow[] {
-    if (!after) return this.db.prepare('SELECT * FROM segments ORDER BY start_us, id LIMIT ?').all(limit) as unknown as SegmentRow[];
+    if (!after) return this.db.prepare(`SELECT * FROM segments WHERE ${NOT_KEPT} ORDER BY start_us, id LIMIT ?`).all(limit) as unknown as SegmentRow[];
     return this.db
-      .prepare('SELECT * FROM segments WHERE start_us >= ? AND (start_us > ? OR id > ?) ORDER BY start_us, id LIMIT ?')
+      .prepare(`SELECT * FROM segments WHERE start_us >= ? AND (start_us > ? OR id > ?) AND ${NOT_KEPT} ORDER BY start_us, id LIMIT ?`)
       .all(after.start_us, after.start_us, after.id, limit) as unknown as SegmentRow[];
+  }
+
+  /** Every camera and stream with a file in the archive, from the index alone (a seek to the next one, not a read of all). */
+  public streams(): { cameraId: string; role: string }[] {
+    type Stream = { camera_id: string; role: string } | undefined;
+    const next = this.db.prepare(
+      'SELECT camera_id, role FROM segments INDEXED BY segments_camera_span WHERE (camera_id, role) > (?, ?) ORDER BY camera_id, role LIMIT 1',
+    );
+    const found: { cameraId: string; role: string }[] = [];
+    for (let row = next.get('', '') as Stream; row; row = next.get(row.camera_id, row.role) as Stream) found.push({ cameraId: row.camera_id, role: row.role });
+    return found;
+  }
+
+  /** The oldest files of one stream, before a time when it is given, past `after`; those kept for a favourite left out. */
+  public oldestOfStream(cameraId: string, role: string, limit: number, opts: { beforeUs?: number; after?: Pick<SegmentRow, 'start_us' | 'id'> } = {}): SegmentRow[] {
+    const { beforeUs = Number.MAX_SAFE_INTEGER, after = { start_us: 0, id: 0 } } = opts;
+    return this.db
+      .prepare(
+        `SELECT * FROM segments WHERE camera_id = ? AND role = ? AND start_us >= ? AND (start_us > ? OR id > ?) AND start_us < ? AND end_us < ?
+           AND ${NOT_KEPT} ORDER BY start_us, id LIMIT ?`,
+      )
+      .all(cameraId, role, after.start_us, after.start_us, after.id, beforeUs, beforeUs, limit) as unknown as SegmentRow[];
+  }
+
+  /** Whether a stream has all of a time but `missingUs`, from the index alone. */
+  public covered(cameraId: string, role: string, startUs: number, endUs: number, missingUs: number): boolean {
+    const rows = this.db
+      .prepare(`SELECT start_us, end_us FROM segments INDEXED BY segments_camera_span WHERE ${streamFrom} AND start_us < ? ORDER BY start_us`)
+      .iterate(cameraId, role, startUs, endUs) as Iterable<{ start_us: number; end_us: number }>;
+    let missing = 0;
+    let at = startUs;
+    for (const row of rows) {
+      if (row.start_us > at) missing += row.start_us - at;
+      at = Math.max(at, row.end_us);
+      if (missing > missingUs) return false;
+    }
+    return missing + Math.max(0, endUs - at) <= missingUs;
+  }
+
+  /** Bytes a second of each stream of a camera, by its newest files. */
+  public streamRates(cameraId: string, files = 60): Map<string, number> {
+    const newest = 'SELECT bytes, end_us - start_us AS span FROM segments WHERE camera_id = ? AND role = ? ORDER BY start_us DESC LIMIT ?';
+    const rows = this.db.prepare(`SELECT SUM(bytes) AS bytes, SUM(span) AS span FROM (${newest})`);
+    const rates = new Map<string, number>();
+    for (const role of ['high', 'mid', 'low']) {
+      const row = rows.get(cameraId, role, files) as { bytes: number | null; span: number | null };
+      if (row.bytes && row.span) rates.set(role, row.bytes / (row.span / 1_000_000));
+    }
+    return rates;
+  }
+
+  /** What a stream of a camera is recorded as, by its newest files; undefined when it has none. */
+  public streamQuality(cameraId: string, role: string, files = 60): MeasuredStream | undefined {
+    const rows = this.db
+      .prepare('SELECT width, height, codec, bytes, end_us - start_us AS span FROM segments WHERE camera_id = ? AND role = ? ORDER BY start_us DESC LIMIT ?')
+      .all(cameraId, role, files) as { width: number; height: number; codec: string; bytes: number; span: number }[];
+    const newest = rows[0];
+    if (!newest) return undefined;
+    // the camera was set up anew within the hour: the files from before say nothing of how it records now
+    const other = rows.findIndex((row) => row.width !== newest.width || row.height !== newest.height || row.codec !== newest.codec);
+    const same = (other < 0 ? rows : rows.slice(0, other)).filter((row) => row.span > 0);
+    const span = same.reduce((sum, row) => sum + row.span, 0);
+    if (!span) return undefined;
+    const kbps = (bytes: number, us: number) => (bytes * 8) / (us / 1_000_000) / 1000;
+    // a file of a moment (the camera connected again) is one key frame long: its rate is no measure of anything
+    const whole = same.filter((row) => row.span >= 5_000_000);
+    const average = kbps(same.reduce((sum, row) => sum + row.bytes, 0), span);
+    return {
+      role,
+      width: newest.width,
+      height: newest.height,
+      codec: newest.codec,
+      kbps: Math.round(average),
+      peakKbps: Math.round(whole.length ? Math.max(...whole.map((row) => kbps(row.bytes, row.span))) : average),
+      keyframeSec: this.keyframeInterval(cameraId, role),
+    };
+  }
+
+  /** Seconds between the key frames of a stream, by its newest files; undefined while there is nothing to tell it by. */
+  private keyframeInterval(cameraId: string, role: string): number | undefined {
+    const rows = this.db
+      .prepare('SELECT keyframes, end_us FROM segments WHERE camera_id = ? AND role = ? ORDER BY start_us DESC LIMIT 3')
+      .all(cameraId, role) as { keyframes: string; end_us: number }[];
+    let us = 0;
+    let steps = 0;
+    for (const row of rows) {
+      const times = parseKeyframes(row.keyframes).map((key) => key.tsUs);
+      if (!times.length) continue;
+      // one key frame in a whole file: the next is at least as far as the file goes on
+      us += times.length > 1 ? times[times.length - 1] - times[0] : row.end_us - times[0];
+      steps += Math.max(1, times.length - 1);
+    }
+    return us > 0 ? Math.round((us / steps / 1_000_000) * 10) / 10 : undefined;
+  }
+
+  // --- files kept for a favourite ---
+
+  /** When the favourite events and the events of the favourite episodes were. */
+  public favoriteSpans(): { camera_id: string; start_ms: number; end_ms: number | null }[] {
+    return this.db
+      .prepare(
+        `SELECT camera_id, start_ms, end_ms FROM events WHERE favorite = 1
+         UNION ALL
+         SELECT e.camera_id, e.start_ms, e.end_ms FROM episodes p JOIN episode_members m ON m.episode_id = p.id JOIN events e ON e.id = m.event_id WHERE p.favorite = 1`,
+      )
+      .all() as unknown as { camera_id: string; start_ms: number; end_ms: number | null }[];
+  }
+
+  /** The files kept for a favourite, the newest first. */
+  public keptSegments(): SegmentRow[] {
+    return this.db.prepare('SELECT s.* FROM kept_segments k JOIN segments s ON s.id = k.id ORDER BY s.start_us DESC, s.id DESC').all() as unknown as SegmentRow[];
+  }
+
+  public keepSegment(id: number, keep = true): void {
+    this.db.prepare(keep ? 'INSERT OR IGNORE INTO kept_segments (id) VALUES (?)' : 'DELETE FROM kept_segments WHERE id = ?').run(id);
+  }
+
+  /** The bytes kept for favourites, by camera. */
+  public keptBytes(): Map<string, number> {
+    const rows = this.db.prepare('SELECT s.camera_id, SUM(s.bytes) AS bytes FROM kept_segments k JOIN segments s ON s.id = k.id GROUP BY s.camera_id').all();
+    return new Map(rows.map((row) => [String(row.camera_id), Number(row.bytes)]));
   }
 
   public segmentsBefore(cutoffUs: number, limit: number, after?: Pick<SegmentRow, 'start_us' | 'id'>): SegmentRow[] {
@@ -450,11 +583,11 @@ export class Store {
     // loop ~50 s, and every call to it timed out meanwhile
     if (!after) {
       return this.db
-        .prepare('SELECT * FROM segments WHERE start_us < ? AND end_us < ? ORDER BY start_us, id LIMIT ?')
+        .prepare(`SELECT * FROM segments WHERE start_us < ? AND end_us < ? AND ${NOT_KEPT} ORDER BY start_us, id LIMIT ?`)
         .all(cutoffUs, cutoffUs, limit) as unknown as SegmentRow[];
     }
     return this.db
-      .prepare('SELECT * FROM segments WHERE start_us < ? AND end_us < ? AND start_us >= ? AND (start_us > ? OR id > ?) ORDER BY start_us, id LIMIT ?')
+      .prepare(`SELECT * FROM segments WHERE start_us < ? AND end_us < ? AND start_us >= ? AND (start_us > ? OR id > ?) AND ${NOT_KEPT} ORDER BY start_us, id LIMIT ?`)
       .all(cutoffUs, cutoffUs, after.start_us, after.start_us, after.id, limit) as unknown as SegmentRow[];
   }
 
@@ -494,9 +627,13 @@ export class Store {
       this.db.prepare('SELECT 1 FROM events ORDER BY start_ms LIMIT 1 OFFSET 512').get());
   }
 
+  /** Without the files kept for favourites (keptBytes): one of last year is not the depth of the archive nor its pace. */
   public cameraStats(): CameraStats[] {
     return this.db
-      .prepare('SELECT camera_id, SUM(bytes) AS bytes, COUNT(*) AS count, MIN(start_us) AS oldest, MAX(end_us) AS newest FROM segments GROUP BY camera_id')
+      .prepare(
+        `SELECT camera_id, SUM(bytes) AS bytes, COUNT(*) AS count, MIN(start_us) AS oldest, MAX(end_us) AS newest
+         FROM segments WHERE ${NOT_KEPT} GROUP BY camera_id`,
+      )
       .all() as unknown as CameraStats[];
   }
 
@@ -510,11 +647,13 @@ export class Store {
     const reader = new DatabaseSync(this.path, { readOnly: true });
     try {
       const byCamera = new Map<string, CameraStats>();
-      const query = reader.prepare('SELECT camera_id, start_us, end_us, bytes FROM segments INDEXED BY segments_camera_sum');
+      const kept = new Set(reader.prepare('SELECT id FROM kept_segments').all().map((row) => Number(row.id)));
+      const query = reader.prepare('SELECT id, camera_id, start_us, end_us, bytes FROM segments INDEXED BY segments_camera_sum');
       let until = performance.now() + 16;
       let count = 0;
-      for (const row of query.iterate() as Iterable<Pick<SegmentRow, 'camera_id' | 'start_us' | 'end_us' | 'bytes'>>) {
-        sample?.add(row.start_us, row.bytes);
+      for (const row of query.iterate() as Iterable<Pick<SegmentRow, 'id' | 'camera_id' | 'start_us' | 'end_us' | 'bytes'>>) {
+        if (kept.has(row.id)) continue;
+        sample?.add(row.start_us, row.bytes, row.camera_id);
         const stats = byCamera.get(row.camera_id);
         if (stats) {
           stats.bytes += row.bytes;
@@ -544,15 +683,17 @@ export class Store {
     if (this.canReadSizesInPortions()) return this.readSizes(sample);
     if (sample) {
       // At most 512 segments for a small on-disk database. No await between the two reads.
-      const rows = this.db.prepare('SELECT start_us, bytes FROM segments').iterate();
-      for (const row of rows) sample.add(Number(row.start_us), Number(row.bytes));
+      const rows = this.db.prepare(`SELECT camera_id, start_us, bytes FROM segments WHERE ${NOT_KEPT}`).iterate();
+      for (const row of rows) sample.add(Number(row.start_us), Number(row.bytes), String(row.camera_id));
     }
     return this.cameraStats();
   }
 
+  /** The whole archive, the files kept for favourites too. */
   public async retentionBytes(): Promise<number> {
     if (!this.canReadSizesInPortions()) return this.totalBytes();
-    return (await this.readSizes()).reduce((sum, row) => sum + row.bytes, 0);
+    const kept = [...this.keptBytes().values()].reduce((sum, bytes) => sum + bytes, 0);
+    return (await this.readSizes()).reduce((sum, row) => sum + row.bytes, kept);
   }
 
   public recordingDays(cameraId: string, fromUs: number, toUs: number): number[] {
@@ -797,9 +938,9 @@ export class Store {
   /** The start of the oldest video left of each camera that has any (ms). */
   public oldestVideo(): Map<string, number> {
     // Seek straight to the next camera's first frame. GROUP BY walked every file in the archive.
-    const next = this.db.prepare('SELECT camera_id, start_us FROM segments WHERE camera_id > ? ORDER BY camera_id, start_us LIMIT 1');
+    const next = this.db.prepare(`SELECT camera_id, start_us FROM segments WHERE camera_id > ? AND ${NOT_KEPT} ORDER BY camera_id, start_us LIMIT 1`);
     type First = { camera_id: string; start_us: number } | undefined;
-    let row = this.db.prepare('SELECT camera_id, start_us FROM segments ORDER BY camera_id, start_us LIMIT 1').get() as First;
+    let row = this.db.prepare(`SELECT camera_id, start_us FROM segments WHERE ${NOT_KEPT} ORDER BY camera_id, start_us LIMIT 1`).get() as First;
     const oldest = new Map<string, number>();
     while (row) {
       oldest.set(row.camera_id, Math.floor(Number(row.start_us) / 1000));
@@ -811,7 +952,8 @@ export class Store {
   /** The events of a camera that ended from one time to another with a trace (cameraId, sinceMs, beforeMs, limit). */
   public readonly pruneTracesSql =
     'SELECT id FROM events e WHERE camera_id = ? AND COALESCE(end_ms, start_ms) >= ? AND COALESCE(end_ms, start_ms) < ? ' +
-    'AND EXISTS (SELECT 1 FROM event_trace t WHERE t.event_id = e.id) LIMIT ?';
+    // a favourite keeps its recording, and the trace is drawn over it
+    'AND EXISTS (SELECT 1 FROM event_trace t WHERE t.event_id = e.id) AND e.favorite = 0 LIMIT ?';
 
   /**
    * Deletes the detection trace of a camera's events that ended before a time (and from `sinceMs`, where a pass before
@@ -910,16 +1052,19 @@ export class Store {
     return Number((this.db.prepare('SELECT COUNT(*) AS n FROM event_trace WHERE event_id = ? AND t_ms < ?').get(eventId, tMs) as { n: number }).n);
   }
 
-  public eventsBefore(cutoffMs: number, limit: number): EventRow[] {
+  /** `of`: of these cameras only, or of all but these (cameras with days of their own). */
+  public eventsBefore(cutoffMs: number, limit: number, of: { only?: string[]; except?: string[] } = {}): EventRow[] {
+    const ids = of.only ?? of.except ?? [];
+    const cameras = of.only || ids.length ? `AND camera_id ${of.only ? 'IN' : 'NOT IN'} (SELECT value FROM json_each(?))` : '';
     // a favorite episode keeps its events like a favorite event keeps itself; excluded here rather than
     // skipped by the caller, which would page over the same kept rows forever
     return this.db
       .prepare(
-        `SELECT * FROM events WHERE start_ms < ? AND favorite = 0
+        `SELECT * FROM events WHERE start_ms < ? AND favorite = 0 ${cameras}
            AND id NOT IN (SELECT m.event_id FROM episode_members m JOIN episodes e ON e.id = m.episode_id WHERE e.favorite = 1)
          ORDER BY start_ms LIMIT ?`,
       )
-      .all(cutoffMs, limit) as unknown as EventRow[];
+      .all(cutoffMs, ...(cameras ? [JSON.stringify(ids)] : []), limit) as unknown as EventRow[];
   }
 
   // --- episodes ---

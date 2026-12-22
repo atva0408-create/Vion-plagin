@@ -18,7 +18,9 @@ VION's own video recorder: it records your cameras and keeps the archive on your
 
 ## Settings
 
-- "Keep recordings, days": older video and events are deleted automatically; not longer than the plan allows.
+- "Keep recordings, days": older video and events are deleted automatically, except favorites; not longer than the plan allows. A single camera can have its own period in its settings.
+- "Keep high resolution, days": the high-resolution video goes earlier and the low-resolution one stays, so the same disk holds more days.
+- "Video of favorites, GB": how much video of favorite events stays past the period.
 - "Archive limit, GB" and "Minimum free space, %": when the archive exceeds the limit or less space is free, the oldest recordings are deleted.
 - "Record audio": saves the sound of the cameras in the archive; off by default.
 

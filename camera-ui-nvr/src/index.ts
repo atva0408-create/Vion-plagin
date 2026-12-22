@@ -5,6 +5,8 @@ import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, statfs, writeFile }
 import { dirname, join } from 'node:path';
 
 import { ASSISTANT_TOOLS, callAssistantTool } from './assistant.js';
+import { FavoriteTimes, Periods, STREAMS } from './keeping.js';
+import { qualityAdvice } from './quality.js';
 import { ArchiveSample } from './retention-estimate.js';
 import { DailyRecaps } from './daily-recap.js';
 import { archiveCoverage } from './insight-tools.js';
@@ -12,7 +14,7 @@ import { checkWatch } from './object-memory.js';
 import { EventDescriber } from './describer.js';
 import { checkExternalEvent } from './external.js';
 import { Episodes } from './episodes.js';
-import { exportClip, madeH264, mosaic, writeZip, ZIP_MAX_BYTES, zipTooLarge } from './export.js';
+import { clipPauses, exportClip, madeH264, mosaic, writeZip, ZIP_MAX_BYTES, zipTooLarge } from './export.js';
 import { FaceStore } from './faces.js';
 import { matchesEvent } from './filter.js';
 import { colourOfPicture, cropOfPicture, frameAt, lookOf, patchesOf, patchOfPicture, rgbPatchOfPicture } from './frames.js';
@@ -49,6 +51,7 @@ import type {
 import type { AssistantHost } from './assistant.js';
 import type { EventDescription } from './describer.js';
 import type { EpisodeTrace, RecordedEpisode } from './episodes.js';
+import type { ClipPause } from './export.js';
 import type { ExternalEventInput, ExternalEventResult } from './external.js';
 import type { FaceImageData, FaceMatchResult, FaceNearestResult, FaceProfile, FaceSighting, IgnoredFace, UnknownFace } from './faces.js';
 import type { PersonHit, PersonVector } from './people.js';
@@ -108,6 +111,16 @@ interface RetentionPass {
 }
 type ExportQuality = 'best' | 'smallest';
 
+interface ExportEstimateFile {
+  cameraId: string;
+  day: string;
+  startUs: number;
+  endUs: number;
+  bytes: number;
+  missingMs?: number;
+  pauses?: { count: number; longest: ClipPause[] };
+}
+
 const RETENTION_INTERVAL_MS = 5 * 60_000;
 /**
  * The host's ffmpeg: how long what needs it (H.264, exports) waits at the start before going on with another one, and
@@ -149,8 +162,18 @@ const TRACE_PRUNE_ROUNDS = 2;
 const TRACE_CAP_GB = 1;
 /** The meta key of the one pass that took «нет» out of the types of older events (Store.dropNoAnswerTypes). */
 const NO_ANSWER_TYPES_KEY = 'types_without_no_answers';
+/** The streams of a camera do not begin together, each at its own keyframe: this much of the start is not worth a lesser picture. */
+const OTHER_STREAM_US = 5_000_000;
 /** The meta key of how far each camera's traces were cleared behind its oldest video (enforceRetention). */
 const TRACES_CLEARED_KEY = 'traces_cleared_to';
+/** The meta key of the cameras with days of their own: kept here, a camera not there yet at a start keeps its days. */
+const CAMERA_DAYS_KEY = 'camera_days';
+/** The meta key of how far the better picture of each stream was looked through for what a lighter one has too. */
+const THINNED_KEY = 'thinned_to';
+/** The video of favourites, unless set otherwise; and at most this part of the disk and of the quota, whatever is set. */
+const FAVORITES_GB = 10;
+const FAVORITES_OF_DISK = 1 / 4;
+const FAVORITES_OF_QUOTA = 1 / 2;
 /**
  * The meta key of the one pass that ended the files closed by the clock at their last frame before a hole (Recorder:
  * endUs, FRAME_GAP_US). A new key: NVR 0.22.10-11 ended them at their last frame, after a hole too.
@@ -178,6 +201,10 @@ const STALE_SWEEP_MS = 60_000;
 /** An episode clip starts a little before the camera saw the visit and ends a little after (as in the player). */
 const EPISODE_HEAD_MS = 1500;
 const EPISODE_TAIL_MS = 2000;
+/** What the newest minutes of an export miss is still being written: no pause of the recording. */
+const EXPORT_FRESH_US = 90_000_000;
+/** The longest pauses an estimate names; the rest are counted. */
+const EXPORT_PAUSES_TOLD = 3;
 /** A recording started by hand runs this long unless told otherwise, and never longer than the maximum. */
 const MANUAL_DEFAULT_MIN = 5;
 const MANUAL_MAX_MIN = 120;
@@ -396,7 +423,7 @@ export function inEventRange(row: EventRow, opts: GetEventsOptions): boolean {
   return true;
 }
 
-/** The progress of the clearing of traces as kept (TRACES_CLEARED_KEY): what does not read as a time is not kept. */
+/** Numbers by camera as kept in the database (how far a clearing got, the days of a camera): what is no number is left out. */
 function clearedTo(json: string | undefined): Map<string, number> {
   let kept: unknown;
   try {
@@ -431,6 +458,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * the bench, the recorder held for seconds while the engines loaded from the same disk, 2026-10-16)
    */
   private tracesClearedTo = new Map<string, number>();
+  /** The days set for a camera alone, as its settings say (CAMERA_DAYS_KEY). */
+  private cameraDays = new Map<string, number>();
+  /** How far the better picture of each stream (`<camera>/<role>`) was looked through (THINNED_KEY). */
+  private thinnedTo = new Map<string, number>();
+  /** When the video of a favourite last found no room (told once until there is room again), 0 for never. */
+  private favoritesRefusedAt = 0;
   /** finds by query and event, oldest first (findInEvents) */
   private finds = new Map<string, FoundInEvent>();
   /** what the finder made of each query: in English, and the score from which a box is the thing */
@@ -562,12 +595,40 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         key: 'retentionDays',
         title: 'Хранить записи, дней',
         description:
-          'Видео и события старше этого срока удаляются автоматически. Избранные события остаются в списке, но их видео тоже удаляется. ' +
-          'Не больше срока, который даёт тариф.',
+          'Видео и события старше этого срока удаляются автоматически, кроме избранных. Отдельной камере можно задать свой срок: ' +
+          'настройки камеры → «Запись». Не больше срока, который даёт тариф.',
         group: 'Storage',
         defaultValue: 14,
         minimum: 1,
         maximum: 3650,
+        step: 1,
+        store: true,
+      },
+      {
+        type: 'number',
+        key: 'fullQualityDays',
+        title: 'Хранить высокое разрешение, дней',
+        description:
+          'Через столько дней видео в высоком разрешении удаляется, а в низком остаётся до конца срока: на тот же диск помещается больше дней. ' +
+          'Камера, которая пишет один поток, хранит его весь срок. 0 — хранить всё одинаково.',
+        group: 'Storage',
+        defaultValue: 0,
+        minimum: 0,
+        maximum: 3650,
+        step: 1,
+        store: true,
+      },
+      {
+        type: 'number',
+        key: 'favoritesGB',
+        title: 'Видео избранного, ГБ',
+        description:
+          'Видео избранных событий не удаляется по сроку и при нехватке места, пока всё вместе занимает не больше этого, четверти диска и половины ' +
+          'лимита архива. Дольше срока, который даёт тариф, оно не хранится. 0 — удалять вместе с остальным.',
+        group: 'Storage',
+        defaultValue: FAVORITES_GB,
+        minimum: 0,
+        maximum: 100_000,
         step: 1,
         store: true,
       },
@@ -597,7 +658,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         type: 'number',
         key: 'minFreePercent',
         title: 'Минимум свободного места, %',
-        description: 'Когда свободного места меньше, самые старые записи удаляются.',
+        description: 'Когда свободного места меньше, самые старые записи удаляются. Видео избранного остаётся.',
         group: 'Storage',
         defaultValue: 5,
         minimum: 1,
@@ -823,10 +884,14 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return join(this.dataDir, 'recordings');
   }
 
-  private get setting(): Required<Pick<PluginStorageValues, 'retentionDays' | 'quotaGB' | 'minFreePercent' | 'segmentSeconds' | 'postBufferSeconds'>> {
+  private get setting(): Required<
+    Pick<PluginStorageValues, 'retentionDays' | 'fullQualityDays' | 'favoritesGB' | 'quotaGB' | 'minFreePercent' | 'segmentSeconds' | 'postBufferSeconds'>
+  > {
     const v = this.storage.values;
     return {
       retentionDays: this.capRetention(Number(v.retentionDays) || 14),
+      fullQualityDays: Math.max(0, Math.floor(Number(v.fullQualityDays) || 0)),
+      favoritesGB: Math.max(0, Number(v.favoritesGB ?? FAVORITES_GB) || 0),
       quotaGB: Number(v.quotaGB) || 0,
       minFreePercent: Number(v.minFreePercent) || 5,
       segmentSeconds: Number(v.segmentSeconds) || 60,
@@ -852,6 +917,37 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private traceCapBytes(): number {
     const gb = Number(this.storage.values.traceCapGB ?? TRACE_CAP_GB);
     return Number.isFinite(gb) && gb > 0 ? gb * 1e9 : 0;
+  }
+
+  /** The days set for a camera alone (its settings, «Запись»), by the plan at most; cameras kept like the rest are not in it. */
+  private ownDays(): Map<string, number> {
+    return new Map([...this.cameraDays].map(([id, days]) => [id, this.capRetention(days)]));
+  }
+
+  /**
+   * The days of a camera are remembered here too: the retention runs at the start, before the cameras are there, and
+   * by the general days it deleted what a camera kept longer.
+   */
+  private rememberDays(device: CameraDevice): void {
+    const set = Math.floor(Number((device.recordingSettings as { retentionDays?: number } | undefined)?.retentionDays));
+    const days = set > 0 ? set : undefined;
+    if (this.cameraDays.get(device.id) === days) return;
+    if (days === undefined) this.cameraDays.delete(device.id);
+    else this.cameraDays.set(device.id, days);
+    this.store.setMeta(CAMERA_DAYS_KEY, JSON.stringify(Object.fromEntries(this.cameraDays)));
+    this.logger.log(`«${device.name}»: ${days === undefined ? 'архив хранится как у всех камер' : `архив хранится ${this.capRetention(days)} дн.`}`);
+  }
+
+  private periods(now = Date.now()): Periods {
+    const s = this.setting;
+    return new Periods(this.store, s.retentionDays, s.fullQualityDays, this.ownDays(), now * 1000);
+  }
+
+  /** The bytes the video of favourites may take: what is set, and never most of the disk or of the quota. */
+  private favoritesLimit(diskBytes: number): number {
+    const { favoritesGB, quotaGB } = this.setting;
+    const gb = 1024 ** 3;
+    return Math.min(favoritesGB * gb, diskBytes > 0 ? diskBytes * FAVORITES_OF_DISK : Infinity, quotaGB > 0 ? quotaGB * gb * FAVORITES_OF_QUOTA : Infinity);
   }
 
   private capRetention(days: number): number {
@@ -974,6 +1070,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.instanceId = this.store.meta('instance_id') ?? randomUUID();
     this.store.setMeta('instance_id', this.instanceId);
     this.tracesClearedTo = clearedTo(this.store.meta(TRACES_CLEARED_KEY));
+    this.cameraDays = clearedTo(this.store.meta(CAMERA_DAYS_KEY));
+    this.thinnedTo = clearedTo(this.store.meta(THINNED_KEY));
     // their vectors are read after the launch (start): read here, the first portion ran in the constructor, and the
     // server waits for that with its cameras, so nothing was recorded meanwhile (30 s on the bench's hard disk)
     this.semantic = new SemanticIndex(this.store.sql);
@@ -1239,6 +1337,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   private syncRecorders(managed: ManagedCamera): void {
     const { device } = managed;
+    this.rememberDays(device);
     const rs = device.recordingSettings;
     // audio is recorded for a camera when it is on globally, or turned on just for this camera — by its
     // recordingSettings.audio flag, or by naming the camera (id or name) in the "recordAudioCameras" setting
@@ -1267,8 +1366,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const mode = effectiveMode(rs?.mode);
     if (licensed && rs?.enabled && !disabled && mode) {
       const roles: Role[] = rs.sources?.length ? rs.sources : ['high'];
-      const sourceOf = (role: Role) =>
-        role === 'high' ? (device.highResolutionSource ?? device.streamSource) : role === 'mid' ? device.midResolutionSource : device.lowResolutionSource;
+      const sourceOf = (role: Role) => this.sourceOf(device, role);
       const recorded = new Set(roles.map((role) => sourceOf(role)?._id));
       for (const role of roles) {
         const source = sourceOf(role);
@@ -1810,7 +1908,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   public async getRecordingSegments(cameraId: string, startMs: number, endMs: number): Promise<RecordingSegment[]> {
     await this.ready;
-    return this.merged(cameraId, this.primaryRole(cameraId), startMs, endMs);
+    return this.recordedRuns(cameraId, startMs, endMs);
   }
 
   public async getRecordingCoverage(
@@ -1821,7 +1919,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     await this.ready;
     const roles: Record<string, RecordingSegment[]> = {};
     let lastClosedMs = 0;
-    for (const role of ['high', 'mid', 'low']) {
+    for (const role of STREAMS) {
       const segs = this.merged(cameraId, role, startMs, endMs, (end) => {
         lastClosedMs = Math.max(lastClosedMs, end);
       });
@@ -1890,7 +1988,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    */
   private deletableSegments(cameraId: string, startUs: number, endUs: number): SegmentRow[] {
     const limit = Date.now() * 1000 - PROTECTED_TAIL_US;
-    return ['high', 'mid', 'low'].flatMap((role) =>
+    return STREAMS.flatMap((role) =>
       this.store
         .segments(cameraId, role, startUs, Math.min(endUs, limit))
         .filter((seg) => seg.start_us >= startUs && seg.end_us <= endUs && seg.end_us <= limit && !this.isLiveSegment(seg.id)),
@@ -1921,9 +2019,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const { role, asH264 } = this.readRole(cameraId, sourceRole, tsUs);
     // a lighter recording of the time (the H.264 copy the recorder kept before) ends where its recorder stopped: the
     // playback goes on with the stream recorded now, made H.264 for a client without H.265 as well
-    const now = sourceRole === 'low' || sourceRole === 'scrub' || sourceRole === 'h264' ? this.resolveRole(cameraId, 'low') : role;
+    const light = sourceRole === 'low' || sourceRole === 'scrub' || sourceRole === 'h264';
+    const now = this.resolveRole(cameraId, light ? 'low' : sourceRole);
     const then = now === role ? undefined : { role: now, asH264: sourceRole === 'h264' };
-    return this.playback.play(cameraId, tsUs, role, callbacks, { audio: !videoOnly, asH264, then });
+    return this.playback.play(cameraId, tsUs, role, callbacks, { audio: !videoOnly, asH264, then, ...(light ? {} : { better: now }) });
   }
 
   /**
@@ -1934,12 +2033,19 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * say nothing of the client ('low' is also what a camera is set to play): as they are.
    */
   private readRole(cameraId: string, sourceRole: string | undefined, tsUs: number): { role: string; asH264: boolean } {
-    if (sourceRole !== 'low' && sourceRole !== 'scrub' && sourceRole !== 'h264') return { role: this.resolveRole(cameraId, sourceRole), asH264: false };
     // the file being written too, past what its index says yet (written every 4 s), as the reads find it
     const at = (role: string) => {
       const segment = this.segmentAt(cameraId, role, tsUs);
       return segment && segment.start_us - tsUs <= START_GAP_US ? segment : undefined;
     };
+    if (sourceRole !== 'low' && sourceRole !== 'scrub' && sourceRole !== 'h264') {
+      // the better picture is kept for fewer days than the light one (fullQualityDays): the best there is of the time,
+      // and only when none has it the one that begins within the next half a minute
+      const main = this.resolveRole(cameraId, sourceRole);
+      const order = [main, ...STREAMS.filter((role) => role !== main)];
+      const has = (role: string) => (at(role)?.start_us ?? Infinity) - tsUs <= OTHER_STREAM_US;
+      return { role: order.find(has) ?? order.find(at) ?? main, asH264: false };
+    }
     // 'h264': every H.265 file read is made H.264, a lighter one too (a camera recording its high and mid streams,
     // both H.265), and a file after the first (a camera switched to H.265 meanwhile); the readers look at each file
     const asH264 = sourceRole === 'h264';
@@ -2298,7 +2404,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /**
    * The files an export would have and their size. `tooLarge` is set when `nvrExportBatch` would refuse this export:
    * several files leave as one ZIP, which holds 4 GB at most. A timelapse (`timelapse`) is a small part of the
-   * recordings it is made of, so it is not judged by their size.
+   * recordings it is made of, so it is not judged by their size. A file with less video than its range says how much
+   * is missing (`missingMs`) and names its longest pauses in time order: the clip plays on over them.
    */
   public async nvrExportEstimate(request: {
     cameras: string[];
@@ -2306,7 +2413,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     quality?: ExportQuality;
     timelapse?: boolean;
   }): Promise<{
-    files: { cameraId: string; day: string; startUs: number; endUs: number; bytes: number }[];
+    files: ExportEstimateFile[];
     totalBytes: number;
     durationMs: number;
     tooLarge?: { bytes: number; limitBytes: number };
@@ -2314,20 +2421,41 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     h265?: boolean;
   }> {
     await this.ready;
-    const files: { cameraId: string; day: string; startUs: number; endUs: number; bytes: number }[] = [];
+    const files: ExportEstimateFile[] = [];
+    const written = Date.now() * 1000 - EXPORT_FRESH_US;
     let durationMs = 0;
     let h265 = false;
     for (const cameraId of request.cameras) {
       for (const slice of request.slices) {
         let bytes = 0;
-        for (const seg of this.exportSegments(cameraId, slice.startUs, slice.endUs, request.quality)) {
+        const segments = this.exportSegments(cameraId, slice.startUs, slice.endUs, request.quality);
+        for (const seg of segments) {
           if (seg.codec === 'h265') h265 = true;
           const span = Math.max(1, seg.end_us - seg.start_us);
           const overlap = Math.max(0, Math.min(seg.end_us, slice.endUs) - Math.max(seg.start_us, slice.startUs));
           bytes += Math.round((seg.bytes * overlap) / span);
           durationMs += overlap / 1000;
         }
-        if (bytes > 0) files.push({ cameraId, day: slice.day, startUs: slice.startUs, endUs: slice.endUs, bytes });
+        if (!bytes) continue;
+        // a range that ends now, or tonight: only what could have been recorded by now can be missing
+        const until = Math.min(slice.endUs, Math.max(written, ...segments.slice(-1).map((seg) => seg.end_us)));
+        const pauses = clipPauses(segments, slice.startUs, until);
+        const length = (pause: { startUs: number; endUs: number }) => pause.endUs - pause.startUs;
+        const missing = pauses.reduce((sum, pause) => sum + length(pause), 0);
+        const longest = [...pauses].sort((a, b) => length(b) - length(a)).slice(0, EXPORT_PAUSES_TOLD);
+        files.push({
+          cameraId,
+          day: slice.day,
+          startUs: slice.startUs,
+          endUs: slice.endUs,
+          bytes,
+          ...(pauses.length
+            ? {
+                missingMs: Math.round(missing / 1000),
+                pauses: { count: pauses.length, longest: longest.sort((a, b) => a.startUs - b.startUs) },
+              }
+            : {}),
+        });
       }
     }
     const totalBytes = files.reduce((n, f) => n + f.bytes, 0);
@@ -2352,9 +2480,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
      * extension. The dialog offers it when the estimate says `h265`; an older dialog never sends it.
      */
     h264?: boolean;
+    /** the local time and the name of the camera written on the picture; the files are made H.264 for it */
+    stamp?: boolean;
   }): Promise<{ url: string; filename: string }> {
     await this.ready;
     const zone = this.zoneFormat(request.timeZone);
+    const stamped = request.stamp === true;
     // several files leave as one ZIP, which holds 4 GB at most: said now, not after every file was cut. The estimate is
     // the size the export dialog shows, and it tells the dialog the same refusal beforehand. The files of a timelapse
     // are measured when they exist (writeZip).
@@ -2377,7 +2508,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
             outDir,
             filename: name,
             timelapseIntervalSec: request.timelapseIntervalSec,
-            h264: madeH264(segments, request.h264 === true) ? (await this.h264()).encoder : undefined,
+            h264: stamped || madeH264(segments, request.h264 === true) ? (await this.h264()).encoder : undefined,
+            stamp: stamped ? { camera: this.cameras.get(cameraId)?.device.name ?? cameraId, zone } : undefined,
           });
           parts.push({ path: res.path, name });
         }
@@ -2490,6 +2622,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const free = fs.bavail * fs.bsize;
     const GB = 1024 ** 3;
     const s = this.setting;
+    const own = this.ownDays();
+    const favorites = this.store.keptBytes();
+    const favoriteBytes = [...favorites.values()].reduce((sum, bytes) => sum + bytes, 0);
     const cameras: StorageStats['cameras'] = {};
     const sample = new ArchiveSample(Date.now() * 1000);
     const recorded = await this.store.storageSizes(sample);
@@ -2500,7 +2635,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       const oldestDay = localDay(row.oldest / 1000, zone);
       const newestDay = localDay(row.newest / 1000, zone);
       cameras[row.camera_id] = {
-        usedBytes: row.bytes,
+        usedBytes: row.bytes + (favorites.get(row.camera_id) ?? 0),
         segmentCount: row.count,
         oldestDay,
         newestDay,
@@ -2512,17 +2647,32 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         isRecording: recorders.some((r) => r.isRecording),
       };
     }
-    for (const [id, managed] of this.cameras) {
+    for (const id of new Set([...this.cameras.keys(), ...favorites.keys()])) {
+      const managed = this.cameras.get(id);
       cameras[id] ??= {
-        usedBytes: 0,
+        usedBytes: favorites.get(id) ?? 0,
         segmentCount: 0,
         oldestDay: '',
         newestDay: '',
         daysCount: 0,
         bandwidthMBh: 0,
-        recordingMode: shownMode(managed.device),
-        isRecording: [...managed.recorders.values()].some((r) => r.isRecording),
+        recordingMode: shownMode(managed?.device),
+        isRecording: [...(managed?.recorders.values() ?? [])].some((r) => r.isRecording),
       };
+    }
+    for (const [id, days] of own) if (cameras[id] && days !== s.retentionDays) cameras[id].retentionDays = days;
+    for (const [id, managed] of this.cameras) if (cameras[id]) Object.assign(cameras[id], this.recordedQuality(id, managed));
+    // what of each camera goes with the better picture; one recorded in a single stream has nothing lighter to leave
+    const fullShare = new Map<string, number>();
+    if (s.fullQualityDays > 0) {
+      for (const id of Object.keys(cameras)) {
+        const rates = this.store.streamRates(id);
+        const lightest = rates.get('low') ?? rates.get('mid') ?? rates.get('high') ?? 0;
+        const all = [...rates.values()].reduce((sum, rate) => sum + rate, 0);
+        if (all > 0) fullShare.set(id, 1 - lightest / all);
+        // nothing of a camera kept no longer than the better picture goes earlier, however many streams it has
+        if (this.cameras.get(id)?.recorders.size === 1 && s.fullQualityDays < (own.get(id) ?? s.retentionDays)) cameras[id].oneStream = true;
+      }
     }
     const stats: StorageStats = {
       sampleDays: sample.days,
@@ -2531,15 +2681,32 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       diskFreeGB: round2(free / GB),
       diskFreePercent: total ? round2((free / total) * 100) : 0,
       // the sum of what was read above: asking the database for the total was a second pass over every segment
-      nvrUsedGB: round2(recorded.reduce((bytes, row) => bytes + row.bytes, 0) / GB),
+      nvrUsedGB: round2(recorded.reduce((bytes, row) => bytes + row.bytes, favoriteBytes) / GB),
       nvrQuotaGB: s.quotaGB,
       retentionDays: s.retentionDays,
+      fullQualityDays: s.fullQualityDays,
+      favorites: { usedGB: round2(favoriteBytes / GB), limitGB: round2(this.favoritesLimit(total) / GB), full: this.favoritesRefusedAt > 0 },
       smallVolume: total > 0 && total < 32 * GB,
       paused: this.paused,
       cameras,
     };
-    stats.capacity = sample.estimate(stats, s.minFreePercent);
+    stats.capacity = sample.estimate(stats, s.minFreePercent, { fullDays: s.fullQualityDays, own, fullShare, favoritesGB: favoriteBytes / GB });
     return stats;
+  }
+
+  /** The streams a camera is recorded in and what would make its archive better; nothing of one not recorded. */
+  private recordedQuality(cameraId: string, managed: ManagedCamera): Pick<StorageStats['cameras'][string], 'streams' | 'advice'> {
+    const measured = STREAMS.filter((role) => managed.recorders.has(role)).flatMap((role) => this.store.streamQuality(cameraId, role) ?? []);
+    if (!measured.length) return {};
+    const { device } = managed;
+    const recorded = [...managed.recorders.keys()].map((role) => this.sourceOf(device, role)?._id);
+    const high = device.highResolutionSource;
+    const advice = qualityAdvice(measured, !!high && !recorded.includes(high._id));
+    return { streams: measured.map(({ peakKbps: _, ...stream }) => stream), ...(advice.length ? { advice } : {}) };
+  }
+
+  private sourceOf(device: CameraDevice, role: Role) {
+    return role === 'high' ? (device.highResolutionSource ?? device.streamSource) : role === 'mid' ? device.midResolutionSource : device.lowResolutionSource;
   }
 
   /** Ends the events still "active" that no update reached for STALE_ACTIVE_MS. */
@@ -2708,14 +2875,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       }
     }
     const now = Date.now();
-    const cutoffMs = now - this.setting.retentionDays * 86_400_000;
+    const periods = this.periods(now);
     // Only unmatched files need a timestamp and size. Reading every inode competed with video writes.
-    const orphans: typeof this.orphans = [];
+    const orphans: ((typeof this.orphans)[number] & { cutoffMs: number })[] = [];
     for (const file of files) {
       if (this.stopping) return;
       if (known.has(file.place)) continue;
       const info = await lstat(file.path).catch(() => undefined);
-      if (info?.isFile() && info.mtimeMs < now - ORPHAN_MIN_AGE_MS) orphans.push({ path: file.path, bytes: info.size, mtimeMs: info.mtimeMs });
+      if (!info?.isFile() || info.mtimeMs >= now - ORPHAN_MIN_AGE_MS) continue;
+      // the folder of a camera is its id
+      const cutoffMs = periods.cutoffUs(file.place.slice(0, file.place.indexOf('/'))) / 1000;
+      orphans.push({ path: file.path, bytes: info.size, mtimeMs: info.mtimeMs, cutoffMs });
     }
     orphans.sort((a, b) => a.mtimeMs - b.mtimeMs);
     const kept: typeof orphans = [];
@@ -2724,7 +2894,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     let failed = 0;
     for (const orphan of orphans) {
       if (this.stopping) return;
-      if (orphan.mtimeMs >= cutoffMs) {
+      if (orphan.mtimeMs >= orphan.cutoffMs) {
         kept.push(orphan);
         continue;
       }
@@ -2741,7 +2911,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       }
     }
     const lost = rows === 0;
-    const within = kept.filter((orphan) => orphan.mtimeMs >= cutoffMs);
+    const within = kept.filter((orphan) => orphan.mtimeMs >= orphan.cutoffMs);
     // nothing to keep for the guard when the database has no recordings: they are not files a restore left
     this.orphans = lost ? [] : within;
     this.orphanBytes = this.orphans.reduce((sum, orphan) => sum + orphan.bytes, 0);
@@ -2757,6 +2927,132 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.logger.log(`Recorded files without a row: ${found}, ${gone}; ${rest}`);
   }
 
+  /**
+   * The video of the favourites for a retention pass. `keep`: a file about to go stays when a favourite was then and
+   * there is room for it. What is kept already is not given up for a newer favourite, only when it is none any more, is
+   * past the days of the plan or the room was made less (the oldest go first then). `released`: the files to go now.
+   */
+  private favoriteVideo(periods: Periods, limitBytes: number): { readonly bytes: number; released: SegmentRow[]; keep(seg: SegmentRow): boolean } {
+    const plan = this.entitlements?.nvr.retentionDays ?? 0;
+    const planCutoffUs = plan > 0 ? (Date.now() - plan * 86_400_000) * 1000 : 0;
+    const times = new FavoriteTimes(limitBytes > 0 ? this.store.favoriteSpans() : [], Date.now());
+    const wanted = (seg: SegmentRow) => seg.end_us >= planCutoffUs && times.has(seg);
+    const released: SegmentRow[] = [];
+    let bytes = 0;
+    for (const seg of this.store.keptSegments()) {
+      const over = periods.over(seg);
+      if (over && wanted(seg) && bytes + seg.bytes <= limitBytes) {
+        bytes += seg.bytes;
+        continue;
+      }
+      // within its days again (they were made more, or it was kept from the guard): a file like any other
+      this.store.keepSegment(seg.id, false);
+      if (over) released.push(seg);
+    }
+    const gone = new Set(released.map((seg) => seg.id));
+    // told once: small files near the limit fit and do not fit in turn
+    if (this.favoritesRefusedAt && bytes < limitBytes * 0.9 && Date.now() - this.favoritesRefusedAt > 86_400_000) this.favoritesRefusedAt = 0;
+    const refuse = () => {
+      const told = this.favoritesRefusedAt > 0;
+      this.favoritesRefusedAt = Date.now();
+      if (told) return;
+      const gb = round2(limitBytes / 1024 ** 3);
+      this.logger.warn(`Retention: the video of favourites takes all of its ${gb} GB: that of others goes with the rest of the archive`);
+      const message = `Место для видео избранного закончилось (${gb} ГБ): видео других избранных событий удаляется в обычный срок`;
+      this.pushSystemEvent({ type: 'storage', severity: 'warning', message });
+    };
+    return {
+      get bytes() {
+        return bytes;
+      },
+      released,
+      keep: (seg) => {
+        if (gone.has(seg.id) || !wanted(seg)) return false;
+        if (bytes + seg.bytes > limitBytes) {
+          refuse();
+          return false;
+        }
+        this.store.keepSegment(seg.id);
+        bytes += seg.bytes;
+        return true;
+      },
+    };
+  }
+
+  /** The files past the days they are kept, a batch at a time, read on past those that stay. */
+  private *pastTheirDays(periods: Periods, released: SegmentRow[]): Generator<SegmentRow[]> {
+    if (released.length) yield released;
+    if (periods.even) {
+      const cutoffUs = periods.cutoffUs('');
+      for (let batch = this.store.segmentsBefore(cutoffUs, 200); batch.length; batch = this.store.segmentsBefore(cutoffUs, 200, batch.at(-1))) yield batch;
+      return;
+    }
+    const streams = this.store.streams();
+    for (const { cameraId, role } of streams) {
+      const opts = { beforeUs: periods.cutoffUs(cameraId) };
+      const more = (after?: SegmentRow) => this.store.oldestOfStream(cameraId, role, 200, { ...opts, after });
+      for (let batch = more(); batch.length; batch = more(batch.at(-1))) yield batch;
+    }
+    // the better picture past its days, where a lighter stream has the time. What was looked through and stayed has no
+    // lighter one and gets none any more: the next pass goes on from there, not over weeks of files again
+    for (const { cameraId, role } of streams) {
+      if (role === 'low' || periods.ofFull(cameraId) >= periods.ofCamera(cameraId)) continue;
+      const key = `${cameraId}/${role}`;
+      const beforeUs = periods.fullCutoffUs(cameraId);
+      let after = { start_us: this.thinnedTo.get(key) ?? 0, id: 0 };
+      let stuck = false;
+      for (;;) {
+        const batch = this.store.oldestOfStream(cameraId, role, 200, { beforeUs, after });
+        if (!batch.length) break;
+        yield batch.filter((seg) => periods.hasLighter(seg));
+        after = batch.at(-1)!;
+        // one that could not be deleted is looked at again: the place stays before it
+        const first = batch.find((seg) => this.undeletable.has(seg.id));
+        if (!stuck) this.thinnedTo.set(key, (first ?? after).start_us);
+        stuck ||= first !== undefined;
+      }
+    }
+    this.store.setMeta(THINNED_KEY, JSON.stringify(Object.fromEntries(this.thinnedTo)));
+  }
+
+  /**
+   * The files in the order they go when room is needed: the oldest first, and where not every file is kept for the same
+   * time the one that had the largest part of its own. Files being written are not among them.
+   */
+  private *firstToGo(periods: Periods): Generator<SegmentRow, undefined> {
+    if (periods.even) {
+      for (let rows = this.store.oldestSegments(200); rows.length; rows = this.store.oldestSegments(200, rows.at(-1))) {
+        for (const row of rows) {
+          // the rest is newer than a file being written
+          if (this.isLiveSegment(row.id)) return undefined;
+          yield row;
+        }
+      }
+      return undefined;
+    }
+    const streams = this.store.streams().map((stream) => ({ ...stream, rows: [] as SegmentRow[], last: undefined as SegmentRow | undefined, done: false, share: -1 }));
+    for (;;) {
+      let first: (typeof streams)[number] | undefined;
+      for (const stream of streams) {
+        if (stream.done) continue;
+        if (!stream.rows.length) {
+          stream.rows = this.store.oldestOfStream(stream.cameraId, stream.role, 50, stream.last ? { after: stream.last } : {});
+          stream.last = stream.rows.at(-1);
+        }
+        const head = stream.rows[0];
+        if (!head || this.isLiveSegment(head.id)) {
+          stream.done = true;
+          continue;
+        }
+        if (stream.share < 0) stream.share = periods.share(head);
+        if (!first || stream.share > first.share) first = stream;
+      }
+      if (!first) return undefined;
+      first.share = -1;
+      yield first.rows.shift()!;
+    }
+  }
+
   private async retain(guardOnly: boolean): Promise<void> {
     if (!this.store) return;
     // apart: counts that fail to go (a busy or full disk) must not stop the video's retention and the free-space guard
@@ -2768,21 +3064,20 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const pass: RetentionPass = { newFailures: 0, inARow: 0, refused: false, refusals: 0 };
     try {
       const s = this.setting;
-      const cutoffUs = (Date.now() - s.retentionDays * 86_400_000) * 1000;
+      const periods = this.periods();
+      // a disk that does not tell its size sets no part of it for the favourites; the days go on without it
+      const size = await statfs(this.recordingsDir).then((fs) => fs.blocks * fs.bsize, () => 0);
+      const favorites = this.favoriteVideo(periods, this.favoritesLimit(size));
       let removed = 0;
-      // read on past the rows whose file stayed: they are read again by a later pass, not by the next batch of this one
-      let kept: SegmentRow | undefined;
-      for (let batch = guardOnly ? [] : this.store.segmentsBefore(cutoffUs, 200); batch.length && !pass.refused; batch = this.store.segmentsBefore(cutoffUs, 200, kept)) {
+      // those a favourite does not keep any more, then what is past its days
+      for (const batch of guardOnly ? [] : this.pastTheirDays(periods, favorites.released)) {
         for (const seg of batch) {
           if (this.stopping) return;
           if (pass.refused) break;
-          if (this.isLiveSegment(seg.id)) {
-            kept = seg;
-            continue;
-          }
-          if (!this.waitsForRetry(seg) && (await this.deleteSegmentFile(seg, pass))) removed++;
-          else kept = seg;
+          if (this.isLiveSegment(seg.id) || this.waitsForRetry(seg) || favorites.keep(seg)) continue;
+          if (await this.deleteSegmentFile(seg, pass)) removed++;
         }
+        if (pass.refused) break;
         await new Promise((resolve) => setImmediate(resolve));
       }
 
@@ -2803,16 +3098,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         this.announceManual();
         for (const c of this.cameras.values()) for (const r of c.recorders.values()) await r.stop();
       };
-      // the oldest rows a batch at a time; a file waiting to be tried again is passed over without a look at the disk
-      let rows: SegmentRow[] = [];
-      let read: SegmentRow | undefined;
-      const nextRow = () => {
-        if (!rows.length) {
-          rows = this.store.oldestSegments(200, read);
-          read = rows.at(-1) ?? read;
-        }
-        return rows.shift();
-      };
+      // a file waiting to be tried again is passed over without a look at the disk
+      const next = this.firstToGo(periods);
       let disk = await statfs(this.recordingsDir);
       // a series of its own: refusals of the files past their days must not keep the guard from the room it needs
       const refusedByDays = pass.refused;
@@ -2826,13 +3113,14 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         // Without a quota a healthy disk needs no scan of the size index.
         if (!low && !(s.quotaGB > 0)) break;
         if (deletableBytes === undefined) {
-          deletableBytes = (await this.store.retentionBytes()) - stuckBytes;
+          deletableBytes = (await this.store.retentionBytes()) - stuckBytes - favorites.bytes;
           // Other writers and cleanups could change free space while the archive was being measured.
           disk = await statfs(this.recordingsDir);
           continue;
         }
-        // the files without a row are on the archive disk too: in the quota, and the first to go
-        const overQuota = s.quotaGB > 0 && deletableBytes + this.orphanBytes > s.quotaGB * GB;
+        // the files without a row are on the archive disk too: in the quota, and the first to go. The video of the
+        // favourites is in the quota as well (half of it at most), and does not go
+        const overQuota = s.quotaGB > 0 && deletableBytes + favorites.bytes + this.orphanBytes > s.quotaGB * GB;
         if (!overQuota && !low) break;
         // For room alone, only what can make it: when all that can be deleted would not free the share (files that
         // cannot be deleted, or others', hold the disk), nothing is, and recording pauses once the disk is nearly full.
@@ -2847,13 +3135,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
           continue;
         }
         if (this.stopping) return;
-        const oldest = nextRow();
-        if (!oldest || this.isLiveSegment(oldest.id)) {
+        const oldest = next.next().value;
+        if (!oldest) {
           await pauseIfFull(freePct);
           break;
         }
         // already out of the quota and of what can be deleted
         if (this.waitsForRetry(oldest)) continue;
+        if (favorites.keep(oldest)) {
+          if (!this.undeletable.has(oldest.id)) deletableBytes -= oldest.bytes;
+          continue;
+        }
         const counted = !this.undeletable.has(oldest.id);
         tries++;
         const deleted = await this.deleteSegmentFile(oldest, pass);
@@ -2919,9 +3211,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       const personDays = this.personSearchDays();
       if (personDays > 0) this.people.deleteBefore(Date.now() - personDays * 86_400_000);
 
-      // events and their thumbnails follow the same retention (favorites are kept)
-      const expired: EventRow[] = this.store.eventsBefore(Date.now() - s.retentionDays * 86_400_000, 1000);
-      await this.removeEvents(expired);
+      // events and their thumbnails follow the same retention (favorites are kept), of the cameras with days of their own
+      // apart
+      const own = this.ownDays();
+      await this.removeEvents(this.store.eventsBefore(Date.now() - s.retentionDays * 86_400_000, 1000, { except: [...own.keys()] }));
+      for (const [id, days] of own) await this.removeEvents(this.store.eventsBefore(Date.now() - days * 86_400_000, 1000, { only: [id] }));
       if (removed) this.logger.debug(`Retention removed ${removed} segment(s)`);
     } catch (error) {
       this.logger.warn(`Retention failed: ${(error as Error).message}`);
@@ -2959,7 +3253,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   /** What this NVR supports beyond the basics; the UI hides the rest. */
   public async getNvrFeatures(): Promise<NvrFeatures> {
-    return { episodes: true, exportQuality: true, manualRecording: true, personSearch: true, h264: true, eventLevels: true, placeVisits: true };
+    return {
+      episodes: true,
+      exportQuality: true,
+      manualRecording: true,
+      personSearch: true,
+      h264: true,
+      eventLevels: true,
+      placeVisits: true,
+      archivePeriods: true,
+      exportStamp: true,
+    };
   }
 
   // ------------------------------------------------------------ people search
@@ -3690,7 +3994,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         available: (id) => !this.stopping && !this.paused && this.cameras.has(id) && (!daily || daily.current()),
         mask: (id) => this.privacyMask(id),
         segment: (event) => {
-          const row = this.store.segmentAt(event.cameraId, this.primaryRole(event.cameraId), event.anchor * 1000);
+          const row = this.store.segmentAt(event.cameraId, this.roleAt(event.cameraId, event.anchor * 1000), event.anchor * 1000);
           return row && this.store.located(row);
         },
       }, matches, seconds, timezone);
@@ -3731,7 +4035,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       daily: (name, input, ctx) => this.dailyRecaps().tool(name, input, ctx),
       feedback: (id, rating, preview) => rateEvent(this.store.sql, id, rating, preview, this.assistantHost().cameras()),
       memory: { meta: (key) => this.store.meta(key), setMeta: (key, value) => this.store.setMeta(key, value), ffmpegPath: this.ffmpegPath },
-      archiveTimes: (id, from, to) => this.store.archiveTimes(id, this.primaryRole(id), from, to),
+      archiveTimes: (id, from, to) => joinTimes(STREAMS.flatMap((role) => this.store.archiveTimes(id, role, from, to))),
       review: async (query) => {
         const reader = this.store.archiveReader();
         try {
@@ -3769,7 +4073,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       picture: async (event) => (await this.getEventThumbnails(event.cameraId, event.startTime, event.id)).event,
       coverage: async (cameraId, startMs, endMs) => {
         // The coverage report needs timestamps, never a week of keyframe lists. A new live file can still have zero indexed duration.
-        const spans = ['high', 'mid', 'low'].flatMap((role) => this.store.archiveTimes(cameraId, role, startMs, endMs));
+        const spans = STREAMS.flatMap((role) => this.store.archiveTimes(cameraId, role, startMs, endMs));
         for (const recorder of this.cameras.get(cameraId)?.recorders.values() ?? []) {
           if (recorder.liveSegmentId === undefined) continue;
           const live = this.store.segment(recorder.liveSegmentId);
@@ -3828,13 +4132,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     try {
       const deadline = Date.now() + 45_000;
       const pictures = new Map<number, Uint8Array>();
-      const role = this.primaryRole(cameraId);
       let bytes = 0;
       let failures = 0;
       for (const at of times) {
         const remaining = deadline - Date.now();
         if (remaining < 500 || !this.cameras.has(cameraId)) break;
-        const segment = this.store.segmentAt(cameraId, role, at * 1000);
+        const segment = this.store.segmentAt(cameraId, this.roleAt(cameraId, at * 1000), at * 1000);
         if (!segment || segment.start_us > at * 1000 || segment.end_us <= at * 1000) continue;
         const picture = await frameAt(this.ffmpegPath, this.store.located(segment), at * 1000, this.privacyMask(cameraId), {
           width: overview ? 640 : 896,
@@ -4098,14 +4401,13 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const { cameraId, fromMs, toMs } = query;
     const words = query.words.trim();
     const language = typeof query.language === 'string' ? query.language : '';
-    const role = this.primaryRole(cameraId);
     const ffmpeg = this.ffmpegPath;
     const mask = this.privacyMask(cameraId);
     const answer = await whenGone(
       {
-        recorded: (from, to) => this.merged(cameraId, role, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
+        recorded: (from, to) => this.recordedRuns(cameraId, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
         frame: async (atMs) => {
-          const segment = this.store.segmentAt(cameraId, role, atMs * 1000);
+          const segment = this.store.segmentAt(cameraId, this.roleAt(cameraId, atMs * 1000), atMs * 1000);
           return segment && segment.start_us <= atMs * 1000 + 2_000_000 ? frameAt(ffmpeg, this.store.located(segment), atMs * 1000, mask) : undefined;
         },
         find: async (picture) => {
@@ -4119,7 +4421,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         patches: (from, to, region, stepMs) =>
           patchesOf(
             ffmpeg,
-            this.store.segments(cameraId, role, from * 1000, to * 1000).map((s) => this.store.located(s)),
+            this.store.segments(cameraId, this.roleAt(cameraId, from * 1000), from * 1000, to * 1000).map((s) => this.store.located(s)),
             from * 1000,
             to * 1000,
             region,
@@ -4177,10 +4479,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private async markedThingNow(query: ThingQuery, asked: number): Promise<ThingAnswer> {
     const { cameraId } = query;
     const deadline = asked + THING_BUDGET_MS;
-    const role = this.primaryRole(cameraId);
     const ffmpeg = this.ffmpegPath;
     const mask = this.privacyMask(cameraId);
-    const recorded = (from: number, to: number) => this.merged(cameraId, role, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime }));
+    const recorded = (from: number, to: number) => this.recordedRuns(cameraId, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime }));
     let unreadable = 0;
     let problem: string | undefined;
     // whether a picture is the night one (infrared, no colour), once a picture: its things' colours are not compared
@@ -4196,7 +4497,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       {
         recorded,
         frame: async (atMs) => {
-          const segment = this.pictureSegmentAt(cameraId, role, atMs * 1000);
+          const segment = this.pictureSegmentAt(cameraId, this.roleAt(cameraId, atMs * 1000), atMs * 1000);
           if (!segment || segment.start_us > atMs * 1000 + 2_000_000) return undefined;
           return frameAt(ffmpeg, this.store.located(segment), atMs * 1000, mask).catch((error: Error) => {
             unreadable++;
@@ -4230,7 +4531,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
             {
               recorded,
               look: async (atMs) => {
-                const segment = this.pictureSegmentAt(cameraId, role, atMs * 1000);
+                const segment = this.pictureSegmentAt(cameraId, this.roleAt(cameraId, atMs * 1000), atMs * 1000);
                 if (!segment || segment.start_us > atMs * 1000 + 2_000_000) return undefined;
                 const keyframe = keyframeAtOrBefore(segment, atMs * 1000);
                 if (!keyframe) return undefined;
@@ -4441,7 +4742,6 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   private async placeHistoryNow(query: PlaceQuery): Promise<PlaceHistoryAnswer> {
     const { cameraId } = query;
-    const role = this.primaryRole(cameraId);
     const ffmpeg = this.ffmpegPath;
     const mask = this.privacyMask(cameraId);
     const place = insidePicture(query.place);
@@ -4450,9 +4750,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     let problem: string | undefined;
     const answer = await placeHistory(
       {
-        recorded: (from, to) => this.merged(cameraId, role, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
+        recorded: (from, to) => this.recordedRuns(cameraId, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
         look: async (atMs) => {
-          const segment = this.pictureSegmentAt(cameraId, role, atMs * 1000);
+          const segment = this.pictureSegmentAt(cameraId, this.roleAt(cameraId, atMs * 1000), atMs * 1000);
           if (!segment || segment.start_us > atMs * 1000 + 2_000_000) return undefined;
           const keyframe = keyframeAtOrBefore(segment, atMs * 1000);
           if (!keyframe) return undefined;
@@ -4477,7 +4777,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     // search of minutes
     let unpictured = 0;
     const pictureAt = (atMs: number, region: Place, maxWidth?: number) =>
-      this.recordedPicture(cameraId, role, atMs, region, maxWidth, mask).catch((error: Error) => {
+      this.recordedPicture(cameraId, this.roleAt(cameraId, atMs * 1000), atMs, region, maxWidth, mask).catch((error: Error) => {
         unpictured++;
         problem ??= error.message;
         return undefined;
@@ -5061,6 +5361,25 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return before.at(-1) ?? segment;
   }
 
+  /**
+   * The stream to read a moment from: the one the camera is played from, or the best that has the time when that one
+   * does not (the better picture is kept for fewer days than the light one, or it dropped while the light one went on).
+   */
+  private roleAt(cameraId: string, tsUs: number): string {
+    const main = this.primaryRole(cameraId);
+    const has = (role: string) => {
+      const segment = this.segmentAt(cameraId, role, tsUs);
+      return segment !== undefined && segment.start_us <= tsUs;
+    };
+    return has(main) ? main : (STREAMS.find((role) => role !== main && has(role)) ?? main);
+  }
+
+  /** What a camera has recorded, in whichever stream. */
+  private recordedRuns(cameraId: string, startMs: number, endMs: number): RecordingSegment[] {
+    const runs = STREAMS.map((role) => this.merged(cameraId, role, startMs, endMs)).filter((list) => list.length);
+    return runs.length > 1 ? mergeRanges(runs.flat()) : (runs[0] ?? []);
+  }
+
   private resolveRole(cameraId: string, requested?: string): string {
     const roles = [...(this.cameras.get(cameraId)?.recorders.keys() ?? [])] as string[];
     if (requested && roles.includes(requested)) return requested;
@@ -5101,9 +5420,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return ev;
   }
 
-  /** Whether the stream the camera is played from has a recording of the time (until now, for an event still going on). */
+  /** Whether there is a recording of the time, in whichever stream (until now, for an event still going on). */
   private hasRecording(cameraId: string, startMs: number, endMs: number | null | undefined): boolean {
-    return this.store.hasSegments(cameraId, this.primaryRole(cameraId), startMs * 1000, (endMs ?? Date.now()) * 1000);
+    const main = this.primaryRole(cameraId);
+    const has = (role: string) => this.store.hasSegments(cameraId, role, startMs * 1000, (endMs ?? Date.now()) * 1000);
+    return has(main) || STREAMS.some((role) => role !== main && has(role));
   }
 
   private emitRecordingState(cameraId: string, recording: boolean): void {
@@ -5232,6 +5553,17 @@ function keepPeople(prev: RecordedSegment | undefined, next: RecordedSegment): R
 /** Page size of an event query: the client's `limit`, within 1…500. */
 function pageLimit(limit: number | undefined): number {
   return Math.min(Math.max(Number(limit) || 40, 1), 500);
+}
+
+/** The times of several streams of a camera as one list. */
+function joinTimes(spans: { startTime: number; endTime: number }[]): { startTime: number; endTime: number }[] {
+  const out: { startTime: number; endTime: number }[] = [];
+  for (const span of spans.sort((a, b) => a.startTime - b.startTime)) {
+    const last = out.at(-1);
+    if (last && span.startTime <= last.endTime) last.endTime = Math.max(last.endTime, span.endTime);
+    else out.push({ ...span });
+  }
+  return out;
 }
 
 function mergeRanges(ranges: RecordingSegment[]): RecordingSegment[] {

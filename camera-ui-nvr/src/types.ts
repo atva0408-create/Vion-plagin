@@ -1,5 +1,6 @@
 import type { DetectionEvent, DetectionEventType } from '@camera.ui/sdk';
 import type { RecordedEpisode } from './episodes.js';
+import type { QualityAdvice, StreamQuality } from './quality.js';
 
 /** Wire shapes of the NVR RPC interface the VION UI consumes. */
 
@@ -105,6 +106,10 @@ export interface NvrFeatures {
   eventLevels: boolean;
   /** Who was at a place marked on the picture (`placeVisits`, `placeVisitPicture`). */
   placeVisits: boolean;
+  /** The video of favourites stays, the better picture can go earlier, a camera can have days of its own. */
+  archivePeriods: boolean;
+  /** Export writes the time and the camera on the picture (`stamp`), and its estimate tells the pauses in the recording. */
+  exportStamp: boolean;
 }
 
 /**
@@ -345,6 +350,10 @@ export interface StorageStats {
   nvrUsedGB: number;
   nvrQuotaGB: number;
   retentionDays: number;
+  /** The days of the better picture, 0 when it is kept as long as the rest. */
+  fullQualityDays?: number;
+  /** The video kept past its days for favourites, the most it may take, and whether that is reached. */
+  favorites?: { usedGB: number; limitGB: number; full: boolean };
   smallVolume: boolean;
   paused: boolean;
   cameras: Record<
@@ -360,12 +369,21 @@ export interface StorageStats {
       bandwidthMBh: number;
       recordingMode: string;
       isRecording: boolean;
+      /** the days of this camera when they are not the general ones */
+      retentionDays?: number;
+      /** recorded in one stream while the better picture is to go earlier: there is no lighter one to leave */
+      oneStream?: true;
+      /** the picture of each recorded stream, by its newest files, and what would make the archive better */
+      streams?: StreamQuality[];
+      advice?: QualityAdvice[];
     }
   >;
 }
 
 export interface PluginStorageValues {
   retentionDays: number;
+  fullQualityDays: number;
+  favoritesGB: number;
   quotaGB: number;
   minFreePercent: number;
   segmentSeconds: number;

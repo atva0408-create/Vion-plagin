@@ -1,9 +1,10 @@
 // Real, sequential excerpts only. Never bridge a gap in a recording, synthesize audio or expose a path to the model.
-import { mkdir, rm, statfs, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rm, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { capture, FRAME_REACH_US, seekOf } from './frames.js';
 import { groupKey, shortlist } from './insights.js';
 import { keyframeAtOrBefore } from './reader.js';
+import { stampFont } from './stamp.js';
 import { combine } from './synopsis.js';
 import type { Highlight } from './insights.js';
 import type { SegmentRow } from './store.js';
@@ -33,6 +34,8 @@ export async function makeRecap(source: Source, matches: Highlight[], seconds: n
   const parts: { event: Highlight; at: number; file: string; mask?: string }[] = [];
   const scratch = join(dir, 'parts');
   await mkdir(scratch, { recursive: true });
+  // the ffmpeg of VION finds no font by itself on Windows: every excerpt failed there without this one
+  await copyFile(stampFont(), join(scratch, 'stamp.ttf'));
   const disk = await statfs(dir);
   if (disk.bavail * disk.bsize < 512 * 1024 * 1024) throw new Error('Insufficient export space');
   let skipped = 0;
@@ -79,7 +82,8 @@ export async function makeRecap(source: Source, matches: Highlight[], seconds: n
       'pad=960:540:(ow-iw)/2:(oh-ih)/2',
       'setsar=1',
       'format=yuv420p',
-      !source.synopsis && 'drawtext=textfile=stamp.txt:expansion=none:fontsize=21:fontcolor=white:x=16:y=h-th-16:box=1:boxcolor=black@0.75:boxborderw=6',
+      !source.synopsis &&
+      'drawtext=fontfile=stamp.ttf:textfile=stamp.txt:expansion=none:fontsize=21:fontcolor=white:x=16:y=h-th-16:box=1:boxcolor=black@0.75:boxborderw=6',
     ]
       .filter(Boolean)
       .join(',');

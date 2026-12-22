@@ -6,13 +6,17 @@ import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 
 import { LIBX264 } from './media/transcode.js';
+import { writeStamp } from './stamp.js';
 
 import type { WriteStream } from 'node:fs';
 import type { H264Encoder } from './media/transcode.js';
+import type { Stamp } from './stamp.js';
 import type { SegmentRow } from './store.js';
 
 /** Segments at most this far apart are one stretch of recording (the timeline joins them the same way). */
 const RUN_GAP_US = 2_000_000;
+/** With the time written on the picture a pause of less is a stretch of its own: the time after it is told anew. */
+const STAMP_GAP_US = 500_000;
 /** Sizes and offsets in a ZIP written here are 32-bit and the entry count 16-bit (no ZIP64). */
 export const ZIP_MAX_BYTES = 0xffff_ffff;
 const ZIP_MAX_FILES = 0xffff;
@@ -66,12 +70,17 @@ export class ExportGate {
 
 export const exportGate = new ExportGate(2, 6);
 
-export function clipPlan(segments: SegmentRow[], startUs: number, endUs: number): { runs: SegmentRow[][]; offsetSec: number; durationSec: number } {
+export function clipPlan(
+  segments: SegmentRow[],
+  startUs: number,
+  endUs: number,
+  gapUs = RUN_GAP_US,
+): { runs: SegmentRow[][]; ends: number[]; offsetSec: number; durationSec: number } {
   const runs: SegmentRow[][] = [];
   const ends: number[] = [];
   for (const segment of segments) {
     // a codec change starts a stretch too: its files joined byte by byte put the H.265 half into the H.264 track
-    if (!runs.length || segment.start_us - ends[ends.length - 1] > RUN_GAP_US || segment.codec !== runs[runs.length - 1][0].codec) {
+    if (!runs.length || segment.start_us - ends[ends.length - 1] > gapUs || segment.codec !== runs[runs.length - 1][0].codec) {
       runs.push([segment]);
       ends.push(segment.end_us);
     } else {
@@ -81,7 +90,29 @@ export function clipPlan(segments: SegmentRow[], startUs: number, endUs: number)
   }
   let recordedUs = 0;
   runs.forEach((run, i) => (recordedUs += Math.max(0, Math.min(endUs, ends[i]) - Math.max(startUs, run[0].start_us))));
-  return { runs, offsetSec: Math.max(0, (startUs - segments[0].start_us) / 1e6), durationSec: Math.max(0.1, recordedUs / 1e6) };
+  return { runs, ends, offsetSec: Math.max(0, (startUs - segments[0].start_us) / 1e6), durationSec: Math.max(0.1, recordedUs / 1e6) };
+}
+
+export interface ClipPause {
+  startUs: number;
+  endUs: number;
+}
+
+/**
+ * The parts of [startUs, endUs] with no recording in `segments` (in time order), which the clip leaves out: said before
+ * the export, as the file plays on over them. As long as a stretch bridges, a pause is none.
+ */
+export function clipPauses(segments: SegmentRow[], startUs: number, endUs: number): ClipPause[] {
+  const pauses: ClipPause[] = [];
+  let reached = startUs;
+  for (const segment of segments) {
+    if (segment.end_us <= reached) continue;
+    if (segment.start_us >= endUs) break;
+    if (segment.start_us - reached > RUN_GAP_US) pauses.push({ startUs: reached, endUs: segment.start_us });
+    reached = segment.end_us;
+  }
+  if (endUs - reached > RUN_GAP_US) pauses.push({ startUs: reached, endUs });
+  return pauses;
 }
 
 /**
@@ -89,10 +120,12 @@ export function clipPlan(segments: SegmentRow[], startUs: number, endUs: number)
  * joined byte by byte (`concat:`), which is the stream as it was received. Between stretches the demuxer starts
  * the next one where the previous ended, whatever the pause or the timestamps of a new connection: `concat:` alone
  * drops a pause only when it is longer than 10 s, so where the range ended in the clip could not be known.
+ * `lengths` (µs) says how long each stretch is instead of its last timestamp: a frame short at every pause, the time
+ * written on the picture would fall behind over a day of them.
  */
-function concatList(runs: SegmentRow[][]): string {
+function concatList(runs: SegmentRow[][], lengths?: number[]): string {
   // inside the quotes of a list entry only the quote itself needs care: it is closed, escaped and opened again
-  const entries = runs.map((run) => `file '${concatUrl(run).replaceAll("'", "'\\''")}'`);
+  const entries = runs.flatMap((run, i) => [`file '${concatUrl(run).replaceAll("'", "'\\''")}'`, ...(lengths ? [`duration ${(lengths[i] / 1e6).toFixed(6)}`] : [])]);
   return ['ffconcat version 1.0', ...entries, ''].join('\n');
 }
 
@@ -146,6 +179,8 @@ export async function exportClip(opts: {
    * made H.264 (an H.265 MP4 does not open in the player of Windows without a paid extension)
    */
   h264?: H264Encoder;
+  /** The time and the camera written on the picture: the video is made anew, H.264 (libx264 without `h264`). */
+  stamp?: Stamp;
 }): Promise<{ path: string; size: number; durationMs: number }> {
   // checked before anything is written: a wrong interval refused here, not after a folder was made
   const timelapse = timelapseOf(opts.timelapseIntervalSec);
@@ -154,7 +189,8 @@ export async function exportClip(opts: {
   await mkdir(opts.outDir, { recursive: true });
   const out = join(opts.outDir, opts.filename);
 
-  const { runs, offsetSec, durationSec } = clipPlan(segments, opts.startUs, opts.endUs);
+  const { runs, ends, offsetSec, durationSec } = clipPlan(segments, opts.startUs, opts.endUs, opts.stamp ? STAMP_GAP_US : RUN_GAP_US);
+  const lengths = runs.map((run, i) => ends[i] - run[0].start_us);
   const listDir = await mkdtemp(join(tmpdir(), 'nvr-export-'));
   const list = join(listDir, 'segments.txt');
 
@@ -164,17 +200,19 @@ export async function exportClip(opts: {
   const input = runs.length === 1 ? ['-i', concatUrl(runs[0])] : ['-protocol_whitelist', 'file,concat', '-f', 'concat', '-safe', '0', '-i', list];
   // more than one codec cannot be copied into one track (madeH264): made H.264, by libx264 when nobody said by what
   const mixed = new Set(segments.map((s) => s.codec)).size > 1;
-  const madeBy = !timelapse ? (opts.h264 ?? (mixed ? LIBX264 : undefined)) : undefined;
+  const madeBy = !timelapse ? (opts.h264 ?? (mixed || opts.stamp ? LIBX264 : undefined)) : undefined;
+  // the subtitles with the time, drawn before anything changes the times of the frames
+  let drawn = '';
   const joinedArgs = (made: H264Encoder) => {
     const joined = joinedInputs(runs, timelapse ? LIBX264 : made);
     const args = ['-hide_banner', '-loglevel', 'error', '-y', ...joined.input];
     if (timelapse) {
       const range = `trim=start=${offsetSec.toFixed(3)}:duration=${durationSec.toFixed(3)}`;
-      const lapse = `[joined]${range},setpts=(PTS-STARTPTS)/${30 * timelapse},fps=30:eof_action=pass[out]`;
+      const lapse = `[joined]${drawn}${range},setpts=(PTS-STARTPTS)/${30 * timelapse},fps=30:eof_action=pass[out]`;
       args.push('-filter_complex', `${joined.graph};${lapse}`, '-map', '[out]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-an');
     } else {
       // the stretches start one after the other from 0, so the range is cut where it is in the plan
-      const upload = made.upload.replace(/^,/, '') || 'null';
+      const upload = `${drawn}${made.upload.replace(/^,/, '') || 'null'}`;
       args.push('-filter_complex', `${joined.graph};[joined]${upload}[out]`, '-map', '[out]', ...(joined.audio ? ['-map', '[sound]', '-c:a', 'aac'] : ['-an']));
       args.push('-ss', offsetSec.toFixed(3), '-t', durationSec.toFixed(3), '-fps_mode', 'passthrough', ...made.codec);
     }
@@ -191,21 +229,34 @@ export async function exportClip(opts: {
       // a short one) and no range ended where it was asked to. `eof_action=pass`: a range shorter than the interval
       // still gives its one picture.
       const range = `trim=start=${offsetSec.toFixed(3)}:duration=${durationSec.toFixed(3)}`;
-      args.push('-vf', `${range},setpts=(PTS-STARTPTS)/${30 * timelapse},fps=30:eof_action=pass`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-an');
+      args.push('-vf', `${drawn}${range},setpts=(PTS-STARTPTS)/${30 * timelapse},fps=30:eof_action=pass`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-an');
     } else {
       // sound is copied when the segments have it; `?` keeps the clip valid for older recordings without any
       args.push('-ss', offsetSec.toFixed(3), '-t', durationSec.toFixed(3), '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy');
       // made H.264 at the size it was recorded, the frames at their times
-      if (made) args.push(...(made.upload ? ['-vf', made.upload.replace(/^,/, '')] : []), '-fps_mode', 'passthrough', ...made.codec);
+      const chain = made && `${drawn.slice(0, -1)}${made.upload}`.replace(/^,/, '');
+      if (made) args.push(...(chain ? ['-vf', chain] : []), '-fps_mode', 'passthrough', ...made.codec);
     }
     args.push('-movflags', '+faststart', out);
     return args;
   };
 
+  const make = (encoder: H264Encoder | undefined) =>
+    exportGate.run(() => run(opts.ffmpegPath, argsWith(encoder), exportWatch(durationSec, !!timelapse, Date.now()), opts.stamp ? listDir : undefined));
+
   try {
-    if (runs.length > 1 && !mixed) await writeFile(list, concatList(runs));
+    if (runs.length > 1 && !mixed) await writeFile(list, concatList(runs, opts.stamp && lengths));
+    if (opts.stamp) {
+      let atSec = 0;
+      const stretches = runs.map((stretch, i) => {
+        const at = atSec;
+        atSec += lengths[i] / 1e6;
+        return { atSec: at, startUs: stretch[0].start_us, durationSec: lengths[i] / 1e6 };
+      });
+      drawn = `${await writeStamp(listDir, opts.stamp, stretches, segments[0])},`;
+    }
     try {
-      await exportGate.run(() => run(opts.ffmpegPath, argsWith(madeBy), exportWatch(durationSec, !!timelapse, Date.now())));
+      await make(madeBy);
     } catch (error) {
       // a hardware encoder that worked at the start can fail now (NVENC counts its sessions): libx264 makes it. Only a
       // failure before much was written: one later (a full disk, a file the retention removed) would fail again after
@@ -216,7 +267,7 @@ export async function exportClip(opts: {
       );
       if (!madeBy || madeBy.name === LIBX264.name || written > 1024 * 1024) throw error;
       try {
-        await exportGate.run(() => run(opts.ffmpegPath, argsWith(LIBX264), exportWatch(durationSec, !!timelapse, Date.now())));
+        await make(LIBX264);
       } catch (again) {
         throw new Error(`${(again as Error).message} (${madeBy.name} first: ${(error as Error).message})`);
       }
@@ -395,10 +446,10 @@ async function bytesRead(pid: number | undefined): Promise<number | undefined> {
   return rchar ? Number(rchar[1]) : undefined;
 }
 
-function run(bin: string, args: string[], watch?: ExportWatch): Promise<void> {
+function run(bin: string, args: string[], watch?: ExportWatch, cwd?: string): Promise<void> {
   return new Promise((resolve, reject) => {
     // what it made so far, on stdout (`-progress`): the watch reads it
-    const proc = spawn(bin, watch ? ['-progress', 'pipe:1', ...args] : args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(bin, watch ? ['-progress', 'pipe:1', ...args] : args, { stdio: ['ignore', 'pipe', 'pipe'], cwd });
     let stderr = '';
     let stalledMs: number | undefined;
     proc.stdout.on('data', (d: Buffer) => watch?.progress(d.toString(), Date.now()));

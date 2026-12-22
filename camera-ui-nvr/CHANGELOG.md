@@ -1,3 +1,14 @@
+## [0.25.25]
+
+- The video of favorite events is now kept: it is not deleted by age or to free space while it fits its own limit (10 GB by default, "Video of favorites, GB"). The limits of the plan still apply.
+- More days on the same disk: high-resolution video can be deleted earlier while the low-resolution one stays until the end of the period ("Keep high resolution, days"). It is off by default.
+- A camera can have its own archive period (camera settings → "Recording", needs a VION server that has this field). When space runs out, the recordings closest to the end of their period go first.
+- When the main stream was interrupted and a lighter one went on, that time can now be played, and the player switches streams by itself.
+- The overview shows how each camera is really recorded: resolution, codec and bitrate of every stream, measured from the latest files, with advice when the quality or the space can be better. The assistant can tell the same.
+- An exported clip can have the local date, time and camera name on the picture. The font comes with the plugin.
+- The export estimate tells how much of each file was not recorded and names the longest pauses.
+- Fixed: on Windows with the ffmpeg of VION the video review of the assistant had no clips, because ffmpeg found no font for the date on them.
+
 ## [0.25.24]
 
 - Mark a place in the camera picture to see who was there: people, vehicles and animals with the time, a small picture and the moment in the recording. It is read from the stored tracks and needs neither the assistant nor a neural network.

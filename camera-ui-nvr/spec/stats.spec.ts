@@ -83,7 +83,8 @@ store.sql.exec('BEGIN');
 // into that pause from before the files that end at it
 for (let t = T0; t < NOW; t += 60_000) if (t < T0 + 3 * HOUR || t >= T0 + 3.5 * HOUR) recording(store, 'a', 'high', t, t + 60_000);
 recording(store, 'a', 'high', T0 + 2 * HOUR + 50 * 60_000, T0 + 3 * HOUR + 10 * 60_000);
-// d records its low stream only, for the first two hours; what lies under another role does not count for it
+// d records its low stream only, for the first two hours; what it recorded in another stream since is a recording too:
+// playback takes the stream that has the time (the better picture can be kept for fewer days than the light one)
 for (let t = T0; t < T0 + 2 * HOUR; t += 60_000) recording(store, 'd', 'low', t, t + 60_000);
 for (let t = T0 + 4 * HOUR; t < T0 + 5 * HOUR; t += 60_000) recording(store, 'd', 'high', t, t + 60_000);
 
@@ -159,17 +160,17 @@ store.sql.exec('COMMIT');
 const PRINT = !!process.env.NVR_STATS_PRINT;
 const BEFORE: Stats[] = [
   { total: 5001, segments: 8849, episodes: 0, byType: { person: 2827, vehicle: 1329, animal: 684, motion: 877 }, capped: true },
-  { total: 2888, segments: 6356, episodes: 0, byType: { person: 1656, vehicle: 929, motion: 451, animal: 386 }, capped: false },
+  { total: 3004, segments: 6604, episodes: 0, byType: { person: 1725, vehicle: 976, motion: 480, animal: 386 }, capped: false },
   { total: 1658, segments: 3785, episodes: 0, byType: { person: 945, vehicle: 526, motion: 266, animal: 221 }, capped: false },
   { total: 2968, segments: 5124, episodes: 0, byType: { person: 1670, vehicle: 780, motion: 515, animal: 389 }, capped: false },
   { total: 4462, segments: 9434, episodes: 0, byType: { person: 2520, vehicle: 1290, motion: 745, animal: 598 }, capped: false },
   { total: 5005, segments: 8808, episodes: 0, byType: { person: 2800, vehicle: 1375, animal: 626, motion: 904 }, capped: true },
   { total: 869, segments: 2039, episodes: 0, byType: { vehicle: 203, person: 443, motion: 166, animal: 165 }, capped: false },
-  { total: 5006, segments: 8863, episodes: 0, byType: { person: 2865, vehicle: 1422, animal: 737, motion: 730 }, capped: true },
-  { total: 359, segments: 602, episodes: 0, byType: { animal: 48, person: 191, vehicle: 89, motion: 61 }, capped: false },
-  { total: 5006, segments: 8863, episodes: 0, byType: { person: 2865, vehicle: 1422, animal: 737, motion: 730 }, capped: true },
+  { total: 5000, segments: 8874, episodes: 0, byType: { person: 2869, vehicle: 1395, animal: 721, motion: 757 }, capped: true },
+  { total: 556, segments: 941, episodes: 0, byType: { motion: 109, person: 291, vehicle: 157, animal: 59 }, capped: false },
+  { total: 5000, segments: 8874, episodes: 0, byType: { person: 2869, vehicle: 1395, animal: 721, motion: 757 }, capped: true },
   { total: 344, segments: 593, episodes: 0, byType: { person: 164, vehicle: 75, motion: 69, animal: 48 }, capped: false },
-  { total: 167, segments: 257, episodes: 0, byType: { motion: 11, animal: 28, vehicle: 59, person: 59 }, capped: false },
+  { total: 176, segments: 266, episodes: 0, byType: { motion: 20, animal: 28, vehicle: 59, person: 59 }, capped: false },
   // the events still going on (2% of the fixture) reach now: they are in a range that began after them (nvr 0.15.0)
   { total: 938, segments: 1620, episodes: 0, byType: { vehicle: 256, animal: 163, person: 402, motion: 160 }, capped: false },
   { total: 890, segments: 1891, episodes: 0, byType: { vehicle: 277, person: 475, animal: 110, motion: 122 }, capped: false },
