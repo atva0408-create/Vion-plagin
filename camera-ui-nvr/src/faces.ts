@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { dot, fromBlob, normalize, toBlob } from './vectors.js';
+import { dot, fromBlob, toBlob } from './vectors.js';
 
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -96,6 +96,31 @@ interface UnknownRow {
   ignored: number;
 }
 
+// Check the float32 representation too (overflow / underflow at the model boundary).
+function unitFace(v: Float32Array): Float32Array | undefined {
+  let sum = 0;
+  for (let i = 0; i < v.length; i++) sum += v[i] * v[i];
+  if (!Number.isFinite(sum) || sum === 0) return undefined;
+  const norm = Math.sqrt(sum);
+  for (let i = 0; i < v.length; i++) v[i] /= norm;
+  return v;
+}
+
+function faceVector(embedding: number[] | Float32Array): Float32Array | undefined {
+  if ((!Array.isArray(embedding) && !(embedding instanceof Float32Array)) || !embedding.every(Number.isFinite)) return undefined;
+  return unitFace(Float32Array.from(embedding));
+}
+
+function storedFace(blob: Uint8Array): Float32Array | undefined {
+  return blob instanceof Uint8Array && blob.byteLength % 4 === 0 ? unitFace(fromBlob(blob)) : undefined;
+}
+
+function reference(embedding: number[] | Float32Array): Uint8Array {
+  const vec = faceVector(embedding);
+  if (!vec) throw new Error('Invalid face embedding');
+  return toBlob(vec);
+}
+
 export class FaceStore {
   private readonly knownDir: string;
   private readonly unknownDir: string;
@@ -166,9 +191,8 @@ export class FaceStore {
     const known = this.knownVectors(model);
     const round = (score: number) => Math.round(score * 1000) / 1000;
     return embeddings.map((embedding) => {
-      if (!embedding?.length || !known.length || !embedding.every(Number.isFinite)) return null;
-      const v = normalize(embedding);
-      if (!v.some((x) => x !== 0) || !v.every(Number.isFinite)) return null;
+      const v = known.length ? faceVector(embedding) : undefined;
+      if (!v) return null;
       const people = new Map<string, number>();
       const support = new Map<string, number>();
       const third = new Map<string, number>();
@@ -207,10 +231,10 @@ export class FaceStore {
     if (this.gallery?.model === model && this.gallery.version === version && !this.db.isTransaction) return this.gallery.rows;
     // Re-enrolling the same vector cannot provide independent support. Ignore malformed legacy rows.
     const rows = this.db.prepare('SELECT DISTINCT name, vec FROM face_images WHERE model = ?').all(model) as { name: string; vec: Uint8Array }[];
-    const vectors = rows
-      .filter((r) => r.vec.byteLength > 0 && r.vec.byteLength % 4 === 0)
-      .map((r) => ({ name: r.name, vec: fromBlob(r.vec) }))
-      .filter(({ vec }) => vec.every(Number.isFinite) && vec.some((x) => x !== 0));
+    const vectors = rows.flatMap(({ name, vec }) => {
+      const unit = storedFace(vec);
+      return unit ? [{ name, vec: unit }] : [];
+    });
     if (!this.db.isTransaction) this.gallery = { model, version, rows: vectors };
     return vectors;
   }
@@ -221,13 +245,14 @@ export class FaceStore {
     const now = Date.now();
     const clean = name.trim();
     if (!clean) throw new Error('Face name is empty');
+    const blob = reference(embedding);
     this.db
       .prepare('INSERT INTO faces (name, created_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at')
       .run(clean, now, now);
     const id = randomUUID();
     this.db
       .prepare('INSERT INTO face_images (id, name, model, vec, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, clean, model, toBlob(normalize(embedding)), confidence ?? null, now);
+      .run(id, clean, model, blob, confidence ?? null, now);
     this.gallery = undefined;
     if (jpeg?.length) writeFileSync(join(this.knownDir, `${id}.jpg`), jpeg);
     return id;
@@ -292,7 +317,7 @@ export class FaceStore {
     const id = randomUUID();
     this.db
       .prepare('INSERT INTO face_images (id, name, model, vec, confidence, created_at) VALUES (?, ?, ?, ?, NULL, ?)')
-      .run(id, name, model, toBlob(normalize(embedding)), Date.now());
+      .run(id, name, model, reference(embedding), Date.now());
     this.gallery = undefined;
     const jpeg = this.read(join(this.knownDir, `${sourceId}.jpg`));
     if (jpeg) writeFileSync(join(this.knownDir, `${id}.jpg`), jpeg);
@@ -309,16 +334,20 @@ export class FaceStore {
   // ------------------------------------------------------------------ sightings
 
   /** The vector of every face seen in an event, so a later correction can teach the person. */
-  public recordSighting(s: FaceSighting, model: string, embedding: number[], confidence?: number): void {
+  public recordSighting(s: FaceSighting, model: string, embedding: number[], confidence?: number): boolean {
+    const vec = faceVector(embedding);
+    if (!vec) return false;
     this.db
       .prepare('INSERT OR REPLACE INTO face_sightings (event_id, seg, attr, model, vec, confidence) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(s.eventId, s.seg, s.attr, model, toBlob(normalize(embedding)), confidence ?? null);
+      .run(s.eventId, s.seg, s.attr, model, toBlob(vec), confidence ?? null);
+    return true;
   }
 
   public sighting(s: FaceSighting): { model: string; vec: Float32Array; confidence?: number } | undefined {
     const row = this.db.prepare('SELECT model, vec, confidence FROM face_sightings WHERE event_id = ? AND seg = ? AND attr = ?').get(s.eventId, s.seg, s.attr) as
       { model: string; vec: Uint8Array; confidence: number | null } | undefined;
-    return row ? { model: row.model, vec: fromBlob(row.vec), confidence: row.confidence ?? undefined } : undefined;
+    const vec = row && storedFace(row.vec);
+    return row && vec ? { model: row.model, vec, confidence: row.confidence ?? undefined } : undefined;
   }
 
   // ------------------------------------------------------------- unknown faces
@@ -335,32 +364,16 @@ export class FaceStore {
     confidence?: number;
     jpeg?: Uint8Array;
   }): boolean {
-    const vec = normalize(face.embedding);
     const existing = this.db.prepare('SELECT id FROM unknown_faces WHERE event_id = ? AND seg = ? AND attr = ?').get(face.eventId, face.seg, face.attr) as
       { id: string } | undefined;
     if (existing) {
       if (face.jpeg?.length && !existsSync(this.unknownPath(existing.id))) writeFileSync(this.unknownPath(existing.id), face.jpeg);
       return false;
     }
-    const others = this.unknownVectors(face.model);
-    if (others.some((o) => o.ignored && dot(vec, o.vec) >= IGNORE_SIMILARITY)) return false;
-
-    // join the cluster of the most similar unknown face, or start one with it
-    let cluster: string | null = null;
-    let bestScore = CLUSTER_SIMILARITY;
-    let bestOther: { id: string; cluster_id: string | null } | undefined;
-    for (const o of others) {
-      if (o.ignored) continue;
-      const s = dot(vec, o.vec);
-      if (s >= bestScore) {
-        bestScore = s;
-        bestOther = o;
-      }
-    }
-    if (bestOther) {
-      cluster = bestOther.cluster_id ?? randomUUID();
-      if (!bestOther.cluster_id) this.db.prepare('UPDATE unknown_faces SET cluster_id = ? WHERE id = ?').run(cluster, bestOther.id);
-    }
+    const vec = faceVector(face.embedding);
+    if (!vec) return false;
+    const cluster = this.chooseCluster(face, face.model, vec);
+    if (cluster === false) return false;
 
     const id = randomUUID();
     this.db
@@ -371,15 +384,53 @@ export class FaceStore {
     return true;
   }
 
-  private unknownVectors(model: string): { id: string; cluster_id: string | null; ignored: number; vec: Float32Array }[] {
-    return (
-      this.db.prepare('SELECT id, cluster_id, ignored, vec FROM unknown_faces WHERE model = ?').all(model) as {
-        id: string;
-        cluster_id: string | null;
-        ignored: number;
-        vec: Uint8Array;
-      }[]
-    ).map((r) => ({ ...r, vec: fromBlob(r.vec) }));
+  /** False means ignored, null means review separately. Never let a single bridge merge two groups. */
+  private chooseCluster(face: FaceSighting, model: string, vec: Float32Array): string | false | null {
+    interface Group {
+      id: string;
+      cluster: string | null;
+      best: number;
+      second: number;
+      count: number;
+      conflict: boolean;
+    }
+    const groups = new Map<string, Group>();
+    const rows = this.db.prepare('SELECT id, cluster_id, event_id, seg, ignored, vec FROM unknown_faces WHERE model = ?').iterate(model);
+    for (const raw of rows) {
+      const row = raw as unknown as UnknownRow;
+      const other = storedFace(row.vec);
+      const comparable = other?.length === vec.length;
+      const score = comparable ? dot(vec, other) : -Infinity;
+      if (row.ignored) {
+        if (score >= IGNORE_SIMILARITY) return false;
+        continue;
+      }
+      const key = row.cluster_id ?? row.id;
+      let group = groups.get(key);
+      if (!group) {
+        group = { id: row.id, cluster: row.cluster_id, best: -Infinity, second: -Infinity, count: 0, conflict: false };
+        groups.set(key, group);
+      }
+      // Two different slots in the same segment might be two people. Do not bulk-name them together.
+      if (!comparable || (row.event_id === face.eventId && row.seg === face.seg)) group.conflict = true;
+      group.count++;
+      group.second = Math.max(group.second, Math.min(score, group.best));
+      group.best = Math.max(group.best, score);
+    }
+    let first: Group | undefined;
+    let runnerUp = -Infinity;
+    for (const group of groups.values()) {
+      if (!first || group.best > first.best) {
+        runnerUp = first?.best ?? -Infinity;
+        first = group;
+      } else runnerUp = Math.max(runnerUp, group.best);
+    }
+    if (!first || first.conflict || first.best < CLUSTER_SIMILARITY || first.best - runnerUp < AMBIGUOUS_MARGIN) return null;
+    if (first.count > 1 && first.second < SENSITIVITY.relaxed) return null;
+    if (first.cluster) return first.cluster;
+    const cluster = randomUUID();
+    this.db.prepare('UPDATE unknown_faces SET cluster_id = ? WHERE id = ?').run(cluster, first.id);
+    return cluster;
   }
 
   private trimUnknown(): void {
@@ -391,16 +442,19 @@ export class FaceStore {
 
   public listUnknown(limit = 500, withPictures = true, withEmbedding = true): UnknownFace[] {
     const rows = this.db.prepare('SELECT * FROM unknown_faces WHERE ignored = 0 ORDER BY ts DESC LIMIT ?').all(limit) as unknown as UnknownRow[];
-    return rows.map((r) => ({
-      id: r.id,
-      cameraId: r.camera_id,
-      timestamp: r.ts,
-      embeddingModel: r.model,
-      confidence: r.confidence ?? undefined,
-      clusterId: r.cluster_id ?? undefined,
-      embedding: withEmbedding ? Array.from(fromBlob(r.vec)) : undefined,
-      thumbnail: withPictures ? this.read(this.unknownPath(r.id)) : undefined,
-    }));
+    return rows.map((r) => {
+      const vec = withEmbedding ? storedFace(r.vec) : undefined;
+      return {
+        id: r.id,
+        cameraId: r.camera_id,
+        timestamp: r.ts,
+        embeddingModel: r.model,
+        confidence: r.confidence ?? undefined,
+        clusterId: r.cluster_id ?? undefined,
+        embedding: vec ? Array.from(vec) : undefined,
+        thumbnail: withPictures ? this.read(this.unknownPath(r.id)) : undefined,
+      };
+    });
   }
 
   /** The unknown faces with the event they were seen in, newest first: the assistant names and ignores them by event. */
@@ -471,13 +525,17 @@ export class FaceStore {
   /** Moves unknown faces to a person: their vectors and pictures become enrolled pictures. */
   public enrollUnknown(name: string, ids: string[]): FaceSighting[] {
     const sightings: FaceSighting[] = [];
-    for (const id of ids) {
+    const enrolled: string[] = [];
+    for (const id of new Set(ids)) {
       const row = this.db.prepare('SELECT * FROM unknown_faces WHERE id = ?').get(id) as unknown as UnknownRow | undefined;
       if (!row) continue;
-      this.enroll(name, row.model, fromBlob(row.vec), this.read(this.unknownPath(id)), row.confidence ?? undefined);
+      const vec = storedFace(row.vec);
+      if (!vec) continue;
+      this.enroll(name, row.model, vec, this.read(this.unknownPath(id)), row.confidence ?? undefined);
+      enrolled.push(id);
       sightings.push({ eventId: row.event_id, seg: row.seg, attr: row.attr });
     }
-    this.deleteUnknown(ids);
+    this.deleteUnknown(enrolled);
     return sightings;
   }
 
@@ -493,7 +551,7 @@ export class FaceStore {
     }
     for (const [model, list] of byModel) {
       const matches = this.match(
-        list.map((r) => Array.from(fromBlob(r.vec))),
+        list.map((r) => Array.from(storedFace(r.vec) ?? [])),
         model,
         sensitivity,
       );
@@ -507,8 +565,9 @@ export class FaceStore {
   }
 
   public deleteUnknownAt(sightings: FaceSighting[]): void {
+    const pending = this.db.prepare('SELECT id FROM unknown_faces WHERE ignored = 0 AND event_id = ? AND seg = ? AND attr = ?');
     const ids = sightings
-      .map((s) => this.db.prepare('SELECT id FROM unknown_faces WHERE event_id = ? AND seg = ? AND attr = ?').get(s.eventId, s.seg, s.attr) as { id: string } | undefined)
+      .map((s) => pending.get(s.eventId, s.seg, s.attr) as { id: string } | undefined)
       .filter((r): r is { id: string } => !!r)
       .map((r) => r.id);
     this.deleteUnknown(ids);

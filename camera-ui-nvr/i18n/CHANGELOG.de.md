@@ -1,3 +1,7 @@
+## [0.25.23]
+
+- Bei der Prüfung unbekannter Gesichter bleiben mehrdeutige Zuordnungen, verschiedene Gesichter eines Abschnitts und inkompatible Vektoren getrennt. Beschädigte Daten unterbrechen den erneuten Abgleich nicht mehr. Die Suche nach vollständigen russischen Pkw-Kennzeichen unterscheidet Regionen wie 77 und 777. Die Teilsuche bleibt verfügbar. Der Archivfilter wird aktualisiert, wenn ein Kennzeichen zurückgezogen wird.
+
 ## [0.25.22]
 
 - Kurze Ereignisse und manuelle Aufnahmen können mit dem gepufferten Schlüsselbild beginnen. Bei einem Tonausfall während einer angeforderten Aufnahme läuft das Video weiter. Die Verbindung wird nach dem Ereignis nur bei weiterhin fehlendem Ton neu aufgebaut.

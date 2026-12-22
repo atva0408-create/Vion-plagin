@@ -1,3 +1,7 @@
+## [0.25.23]
+
+- Face review keeps ambiguous groups, separate face slots and incompatible vectors apart. Invalid samples no longer interrupt rescans. Searching by a complete Russian passenger plate now distinguishes regions such as 77 and 777. Partial searches still work. The archive filter now reflects retracted readings.
+
 ## [0.25.22]
 
 - A short event or manual recording can now start from the buffered keyframe without waiting for the next one. When sound drops during a requested recording, the recorder keeps the video and retries the audio connection after the event if needed.

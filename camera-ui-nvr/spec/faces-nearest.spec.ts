@@ -85,4 +85,52 @@ assert.equal(faces.match([face(1)], sparse)[0], null, 'a repeated second picture
 faces.enroll('A', sparse, ref(0.82), undefined);
 assert.equal(faces.match([face(1)], sparse)[0]?.identity, 'A', 'a clear lead remains available');
 
+// Grouping can affect every subsequent enrollment or ignore, so abstain when evidence conflicts.
+const db = new DatabaseSync(':memory:');
+const queue = new FaceStore(db, mkdtempSync(join(tmpdir(), 'nvr-faces-review-')));
+let tick = 0;
+const add = (model: string, embedding: number[], eventId = 'e-' + tick, attr = 0) =>
+  queue.addUnknown({ model, embedding, cameraId: 'cam', eventId, seg: 0, attr, ts: ++tick });
+const pending = (model: string) => queue.listUnknown().filter((r) => r.embeddingModel === model);
+add('sizes', [1, 0]);
+add('sizes', [1, 0, 0]);
+assert.ok(pending('sizes').every((r) => !r.clusterId), 'a common prefix cannot join incompatible embeddings');
+queue.ignore([pending('sizes')[0].id]);
+assert.ok(add('sizes', [1, 0]), 'ignored vectors of another size cannot suppress a face');
+add('bridge', [1, 0]);
+add('bridge', [0.6, 0.8]);
+add('bridge', [0, 1]);
+assert.ok(pending('bridge')[1].clusterId);
+assert.equal(pending('bridge')[0].clusterId, undefined, 'one bridging picture cannot pull in a stranger');
+add('good', [1, 0], 'multi');
+add('good', [1, 0.1]);
+add('good', [1, 0.2]);
+const linked = pending('good')[0].clusterId;
+assert.ok(linked && pending('good').every((r) => r.clusterId === linked));
+add('good', [1, 0.15], 'multi', 1);
+assert.equal(pending('good')[0].clusterId, undefined, 'different face slots from one segment stay separate');
+add('tie', [1, 0]);
+add('tie', [0, 1]);
+add('tie', [1, 1]);
+assert.ok(pending('tie').every((r) => !r.clusterId), 'near-tied groups need review');
+const slot = { eventId: 'broken', seg: 0, attr: 0 };
+for (const bad of [[], [0, 0], [1, NaN], [Infinity], [1e100], [1e-100]]) {
+  assert.throws(() => queue.enroll('invalid', 'bad', bad, undefined), /embedding/i);
+  assert.equal(add('bad', bad), false);
+  queue.recordSighting(slot, 'bad', bad);
+}
+assert.equal(queue.sighting(slot), undefined);
+assert.equal(queue.listKnown().length, 0);
+add('legacy', [1, 0], slot.eventId);
+db.prepare("UPDATE unknown_faces SET vec = x'010203' WHERE model = 'legacy'").run();
+assert.ok(add('legacy', [1, 0]));
+const [valid, broken] = pending('legacy');
+assert.equal(broken.embedding, undefined);
+assert.equal(valid.clusterId, undefined);
+assert.deepEqual(queue.enrollUnknown('reviewed', [broken.id, valid.id, valid.id]).length, 1);
+assert.equal(queue.listKnown()[0].imageCount, 1);
+assert.equal(pending('legacy')[0].id, broken.id, 'retain unreadable rows for manual review');
+assert.deepEqual(queue.rescan(), []);
+db.close();
+
 console.log('faces-nearest.spec: a clear face is named, a look-alike of two is not, a stranger says whom they came closest to — ok');

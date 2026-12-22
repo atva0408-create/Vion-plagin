@@ -199,7 +199,12 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
             'with words of its own is asked with one of them, e.g. "поза: лежит" or just "лежит"; attribute_time lists them)',
         },
         answer: { type: 'string', enum: ['yes', 'no', 'any'], description: 'With attribute: the answer wanted, default yes' },
-        plate: { type: 'string', description: 'Only events with a license plate containing this text' },
+        plate: { type: 'string', description: 'License plate or a fragment. Include the region when known.' },
+        plateMatch: {
+          type: 'string',
+          enum: ['auto', 'exact', 'contains'],
+          description: 'Auto matches complete Russian passenger plates including region exactly and other text by substring. Use exact for any full plate.',
+        },
         face: { type: 'string', description: 'Only events with this recognized person' },
         favorites: { type: 'boolean', description: 'Only events marked as favorite' },
         levels: {
@@ -756,6 +761,11 @@ async function queryEvents(host: AssistantHost, input: Input, ctx: AssistantTool
   const unknownLevel = levels.find((level) => !LEVELS.includes(level as EventLevel));
   if (unknownLevel !== undefined) return { error: `Unknown level "${unknownLevel}": green, yellow or red` };
   const plate = plateKey(input.plate);
+  if (input.plate !== undefined && !plate) return { error: 'Supply letters or digits for the plate filter' };
+  const mode = input.plateMatch === undefined ? 'auto' : input.plateMatch;
+  if (mode !== 'auto' && mode !== 'exact' && mode !== 'contains') return { error: 'Unknown plateMatch mode' };
+  if (!plate && mode !== 'auto') return { error: 'Supply a plate for plateMatch' };
+  const exactPlate = mode === 'exact' || (mode === 'auto' && /^[ABEKMHOPCTYX]\d{3}[ABEKMHOPCTYX]{2}\d{2,3}$/.test(plate));
   const face = typeof input.face === 'string' ? input.face.trim().toLowerCase() : '';
   let question: Question | undefined;
   if (typeof input.attribute === 'string' && input.attribute.trim()) {
@@ -788,7 +798,7 @@ async function queryEvents(host: AssistantHost, input: Input, ctx: AssistantTool
   };
   const matching = events.filter(
     (ev) =>
-      (!plate || platesOf(ev).some((p) => plateKey(p).includes(plate))) &&
+      (!plate || platesOf(ev).some((p) => (exactPlate ? plateKey(p) === plate : plateKey(p).includes(plate)))) &&
       (!face || facesOf(ev).some((f) => f.toLowerCase() === face)) &&
       // the store takes labels or the question: with both asked, both must hold
       (!attribute || (answered(ev) && (!labels.length || labelsOf(ev).some((label) => labels.includes(label))))),

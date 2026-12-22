@@ -382,5 +382,22 @@ assert.equal(asked.length, 3);
 await nvr.deleteEvents(['ev-courier']);
 assert.ok(!(await nvr.searchEventsByText('курьер', 10, 0)).some((r) => r.eventId === 'ev-courier'));
 
+// A long segment can first send unknown slots and confirm just one of them when it closes.
+const lateFace = (label: string, seed: number) => ({ type: 'face', label, embedding: vec(seed), embeddingModel: 'late-test' });
+const ingestFaces = async (label: string) =>
+  nvr.ingestDetectionEvent('cam1', 'segment-update' as never, event('ev-late', 'cam1', 9000, [lateFace(label, 3), lateFace('unknown', 4)], 'person') as never);
+const lateUnknowns = async () => (await nvr.getUnknownFaces()).filter((f) => f.embeddingModel === 'late-test');
+await ingestFaces('unknown');
+assert.equal((await lateUnknowns()).length, 2);
+await ingestFaces('Known');
+assert.equal((await lateUnknowns()).length, 1, 'a confirmed slot no longer needs enrollment');
+await ingestFaces('unknown');
+const remembered = await lateUnknowns();
+assert.equal(remembered.length, 2);
+await nvr.ignoreUnknownFaces(remembered.map((f) => f.id));
+const ignoredCount = (await nvr.listIgnoredFaces()).length;
+await ingestFaces('Known');
+assert.equal((await nvr.listIgnoredFaces()).length, ignoredCount, 'manual ignores survive a later name');
+
 console.log('ai.spec: semantic search, re-index, faces and AI descriptions OK');
 process.exit(0);

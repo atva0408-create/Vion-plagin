@@ -3431,8 +3431,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         if (a.type !== 'face' || !a.embedding?.length || !a.embeddingModel) return;
         try {
           const sighting = { eventId: event.id, seg, attr };
-          this.faces.recordSighting(sighting, a.embeddingModel, a.embedding, a.confidence);
-          if (a.label && a.label !== 'unknown') return;
+          if (!this.faces.recordSighting(sighting, a.embeddingModel, a.embedding, a.confidence)) return;
+          if (a.label && a.label !== 'unknown') {
+            // The first crop can arrive before the track settles. Retire only that pending slot.
+            this.faces.deleteUnknownAt([sighting]);
+            return;
+          }
           const crop = seg === current ? this.cropAt(att, attr) : undefined;
           this.faces.addUnknown({
             cameraId: event.cameraId,
@@ -5080,18 +5084,22 @@ function mergeEvent(prev: RecordedEvent, next: RecordedEvent): RecordedEvent {
   const late = next.state === 'active' && prev.state === 'ended' && prev.endTime !== undefined && (next.lastUpdate ?? 0) <= prev.endTime;
   const base = next.state === 'active' && next.endTime === undefined && !late ? { ...prev, endTime: undefined } : prev;
   next = late ? { ...next, state: 'ended', endTime: prev.endTime } : next;
-  const segments = [...(base.segments ?? [])];
+  let segments = [...(base.segments ?? [])];
   if (next.segmentIndex !== undefined && next.segments?.length === 1) {
     segments[next.segmentIndex] = keepPeople(segments[next.segmentIndex], next.segments[0]);
   } else if (next.segments?.length) {
-    return keepLevel(prev, {
-      ...base,
-      ...next,
-      segments: next.segments.map((segment, index) => keepPeople(base.segments?.[index], segment)),
-      types: [...new Set([...(base.types ?? []), ...(next.types ?? [])])],
-    });
+    segments = next.segments.map((segment, index) => keepPeople(base.segments?.[index], segment));
   }
-  return keepLevel(prev, { ...base, ...next, segments, types: [...new Set([...(base.types ?? []), ...(next.types ?? [])])] });
+  const types = new Set([...(base.types ?? []), ...(next.types ?? [])]);
+  // The decoder can withdraw a provisional OCR majority. Only remove the filter when its last
+  // supporting segment has actually been replaced, never on a keep-alive or a partial type list.
+  if (!late && next.segments?.length && types.has('license_plate') && next.types && !next.types.includes('license_plate')) {
+    const hasPlate = (s: RecordedSegment) => s?.attributes?.some((a) => a.type === 'license_plate');
+    if (base.segments?.some(hasPlate) && !segments.some(hasPlate) && !segments.some((s) => s?.detections?.some((d) => d.label === 'license_plate'))) {
+      types.delete('license_plate');
+    }
+  }
+  return keepLevel(prev, { ...base, ...next, segments, types: [...types] });
 }
 
 const LEVEL_RANK: Record<EventLevel, number> = { green: 0, yellow: 1, red: 2 };

@@ -443,5 +443,35 @@ assert.match((await call('no_such_tool', {})).error ?? '', /Unknown tool/);
   );
 }
 
+// A complete plate includes its region. Intentional partial lookups are still supported.
+const regionDay = { from: '2026-10-01', to: '2026-10-02' };
+for (const region of ['77', '777']) {
+  const s = { id: 'region-' + region, camera: 'cam-gate', start: at('2026-10-01T10:00:00') + Number(region), labels: ['vehicle'], plate: 'А123ВС' + region };
+  await nvr.ingestDetectionEvent(s.camera, 'end' as never, event(s) as never);
+}
+const regionMatches = async (plate: string, plateMatch?: string) =>
+  ids(content<{ events: Brief[] }>(await call('query_events', { ...regionDay, plate, plateMatch })).events);
+assert.deepEqual(await regionMatches('A １２３ BC-77'), ['region-77']);
+assert.deepEqual(await regionMatches('А123ВС777'), ['region-777']);
+assert.deepEqual(await regionMatches('123вс'), ['region-77', 'region-777']);
+assert.deepEqual(await regionMatches('А123ВС77', 'contains'), ['region-77', 'region-777']);
+assert.deepEqual(await regionMatches('123', 'exact'), []);
+for (const plate of [0, [], '  ', '---', null]) assert.match((await call('query_events', { ...regionDay, plate })).error ?? '', /plate/i);
+assert.match((await call('query_events', { ...regionDay, plate: '77', plateMatch: 'foo' })).error ?? '', /plate/i);
+
+const disputed = { id: 'disputed', camera: 'cam-gate', start: at('2026-10-01T11:00:00'), labels: ['vehicle'] };
+const initial = event({ ...disputed, plate: 'A007BC77' });
+const correction = event(disputed);
+const ingest = async (e: RecordedEvent) => nvr.ingestDetectionEvent(disputed.camera, 'segment-update' as never, e as never);
+await ingest(initial);
+assert.deepEqual(await regionMatches('A007BC77'), ['disputed']);
+await ingest(correction);
+assert.deepEqual(await regionMatches('A007BC77'), []);
+const recordedTypes = async () => (await nvr.getEvents({ limit: 50 } as never)).events.find((r) => r.id === disputed.id)?.types ?? [];
+assert.ok(!(await recordedTypes()).includes('license_plate'), 'the archive filter must retract a disputed plate too');
+await ingest(initial);
+await ingest({ ...correction, segmentIndex: 1 });
+assert.ok((await recordedTypes()).includes('license_plate'), 'do not withdraw a confirmed plate from an earlier segment');
+
 console.log('assistant.spec: tools declared, query_events, summarize_day, list_plates, get_event_image OK');
 process.exit(0);
