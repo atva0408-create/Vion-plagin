@@ -2,12 +2,13 @@
 // an export (clipPauses). The text is one line a second with the wall clock of the recording at that place of the
 // clip; over a pause left out the time jumps. A clip with it is as long as one without, keeps its sound, and an H.265
 // recording is made H.264. The font comes with the plugin, so the ffmpeg of VION writes it without one of the system.
+// The chosen events of one download (nvrExportClips) are checked here too: their order, names, size and what is missing.
 // Needs ffmpeg with libx264 and libass on PATH (or CAMERAUI_FFMPEG_PATH). Run: npx tsx spec/export-stamp.spec.ts
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { clipPauses, exportClip } from '../src/export.js';
 import VionNvr from '../src/index.js';
@@ -53,6 +54,13 @@ const row = (path: string, startSec: number, endSec: number, extra: Partial<Segm
   keyframes: '[]',
   ...extra,
 });
+/** The names in the central directory of a ZIP. */
+function zipNames(zip: Buffer): string[] {
+  const entry = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+  const names: string[] = [];
+  for (let i = zip.indexOf(entry); i >= 0; i = zip.indexOf(entry, i + 4)) names.push(zip.subarray(i + 46, i + 46 + zip.readUInt16LE(i + 28)).toString('utf8'));
+  return names;
+}
 const told = (script: string) =>
   script
     .split('\n')
@@ -250,6 +258,33 @@ const stamp = { camera: 'Мастерская', zone: zone('UTC') };
   assert.ok(written(corner(made!.filePath, 4)), 'the batch export writes it when asked');
   await nvr.nvrExportBatch({ ...ask(1000, 1010), timeZone: 'Europe/Moscow' });
   assert.ok(!written(corner(made!.filePath, 4)), 'and only then');
+
+  // chosen events: each its own time of its own camera, in the order they were chosen
+  inside.cameras.set('cam2', { device: { id: 'cam2', name: 'Дверь' }, recorders: new Map(), subscriptions: [] });
+  const byCamera: Record<string, SegmentRow[]> = { cam1: [row(file, 1000, 1010)], cam2: [row(file, 5000, 5010)] };
+  const within = (seg: SegmentRow, fromUs: number, toUs: number) => seg.end_us > fromUs && seg.start_us < toUs;
+  inside.store = {
+    segments: (camera: string, role: string, fromUs: number, toUs: number) => (role === 'high' ? (byCamera[camera] ?? []).filter((seg) => within(seg, fromUs, toUs)) : []),
+    located: (seg: SegmentRow) => seg,
+  };
+  assert.equal((await nvr.getNvrFeatures()).exportClips, true);
+  const piece = (cameraId: string, startSec: number, endSec: number) => ({ cameraId, startUs: startSec * S, endUs: endSec * S });
+  const zip = await nvr.nvrExportClips({ clips: [piece('cam2', 5001, 5004), piece('cam1', 1002, 1005), piece('cam1', 9000, 9005), piece('cam1', 1006, 1009)], timeZone: 'UTC' });
+  assert.match(zip.filename, /^vion-export_.*\.zip$/);
+  assert.deepEqual(zipNames(readFileSync(made!.filePath)), ['01_Дверь_1970-01-01_01-23-21.mp4', '02_Ворота_1970-01-01_00-16-42.mp4', '03_Ворота_1970-01-01_00-16-46.mp4'], 'what was not recorded has no file');
+  assert.deepEqual(readdirSync(dirname(made!.filePath)), [basename(made!.filePath)], 'the MP4s are only in the archive');
+  // one of them leaves as it is, with the time and the name of its own camera
+  const single = await nvr.nvrExportClips({ clips: [piece('cam2', 5001, 5006)], stamp: true, timeZone: 'UTC' });
+  assert.equal(single.filename, 'Дверь_1970-01-01_01-23-21.mp4');
+  assert.ok(written(corner(made!.filePath, 2)), 'the date is on it when asked');
+  await assert.rejects(nvr.nvrExportClips({ clips: [piece('cam1', 9000, 9005)] }), /No recordings/);
+  await assert.rejects(nvr.nvrExportClips({ clips: [] }), /Nothing is chosen/);
+  // over what a ZIP holds: said before anything is cut, though neither camera alone is over it
+  byCamera.cam1 = [{ ...row(file, 1000, 1010), bytes: 2_500_000_000 }];
+  byCamera.cam2 = [{ ...row(file, 5000, 5010), bytes: 2_500_000_000 }];
+  made = undefined;
+  await assert.rejects(nvr.nvrExportClips({ clips: [piece('cam1', 1000, 1010), piece('cam2', 5000, 5010)] }), /too large for a ZIP/);
+  assert.equal(made, undefined);
 }
 
 console.log('export-stamp.spec: the time and camera on exported video (seconds, pauses, clock changes, names, sizes, H.265, timelapse), pauses in the estimate OK');

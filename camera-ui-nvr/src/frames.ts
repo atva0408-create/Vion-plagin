@@ -108,6 +108,7 @@ export async function frameAt(
   atUs: number,
   mask?: string,
   review?: { width: number; timeoutMs: number },
+  maxWidth = FRAME_MAX_WIDTH,
 ): Promise<Uint8Array | undefined> {
   // A review is labelled with its requested time. Moving the sample back by
   // half a second can show the wrong side of a hand-off at a file boundary.
@@ -139,7 +140,7 @@ export async function frameAt(
       '-frames:v',
       '1',
       '-vf',
-      masked(mask, `scale='min(${review?.width ?? FRAME_MAX_WIDTH},iw)':-2`),
+      masked(mask, `scale='min(${review?.width ?? maxWidth},iw)':-2`),
       '-f',
       'image2pipe',
       '-c:v',
@@ -181,6 +182,23 @@ export async function cropOfPicture(ffmpegPath: string, picture: Uint8Array, reg
       '-q:v',
       '3',
       'pipe:1',
+    ],
+    picture,
+  );
+  return jpeg.length ? new Uint8Array(jpeg) : undefined;
+}
+
+/**
+ * A region of a picture (JPEG) brought to `side` pixels along its longer side, a small one made larger: a model reads
+ * pictures in blocks of pixels, and a person of sixty pixels is two or three of them.
+ */
+export async function closeOfPicture(ffmpegPath: string, picture: Uint8Array, region: Place, side: number): Promise<Uint8Array | undefined> {
+  const jpeg = await capture(
+    ffmpegPath,
+    [
+      ...['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-i', 'pipe:0', '-frames:v', '1'],
+      ...['-vf', `${cropOf(region)},scale=${side}:${side}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`],
+      ...['-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '3', 'pipe:1'],
     ],
     picture,
   );

@@ -291,11 +291,32 @@ export interface ThingQuery {
 
 type Search = Omit<ThingQuery, 'cameraId'> & { budgetMs?: number };
 
+/** A mark where nothing is recorded is looked at in the last picture before it, this far back at most. */
+const UNRECORDED_MAX_MS = 24 * 3_600_000;
+
+/**
+ * The moment the mark is looked at: its own when it is recorded, else the last recorded one before it. A place is
+ * marked on the live picture too, and a camera that records by events has no recording of most of those moments:
+ * the question ended there with «no recording», though the thing had stood in the pictures before.
+ */
+function recordedMark(sources: ThingSources, { atMs, fromMs }: Search): number | undefined {
+  const holds = (run: Stretch) => run.startMs <= atMs && run.endMs >= atMs;
+  const since = fromMs ?? atMs - UNRECORDED_MAX_MS;
+  const before = sources.recorded(since, atMs);
+  // a recording that begins at the very moment (skipped to) is not among those before it
+  if (before.some(holds) || sources.recorded(atMs, atMs + 1).some(holds)) return atMs;
+  const last = before[before.length - 1];
+  return last && last.endMs > since ? Math.max(last.startMs, since, last.endMs - 1) : undefined;
+}
+
 /** Look outwards from a confirmed mark in either direction. Only the search clock is
  * reversed. Archive reads, actual trace ticks and the returned timeline use wall time.
  * lastThere/before is the present side, gone/after the absent side of the transition. */
-export async function followThing(sources: ThingSources, query: Search): Promise<ThingAnswer> {
-  const { fromMs, atMs } = query;
+export async function followThing(sources: ThingSources, asked: Search): Promise<ThingAnswer> {
+  const atMs = recordedMark(sources, asked);
+  if (atMs === undefined) return { state: 'no-recording', markedMs: asked.atMs, pictures: {}, looks: 0 };
+  const query = { ...asked, atMs, toMs: Math.max(asked.toMs, atMs + 1) };
+  const { fromMs } = query;
   if (fromMs === undefined) return followOutwards(sources, query);
   if (fromMs >= atMs) return { state: 'failed', markedMs: atMs, pictures: {}, looks: 0, problem: 'from must precede the mark' };
   const flip = (t: number) => atMs + (atMs - t);

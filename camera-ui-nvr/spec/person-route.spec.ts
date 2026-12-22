@@ -146,6 +146,30 @@ const stays = (route: Awaited<ReturnType<typeof nvr.personRoute>>) =>
   assert.deepEqual(route.origin, { eventId: 'ev-late-seg', segment: 1, cameraId: 'yard', time: at(45), people: 1 });
 }
 
+// ---- one named who is not in the event's first segment with people: followed from the segment they are in
+{
+  await nvr.ingestDetectionEvent(
+    'yard',
+    'segment-end' as never,
+    {
+      id: 'ev-second',
+      cameraId: 'yard',
+      state: 'ended',
+      startTime: at(-60),
+      endTime: at(-58),
+      types: ['object'],
+      triggers: [],
+      segments: [
+        { firstSeen: at(-60), detections: [{ label: 'person', score: 0.9, trackId: 8 }], personEmbeddings: [person(8, BLUE)] },
+        { firstSeen: at(-59), detections: [{ label: 'person', score: 0.9, trackId: 9 }], personEmbeddings: [person(9, RED)] },
+      ],
+    } as never,
+  );
+  const route = await nvr.personRoute({ eventId: 'ev-second', trackId: 9 });
+  assert.deepEqual([route.mode, route.origin?.segment, route.origin?.people], ['person', 1, 1]);
+  assert.equal((await nvr.personRoute({ eventId: 'ev-second', trackId: 77 })).reason, 'no-vectors');
+}
+
 // ---- hops: across cameras re-ID is weak, but the next camera a few minutes after a stay narrows it to a few people.
 // Looks of their own (other models, never compared with the ones above), hours before them.
 const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: number) =>

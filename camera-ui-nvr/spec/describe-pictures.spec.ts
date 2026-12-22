@@ -1,5 +1,5 @@
-// The pictures of an event given to the describer (index.ts describePictures): the card of each segment, else its
-// strip, else the scene. An empty file (an empty attachment, a write cut short) is no picture: it went to the model as
+// The stored pictures of an event given to the describer when its recording cannot be (index.ts describeCards; the
+// recording: scene.spec.ts): the card of each segment, else its strip, else the scene. An empty file (an empty attachment, a write cut short) is no picture: it went to the model as
 // an empty image, as eventPicture's did to the finder.
 // Run: npx tsx spec/describe-pictures.spec.ts
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ const api = {
 };
 const storage = { values: {} as Record<string, unknown>, getValue: async () => undefined, setValue: async () => undefined };
 const nvr = new VionNvr(logger as never, api as never, storage as never);
-const internals = nvr as unknown as { thumbDir(cameraId: string, eventId: string): string; describePictures(event: unknown): Uint8Array[] };
+const internals = nvr as unknown as { thumbDir(cameraId: string, eventId: string): string; describeCards(event: unknown): Uint8Array[] };
 
 const JPEG = (n: number) => Uint8Array.from([0xff, 0xd8, n, 0xff, 0xd9]);
 function eventWith(id: string, files: Record<string, Uint8Array>, segments = 2) {
@@ -36,7 +36,7 @@ function eventWith(id: string, files: Record<string, Uint8Array>, segments = 2) 
 {
   const event = eventWith('e1', { 'card-0.jpg': new Uint8Array(0), 'strip-0.jpg': JPEG(1), 'card-1.jpg': JPEG(2) });
   assert.deepEqual(
-    internals.describePictures(event).map((p) => p[2]),
+    internals.describeCards(event).map((p) => p[2]),
     [1, 2],
     'the strip of the first segment, the card of the second',
   );
@@ -46,11 +46,11 @@ function eventWith(id: string, files: Record<string, Uint8Array>, segments = 2) 
 {
   const scene = eventWith('e2', { 'card-0.jpg': new Uint8Array(0), 'strip-0.jpg': new Uint8Array(0), 'event.jpg': JPEG(9) }, 1);
   assert.deepEqual(
-    internals.describePictures(scene).map((p) => p[2]),
+    internals.describeCards(scene).map((p) => p[2]),
     [9],
   );
   const none = eventWith('e3', { 'card-0.jpg': new Uint8Array(0), 'event.jpg': new Uint8Array(0) }, 1);
-  assert.deepEqual(internals.describePictures(none), [], 'no empty picture is given');
+  assert.deepEqual(internals.describeCards(none), [], 'no empty picture is given');
 }
 
 console.log('describe-pictures.spec: empty cards and strips skipped, the scene as the last picture, nothing empty given OK');

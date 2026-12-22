@@ -17,7 +17,7 @@ import { Episodes } from './episodes.js';
 import { clipPauses, exportClip, madeH264, mosaic, writeZip, ZIP_MAX_BYTES, zipTooLarge } from './export.js';
 import { FaceStore } from './faces.js';
 import { matchesEvent } from './filter.js';
-import { colourOfPicture, cropOfPicture, frameAt, indexedLook, lookOf, patchesOf, patchOfPicture, rgbPatchOfPicture } from './frames.js';
+import { closeOfPicture, colourOfPicture, cropOfPicture, frameAt, indexedLook, lookOf, patchesOf, patchOfPicture, rgbPatchOfPicture } from './frames.js';
 import { NIGHT_COLOUR, NO_FINDER, whenGone, widened } from './gone.js';
 import { rateEvent, reviewEvents } from './insights.js';
 import type { Highlight } from './insights.js';
@@ -25,12 +25,13 @@ import { makeRecap } from './recap.js';
 import type { Recap } from './recap.js';
 import { insidePicture, placeHistory } from './place.js';
 import { privacyFilter } from './privacy.js';
-import { boxOf, joinVisits, publicVisit, visitsOfSegments, visitsOfTrace } from './visits.js';
+import { boxOf, joinVisits, publicVisit, trackedThere, visitsOfSegments, visitsOfTrace, wayThrough } from './visits.js';
 import { probeCodec } from './media/codec.js';
 import { findH264Encoder, readFramesAsH264 } from './media/transcode.js';
 import { PlaybackManager, START_GAP_US } from './playback.js';
 import { keyframeAtOrBefore, lastFrameUs, readExact, readFrames, readKeyframe } from './reader.js';
 import { FRAME_GAP_US, Recorder } from './recorder.js';
+import { planScene } from './scene.js';
 import { SemanticIndex } from './semantic.js';
 import { BUDGET_MS, followThing, thingLook } from './thing.js';
 import { PersonIndex, personEmbeddings, routeOf } from './people.js';
@@ -49,17 +50,18 @@ import type {
   PluginAPI,
 } from '@camera.ui/sdk';
 import type { AssistantHost } from './assistant.js';
-import type { EventDescription } from './describer.js';
+import type { EventDescription, EventPictures } from './describer.js';
 import type { EpisodeTrace, RecordedEpisode } from './episodes.js';
 import type { ClipPause } from './export.js';
 import type { ExternalEventInput, ExternalEventResult } from './external.js';
 import type { FaceImageData, FaceMatchResult, FaceNearestResult, FaceProfile, FaceSighting, IgnoredFace, UnknownFace } from './faces.js';
 import type { PersonHit, PersonVector } from './people.js';
+import type { ScenePlan } from './scene.js';
 import type { ClipEncoder, ClipReindexStatus, ClipSearchResult, TextEmbedding, TextFindAnswer } from './semantic.js';
 import type { GoneAnswer, Place } from './gone.js';
 import type { PlaceHistoryAnswer, PlaceLook, PlaceQuery } from './place.js';
 import type { Outlined, PersonThere, Prompt, ThingAnswer, ThingQuery } from './thing.js';
-import type { PlaceVisits, RawVisit, VisitTick } from './visits.js';
+import type { PlaceVisits, RawVisit, TrackThere, VisitTick } from './visits.js';
 import type { EventRow, Keyframe, SegmentRow } from './store.js';
 import type { IndexFilter } from './vector-index.js';
 import type { H264Encoder } from './media/transcode.js';
@@ -110,6 +112,13 @@ interface RetentionPass {
   refusals: number;
 }
 type ExportQuality = 'best' | 'smallest';
+
+/** A stretch of one camera's recording that leaves as a file of its own. */
+interface ExportPiece {
+  cameraId: string;
+  startUs: number;
+  endUs: number;
+}
 
 interface ExportEstimateFile {
   cameraId: string;
@@ -382,6 +391,18 @@ const NO_OUTLINER = 'no detection plugin here outlines a marked thing: ONNX or O
 const THING_BUDGET_MS = BUDGET_MS;
 /** The people the camera tracked about a time: its trace ticks are 500 ms apart, an event lasts up to an hour here. */
 const PEOPLE_NEAR_MS = 600;
+const TRACK_NEAR_MS = 5_000;
+const TRACK_TICKS = 4_000;
+// what a model is shown of an event (scenePictures): the picture with the most to see larger than the others, people
+// close up out of the full picture of the recording. Together some 2 500 tokens: models at home have few
+const SCENE_TICKS = 600;
+const SCENE_FRAME_WIDTH = 2560;
+const SCENE_MAIN_WIDTH = 1024;
+const SCENE_WIDTH = 768;
+const SCENE_CLOSE = 448;
+const SCENE_MARGIN = 0.15;
+/** The file being written is told of every four seconds: this far behind a moment its last picture still stands for it. */
+const SCENE_LATE_US = 5_000_000;
 const EVENT_LONGEST_MS = 3_600_000;
 /** Who was at a place: a week at most, a page of visits, and the time one page may take (in slices, see placeVisits). */
 const PLACE_VISITS_MAX_MS = 7 * 86_400_000;
@@ -2491,30 +2512,85 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     // are measured when they exist (writeZip).
     const { tooLarge } = await this.nvrExportEstimate({ ...request, timelapse: !!request.timelapseIntervalSec });
     if (tooLarge) throw zipTooLarge(tooLarge.bytes);
+    return this.exportFiles(
+      request.cameras.flatMap((cameraId) => request.slices.map(({ startUs, endUs }) => ({ cameraId, startUs, endUs }))),
+      { ...request, stamp: stamped, zone },
+    );
+  }
+
+  /**
+   * Chosen events, or the cameras of one visit, each its own stretch of its own camera: one MP4, or a ZIP with one
+   * numbered MP4 each. Only the server calls it, after it has checked the right to every camera (it is no method of
+   * viewerPermissions.ts); a range of several cameras is nvrExportBatch.
+   */
+  public async nvrExportClips(request: {
+    clips: ExportPiece[];
+    quality?: ExportQuality;
+    timeZone?: string;
+    h264?: boolean;
+    stamp?: boolean;
+  }): Promise<{ url: string; filename: string }> {
+    await this.ready;
+    const clips = Array.isArray(request?.clips) ? request.clips : [];
+    if (!clips.length) throw new Error('Nothing is chosen for the export');
+    let bytes = 0;
+    let files = 0;
+    for (const cameraId of new Set(clips.map((clip) => clip.cameraId))) {
+      const slices = clips.filter((clip) => clip.cameraId === cameraId).map(({ startUs, endUs }) => ({ day: '', startUs, endUs }));
+      const estimate = await this.nvrExportEstimate({ cameras: [cameraId], slices, quality: request.quality });
+      bytes += estimate.totalBytes;
+      files += estimate.files.length;
+    }
+    if (files > 1 && bytes >= ZIP_MAX_BYTES) throw zipTooLarge(bytes);
+    return this.exportFiles(clips, {
+      quality: request.quality,
+      h264: request.h264,
+      stamp: request.stamp === true,
+      zone: this.zoneFormat(request.timeZone),
+      numbered: clips.length > 1,
+    });
+  }
+
+  /** Cuts the pieces and hands them out: one MP4, or a ZIP of several, which are removed once they are in it. */
+  private async exportFiles(
+    pieces: ExportPiece[],
+    options: {
+      quality?: ExportQuality;
+      timelapseIntervalSec?: number;
+      h264?: boolean;
+      stamp?: boolean;
+      zone?: Intl.DateTimeFormat;
+      /** the order of the pieces means something: the names of the files begin with it */
+      numbered?: boolean;
+      zipName?: string;
+      /** why there is no file when none of the pieces was recorded */
+      nothing?: string;
+    },
+  ): Promise<{ url: string; filename: string }> {
+    const { zone, stamp } = options;
     const outDir = join(this.dataDir, 'exports', randomUUID());
     this.exporting.add(outDir);
     try {
       const parts: { path: string; name: string }[] = [];
-      for (const cameraId of request.cameras) {
-        for (const slice of request.slices) {
-          const segments = this.exportSegments(cameraId, slice.startUs, slice.endUs, request.quality);
-          if (!segments.length) continue;
-          const name = `${this.cameraSlug(cameraId)}_${fileStamp(slice.startUs, zone)}.mp4`;
-          const res = await exportClip({
-            ffmpegPath: this.ffmpegPath,
-            segments: segments.map((s) => this.store.located(s)),
-            startUs: slice.startUs,
-            endUs: slice.endUs,
-            outDir,
-            filename: name,
-            timelapseIntervalSec: request.timelapseIntervalSec,
-            h264: stamped || madeH264(segments, request.h264 === true) ? (await this.h264()).encoder : undefined,
-            stamp: stamped ? { camera: this.cameras.get(cameraId)?.device.name ?? cameraId, zone } : undefined,
-          });
-          parts.push({ path: res.path, name });
-        }
+      for (const { cameraId, startUs, endUs } of pieces) {
+        const segments = this.exportSegments(cameraId, startUs, endUs, options.quality);
+        if (!segments.length) continue;
+        const number = options.numbered ? `${String(parts.length + 1).padStart(Math.max(2, String(pieces.length).length), '0')}_` : '';
+        const name = `${number}${this.cameraSlug(cameraId)}_${fileStamp(startUs, zone)}.mp4`;
+        const res = await exportClip({
+          ffmpegPath: this.ffmpegPath,
+          segments: segments.map((s) => this.store.located(s)),
+          startUs,
+          endUs,
+          outDir,
+          filename: name,
+          timelapseIntervalSec: options.timelapseIntervalSec,
+          h264: stamp || madeH264(segments, options.h264 === true) ? (await this.h264()).encoder : undefined,
+          stamp: stamp ? { camera: this.cameras.get(cameraId)?.device.name ?? cameraId, zone } : undefined,
+        });
+        parts.push({ path: res.path, name });
       }
-      if (!parts.length) throw new Error('No recordings in the selected range');
+      if (!parts.length) throw new Error(options.nothing ?? 'No recordings in the selected range');
       if (parts.length === 1) {
         const dl = await this.api.downloadManager.createDownload({
           filePath: parts[0].path,
@@ -2525,7 +2601,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         });
         return { url: dl.url, filename: parts[0].name };
       }
-      const filename = `vion-export_${fileStamp(Date.now() * 1000, zone)}.zip`;
+      const filename = options.zipName ?? `vion-export_${fileStamp(Date.now() * 1000, zone)}.zip`;
       const zipPath = join(outDir, filename);
       await writeZip(zipPath, parts);
       await Promise.all(parts.map((p) => rm(p.path, { force: true })));
@@ -3263,6 +3339,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       placeVisits: true,
       archivePeriods: true,
       exportStamp: true,
+      exportClips: true,
     };
   }
 
@@ -3312,9 +3389,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const row = this.store.event(query.eventId);
     if (!row) return none('no-vectors');
     // the first segment with people when none is named: the assistant knows events, not their segments
-    const segment = query.segment === undefined ? this.people.segmentsOf(query.eventId)[0] : Math.trunc(Number(query.segment));
-    if (segment === undefined || !Number.isFinite(segment)) return none('no-vectors');
     const trackId = query.trackId === undefined ? undefined : Math.trunc(Number(query.trackId));
+    const segments = query.segment === undefined ? this.people.segmentsOf(query.eventId) : [Math.trunc(Number(query.segment))];
+    // one person named: the segment they are in, not the first of the event, which had others («no such person» was said)
+    const segment = segments.find((seg) => trackId === undefined || this.people.vectors(query.eventId, seg, trackId).length) ?? segments[0];
+    if (segment === undefined || !Number.isFinite(segment)) return none('no-vectors');
     const queries = this.people.vectors(query.eventId, segment, trackId);
     if (!queries.length) return none('no-vectors');
     const event = JSON.parse(row.data) as RecordedEvent;
@@ -3676,44 +3755,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     if (!episode) throw new Error('Episode not found');
     const told = (episode.blocks ?? []).filter((b) => !b.secondAngle && b.endMs > b.startMs);
     const blocks = told.length ? told : episode.members.map((m) => ({ cameraId: m.cameraId, startMs: m.firstSeen, endMs: m.lastSeen }));
-    const outDir = join(this.dataDir, 'exports', randomUUID());
-    this.exporting.add(outDir);
-    try {
-      const parts: { path: string; name: string }[] = [];
-      for (const block of blocks) {
-        const startUs = (block.startMs - EPISODE_HEAD_MS) * 1000;
-        const endUs = (block.endMs + EPISODE_TAIL_MS) * 1000;
-        const segments = this.exportSegments(block.cameraId, startUs, endUs);
-        if (!segments.length) continue;
-        const name = `${String(parts.length + 1).padStart(2, '0')}_${this.cameraSlug(block.cameraId)}_${fileStamp(startUs, zone)}.mp4`;
-        const located = segments.map((s) => this.store.located(s));
-        const made = madeH264(located, false) ? (await this.h264()).encoder : undefined;
-        const res = await exportClip({ ffmpegPath: this.ffmpegPath, segments: located, startUs, endUs, outDir, filename: name, h264: made });
-        parts.push({ path: res.path, name });
-      }
-      if (!parts.length) throw new Error('No recordings for this episode');
-      if (parts.length === 1) {
-        const dl = await this.api.downloadManager.createDownload({
-          filePath: parts[0].path,
-          filename: parts[0].name,
-          mimeType: 'video/mp4',
-          ttlMs: 3 * 3600_000,
-          cleanup: 'on-expiry',
-        });
-        return { url: dl.url, filename: parts[0].name };
-      }
-      const filename = `vion-episode_${fileStamp(episode.startTime * 1000, zone)}.zip`;
-      const zipPath = join(outDir, filename);
-      await writeZip(zipPath, parts);
-      await Promise.all(parts.map((p) => rm(p.path, { force: true })));
-      const dl = await this.api.downloadManager.createDownload({ filePath: zipPath, filename, mimeType: 'application/zip', ttlMs: 3 * 3600_000, cleanup: 'on-expiry' });
-      return { url: dl.url, filename };
-    } catch (error) {
-      await this.removeExportDir(outDir);
-      throw error;
-    } finally {
-      this.exporting.delete(outDir);
-    }
+    return this.exportFiles(
+      blocks.map((block) => ({ cameraId: block.cameraId, startUs: (block.startMs - EPISODE_HEAD_MS) * 1000, endUs: (block.endMs + EPISODE_TAIL_MS) * 1000 })),
+      { zone, numbered: true, zipName: `vion-episode_${fileStamp(episode.startTime * 1000, zone)}.zip`, nothing: 'No recordings for this episode' },
+    );
   }
 
   private async memberPicture(eventId: string): Promise<Uint8Array | undefined> {
@@ -4053,6 +4098,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       placeHistory: (query) => this.placeHistory(query),
       placeVisits: (cameraId, query) => this.placeVisits(cameraId, query),
       placeVisitPicture: (cameraId, atMs, box, width) => this.placeVisitPicture(cameraId, atMs, box, width),
+      trackAt: (cameraId, atMs, place) => this.trackAt(cameraId, atMs, place),
       crossings: (cameraIds, startMs, endMs, maxRows, visit) => this.scanCrossings(cameraIds, startMs, endMs, maxRows, visit),
       crossingLines: (cameraIds, startMs, endMs) => this.store.crossingLines({ cameraIds, startMs, endMs }),
       crossingLabels: (cameraIds, startMs, endMs) => this.store.crossingLabels({ cameraIds, startMs, endMs }),
@@ -4629,6 +4675,26 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     }
   }
 
+  /**
+   * Whom the camera tracked at a place of its picture at a moment, and their way through that event; undefined when
+   * nobody was tracked there. The ticks nearest the moment first, then those a few seconds off: a person at rest is
+   * told of rarely.
+   */
+  private async trackAt(cameraId: string, atMs: number, place: Place): Promise<TrackThere | undefined> {
+    for (const span of [PEOPLE_NEAR_MS, TRACK_NEAR_MS]) {
+      const near = this.store.traceNear(cameraId, atMs, span, EVENT_LONGEST_MS).flatMap(({ eventId, data }) => {
+        try {
+          return [{ eventId, tick: JSON.parse(data) as VisitTick }];
+        } catch {
+          return [];
+        }
+      });
+      const found = trackedThere(near, place, atMs);
+      if (found) return wayThrough(found.eventId, this.traceOf(found.eventId, TRACK_TICKS), found.trackId, atMs);
+    }
+    return undefined;
+  }
+
   /** The people the camera tracked about a time, with their boxes: the trace tick of each event nearest it. */
   private peopleAt(cameraId: string, atMs: number): PersonThere[] {
     const people: PersonThere[] = [];
@@ -4824,11 +4890,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private async rankByText(query: string, pool: number, threshold: number, language?: string, narrow: IndexFilter = {}): Promise<ClipSearchResult[]> {
     const queries = await this.textEmbeddings(query, language);
     const visual = queries.length ? await this.semantic.search(queries, pool, threshold, narrow) : [];
-    const textual = this.describer.search(query, pool);
+    const textual = this.describer.search(query, pool, narrow);
     const merged = new Map<string, ClipSearchResult>(visual.map((r) => [r.eventId, r]));
     for (const t of textual) {
       const v = merged.get(t.eventId);
-      if (v) merged.set(t.eventId, { ...v, score: Math.min(1, Math.max(v.score, t.score) + 0.15) });
+      // both agree: above either alone, by how much of the search the description answers
+      if (v) merged.set(t.eventId, { ...v, score: Math.min(1, Math.max(v.score, t.score) + 0.15 * t.score) });
       else if (t.score >= threshold)
         merged.set(t.eventId, {
           eventId: t.eventId,
@@ -4858,8 +4925,72 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return this.describer.describe(JSON.parse(row.data) as RecordedEvent);
   }
 
-  /** Up to three pictures of the event: the card of each segment, else the scene. */
-  private describePictures(event: RecordedEvent): Uint8Array[] {
+  /**
+   * What the model describes an event by: the whole picture at up to three moments of the recording and the people close
+   * up, as its trace has them (scene.ts). Without a recording of it (a camera that is not recorded, a file gone
+   * meanwhile) the cards of the event, as it was with all of them: one small crop of each segment.
+   */
+  private async describePictures(event: RecordedEvent): Promise<EventPictures> {
+    const cards = this.describeCards(event);
+    const plan = planScene(event, this.traceOf(event.id));
+    const recorded = plan
+      ? await this.scenePictures(event.cameraId, plan).catch((error: Error) => {
+          this.logger.warn(`AI description of event ${event.id}: the recording could not be read, its cards are described: ${error.message}`);
+          return undefined;
+        })
+      : undefined;
+    const known = { ...(plan?.facts.length ? { facts: plan.facts } : {}), ...(cards.length ? { card: cards[0] } : {}) };
+    return recorded ? { ...known, ...recorded } : { ...known, pictures: cards.map((data) => ({ data })) };
+  }
+
+  private traceOf(eventId: string, most = SCENE_TICKS): VisitTick[] {
+    return this.store.ticksThinned(eventId, most).flatMap((data) => {
+      try {
+        return [JSON.parse(data) as VisitTick];
+      } catch {
+        // a tick cut short (the disk full while it was written): the others still tell
+        return [];
+      }
+    });
+  }
+
+  /** The pictures of a plan out of the recording; undefined when it has none of the whole ones. */
+  private async scenePictures(cameraId: string, plan: ScenePlan): Promise<Pick<EventPictures, 'pictures' | 'night'> | undefined> {
+    const ffmpeg = this.ffmpegPath;
+    const mask = this.privacyMask(cameraId);
+    const frames = new Map<number, Uint8Array | undefined>();
+    const frame = async (atMs: number) => {
+      if (!frames.has(atMs)) {
+        const segment = this.pictureSegmentAt(cameraId, this.roleAt(cameraId, atMs * 1000), atMs * 1000);
+        // not the file before a gap or a file just begun: its last picture is of another time than the event
+        const recorded = segment && segment.start_us <= atMs * 1000 + 2_000_000 && segment.end_us >= atMs * 1000 - SCENE_LATE_US;
+        frames.set(atMs, recorded ? await frameAt(ffmpeg, this.store.located(segment), atMs * 1000, mask, undefined, SCENE_FRAME_WIDTH) : undefined);
+      }
+      return frames.get(atMs);
+    };
+    const clock = (atMs: number) => new Date(atMs).toLocaleTimeString('ru-RU');
+    const pictures: EventPictures['pictures'] = [];
+    for (const atMs of plan.whole) {
+      const picture = await frame(atMs);
+      if (!picture) continue;
+      const data = await cropOfPicture(ffmpeg, picture, { x: 0, y: 0, width: 1, height: 1 }, atMs === plan.main ? SCENE_MAIN_WIDTH : SCENE_WIDTH);
+      if (!data) continue;
+      pictures.push({ data, shows: `весь кадр, ${clock(atMs)}` });
+    }
+    if (!pictures.length) return undefined;
+    for (const { atMs, box, who } of plan.close) {
+      const picture = await frame(atMs);
+      const data = picture && (await closeOfPicture(ffmpeg, picture, widened(box, SCENE_MARGIN), SCENE_CLOSE));
+      if (data) pictures.push({ data, shows: `${who} крупно, ${clock(atMs)}` });
+    }
+    // by the people too: a gray hall with one in red in it is as little coloured as a night picture
+    let night = true;
+    for (const { data } of pictures) night &&= ((await colourOfPicture(ffmpeg, data)) ?? NIGHT_COLOUR) < NIGHT_COLOUR;
+    return { pictures, ...(night ? { night } : {}) };
+  }
+
+  /** Up to three stored pictures of the event: the card of each segment, else the scene. */
+  private describeCards(event: RecordedEvent): Uint8Array[] {
     const dir = this.thumbDir(event.cameraId, event.id);
     // an empty file (an empty attachment, a write cut short) is no picture: it went to the model as an empty image
     const picture = (name: string): Uint8Array | undefined => {

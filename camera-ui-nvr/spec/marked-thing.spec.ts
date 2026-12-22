@@ -328,6 +328,39 @@ const MARKED = { x: 140 / W, y: 140 / H, width: 50 / W, height: 40 / H };
   assert.ok(still.content.stillThere && !still.content.gone, JSON.stringify(still.content));
 }
 
+// ---- marked where nothing is recorded (a camera that records by events, the live picture between them): the last
+// recorded picture before it stands for the moment, and the answer says so. It ended with «no recording» before
+{
+  const ctx: AssistantToolContext = { timezone: 'UTC', language: 'ru', userId: 'owner', role: 'master' };
+  const later = T + 30_000 + 5 * 60_000;
+  const answer = await nvr.markedThing({ cameraId: 'delivery', place: MARKED, atMs: later, fromMs: T + 1000, toMs: later, carried: false });
+  assert.equal(answer.state, 'gone', JSON.stringify({ ...answer, pictures: undefined }));
+  assert.ok(answer.markedMs <= T + 30_000 && answer.markedMs > T + 28_000, `looked at from the last recorded picture: ${seconds(answer.markedMs)} s`);
+  assert.ok(Math.abs(seconds(answer.lastThereMs) - 18) < 1.6, `came at ${seconds(answer.lastThereMs)} s`);
+  const mark = { camera: 'Вход', time: new Date(later).toISOString(), area: MARKED, carried: false };
+  const told = await nvr.callAssistantTool('marked_thing', { ...mark, mode: 'appeared', from: new Date(T + 1000).toISOString() }, ctx);
+  const content = told.content as { firstThere?: string; markedUnrecorded?: string } | undefined;
+  assert.ok(content?.firstThere, JSON.stringify(told.error));
+  assert.match(content.markedUnrecorded!, /nothing is recorded/);
+  // looked for on from there: it is there in the last picture, and nothing after it can tell more
+  const on = await nvr.callAssistantTool('marked_thing', { ...mark, mode: 'gone' }, ctx);
+  assert.ok((on.content as { stillThere?: string })?.stillThere, JSON.stringify(on.error));
+  // nothing recorded in the while asked at all: said as such
+  const none = await nvr.markedThing({ cameraId: 'delivery', place: MARKED, atMs: T - 60_000, fromMs: T - 120_000, toMs: T - 60_000, carried: false });
+  assert.equal(none.state, 'no-recording');
+}
+
+// ---- the clock of the one who marked the live picture is a little ahead of the server's: the moment is now
+{
+  const ctx: AssistantToolContext = { timezone: 'UTC', language: 'ru', userId: 'owner', role: 'master' };
+  const mark = { camera: 'Вход', area: MARKED, carried: false, mode: 'appeared', from: new Date(T + 1000).toISOString() };
+  const ahead = await nvr.callAssistantTool('marked_thing', { ...mark, time: new Date(Date.now() + 60_000).toISOString() }, ctx);
+  assert.ok((ahead.content as { firstThere?: string })?.firstThere, JSON.stringify(ahead.error));
+  const place = await nvr.callAssistantTool('place_history', { camera: 'Вход', area: MARKED, mode: 'appeared', from: mark.from, time: new Date(Date.now() + 60_000).toISOString() }, ctx);
+  assert.ok(place.content, JSON.stringify(place.error));
+  assert.ok((await nvr.callAssistantTool('marked_thing', { ...mark, time: new Date(Date.now() + 3_600_000).toISOString() }, ctx)).error, 'an hour ahead is no clock a little off');
+}
+
 // ---- a sliver at the mark: ffmpeg cannot cut its look (a crop of width 0), and the question goes on to say so
 {
   sliver = true;
@@ -359,9 +392,19 @@ const MARKED = { x: 140 / W, y: 140 / H, width: 50 / W, height: 40 / H };
   assert.match(answer.problem!, /ONNX or OpenVINO 1\.7\.4/);
   assert.equal(calls, before);
   const ctx = { timezone: 'UTC', language: 'en' } as unknown as AssistantToolContext;
-  const told = (await nvr.callAssistantTool('marked_thing', { camera: 'Стол', time: new Date(T + 2_000).toISOString(), area: MARKED, carried: false }, ctx)) as { error?: string };
-  assert.match(told.error!, /place_history/);
+  // the place is watched at once in place of the thing: told to ask the other tool, the model ended with «could not tell»
+  const told = (await nvr.callAssistantTool('marked_thing', { camera: 'Стол', time: new Date(T + 2_000).toISOString(), area: MARKED, carried: false }, ctx)) as {
+    error?: string;
+    content?: { mode: string; evidence: string; tool: string; changes: { what: string }[] };
+    images?: unknown[];
+  };
+  assert.ok(told.content, told.error);
+  assert.equal(told.content.mode, 'gone');
+  assert.match(told.content.evidence, /could not be outlined/);
+  assert.match(told.content.tool, /do not call it again/);
+  assert.equal(told.content.changes[0].what, 'the place changed');
+  assert.ok(told.images!.length >= 2, 'the place before and after');
 }
 
-console.log('marked-thing.spec: a marked thing outlined through a plugin that loads, gone to a second, carried right out of the picture in a hand, the assistant in the person clock with four pictures, no outliner said — ok');
+console.log('marked-thing.spec: a marked thing outlined through a plugin that loads, gone to a second, carried right out of the picture in a hand, the assistant in the person clock with four pictures, a mark where nothing is recorded and by a clock ahead, the place watched without an outliner — ok');
 process.exit(0);

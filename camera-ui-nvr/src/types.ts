@@ -1,4 +1,5 @@
 import type { DetectionEvent, DetectionEventType } from '@camera.ui/sdk';
+import type { EventDescription } from './describer.js';
 import type { RecordedEpisode } from './episodes.js';
 import type { QualityAdvice, StreamQuality } from './quality.js';
 
@@ -37,7 +38,7 @@ export interface RecordedEvent extends Omit<DetectionEvent, 'segments'> {
   episodeIds?: string[];
   favorite?: boolean;
   /** Description by the assistant model (AI descriptions setting). */
-  ai?: { title: string; description: string; tags: string[]; model?: string; at: number };
+  ai?: EventDescription;
 }
 
 export interface EventAttachments {
@@ -110,6 +111,8 @@ export interface NvrFeatures {
   archivePeriods: boolean;
   /** Export writes the time and the camera on the picture (`stamp`), and its estimate tells the pauses in the recording. */
   exportStamp: boolean;
+  /** Chosen events, or the cameras of a visit, leave as one download (`nvrExportClips`, called by the server). */
+  exportClips: boolean;
 }
 
 /**

@@ -1,5 +1,8 @@
 import { DETECTION_ATTRIBUTES, DETECTION_LABELS, EVENT_TRIGGER_TYPES } from '@camera.ui/sdk';
 
+import { describedText } from './describer.js';
+import { saysAll } from './words.js';
+
 import type { GetEventsOptions, RecordedEvent } from './types.js';
 
 /** Filter value of the «Другое» chip: an object or attribute type the filter bar does not name. */
@@ -104,11 +107,12 @@ export function matchesEvent(ev: RecordedEvent, opts: GetEventsOptions): boolean
     const hay = [
       ...(ev.types ?? []),
       ...(ev.segments ?? []).flatMap((s) => [...(s.detections ?? []).map((d) => String(d.label)), ...(s.attributes ?? []).map((a) => String(a.label))]),
-      ...(ev.ai ? [ev.ai.title, ev.ai.description, ...ev.ai.tags] : []),
+      ...(ev.ai ? [describedText(ev.ai)] : []),
     ]
       .join(' ')
       .toLowerCase();
-    if (!hay.includes(q)) return false;
+    // as typed anywhere in it, or every word in some form in the description: «чёрная куртка» is «в чёрной куртке» there
+    if (!hay.includes(q) && !(ev.ai && saysAll(opts.search, describedText(ev.ai)))) return false;
   }
   if (hiddenByCamera(eventTypes(ev), opts.hiddenTypes?.[ev.cameraId])) return false;
   return matchesContent(ev, opts);

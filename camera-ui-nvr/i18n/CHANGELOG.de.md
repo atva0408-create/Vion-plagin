@@ -1,3 +1,12 @@
+## [0.25.28]
+
+- Mehrere ausgewählte Ereignisse lassen sich auf einmal herunterladen: ein ZIP-Archiv mit nummerierten MP4-Dateien, eine pro Ereignis. Auch eine Episode aus mehreren Kameras kann jetzt Sekunden davor und danach und das Datum im Bild haben.
+- KI-Beschreibungen unterscheiden Personen und Gegenstände: Das Modell sieht ganze Bilder der Aufnahme aus mehreren Momenten und Personen in Nahansicht und beschreibt jede nach Kleidung, Kopfbedeckung und dem, was sie trägt. Einen Gegenstand, den es nicht erkennt, beschreibt es nach dem Aussehen, statt ihn zu raten.
+- Die Suche in den Beschreibungen versteht russische Wortformen und verwandte Wörter und stellt Ereignisse nach oben, die den größten Teil der Anfrage beantworten. Sie funktioniert auch ohne CLIP.
+- Der Assistent kann einer markierten Person folgen: wann sie ins Bild kam und es verließ, von welcher Seite, wie sie aussieht und wen die anderen Kameras kurz davor und danach gesehen haben.
+- Behoben: Eine Frage zu einem markierten Gegenstand endete mit „Aufnahme nicht lesbar“, wenn genau in dieser Sekunde nichts aufgezeichnet war oder die Uhr des Geräts vorging. Es wird das nächste aufgezeichnete Bild genommen, und die Antwort sagt es.
+- Beim Löschen vieler Ereignisse wird nicht mehr für jedes der ganze Index der Beschreibungen gelesen.
+
 ## [0.25.27]
 
 - Die Suche nach einer Markierung liest die Zeiträume aus dem Index und prüft Bewegungsspuren rund um die Änderung. Der Schutz der Favoriten benötigt weniger Festplattenzugriffe.

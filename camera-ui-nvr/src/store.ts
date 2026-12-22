@@ -1023,6 +1023,16 @@ export class Store {
     return (db.prepare('SELECT data FROM event_trace WHERE event_id = ? ORDER BY t_ms, rowid').all(eventId) as { data: string }[]).map((row) => row.data);
   }
 
+  /** The ticks of an event thinned evenly to `most` at most: an event of an hour has tens of thousands. */
+  public ticksThinned(eventId: string, most: number): string[] {
+    const every = Math.max(1, Math.ceil(this.traceCount(eventId) / most));
+    return (
+      this.db
+        .prepare('SELECT data FROM (SELECT data, row_number() OVER (ORDER BY t_ms, rowid) AS n FROM event_trace WHERE event_id = ?) WHERE (n - 1) % ? = 0 ORDER BY n')
+        .all(eventId, every) as { data: string }[]
+    ).map((row) => row.data);
+  }
+
   public static eventData(db: DatabaseSync, eventId: string): string | undefined {
     return (db.prepare('SELECT data FROM events WHERE id = ?').get(eventId) as { data: string } | undefined)?.data;
   }

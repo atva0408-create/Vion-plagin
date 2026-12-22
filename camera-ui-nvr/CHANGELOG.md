@@ -1,3 +1,12 @@
+## [0.25.28]
+
+- Several chosen events can be downloaded at once, one numbered MP4 each in a ZIP. An episode of several cameras can have the seconds before and after it and the date on the picture too.
+- AI descriptions tell people and things apart: the model sees whole frames of the recording at several moments and the people close up, and describes each person by clothes, headwear and what they carry. A thing it does not recognise is described by its look, not named by a guess.
+- The search in the descriptions understands word forms and close words in Russian and ranks the events by how much of the request they answer. It also works without CLIP.
+- The assistant can follow a marked person: when they came into the picture and left it, from which side, what they look like, and who was seen by the other cameras just before and after.
+- Fixed: a question about a marked thing failed with "the recording could not be read" when nothing was recorded at that very second or the clock of the device was ahead. The nearest recorded frame is used, and the answer says so.
+- Deleting many events no longer reads the whole index of descriptions for each of them.
+
 ## [0.25.27]
 
 - Faster searches for a marked place on event-only cameras. The recorder reads the recording index and checks tracks near the change. Checking protected video reads favourites first.

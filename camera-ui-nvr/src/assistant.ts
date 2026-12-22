@@ -22,7 +22,7 @@ import type { AssistantToolContext, AssistantToolImage, AssistantToolReference, 
 import type { FaceProfile } from './faces.js';
 import type { GoneAnswer, Place } from './gone.js';
 import type { PlaceHistoryAnswer, PlaceMode, PlaceQuery } from './place.js';
-import type { PlaceVisit, PlaceVisits } from './visits.js';
+import type { PlaceVisit, PlaceVisits, TrackThere } from './visits.js';
 import type { StreamQuality } from './quality.js';
 import type { ThingAnswer, ThingQuery } from './thing.js';
 import type { ClipSearchResult } from './semantic.js';
@@ -87,6 +87,8 @@ export interface AssistantHost {
   /** Who was at a place marked on the picture (visits.ts): the tracks the camera's events kept, newest first. */
   placeVisits?(cameraId: string, query: { area: Place; fromMs: number; toMs: number; limit?: number }): Promise<PlaceVisits>;
   placeVisitPicture?(cameraId: string, atMs: number, box: Place, width?: number): Promise<Uint8Array | undefined>;
+  /** Whom the camera tracked at a place at a moment, with their way through the event (visits.ts). */
+  trackAt?(cameraId: string, atMs: number, place: Place): Promise<TrackThere | undefined>;
   /** The lines that counted in a range, by camera, and whether one has a way in. */
   crossingLines(cameraIds: string[] | undefined, startMs: number, endMs: number): { cameraId: string; line: string; hasWay: boolean }[];
   /** The labels the lines counted in a range, each once. */
@@ -312,7 +314,8 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
     name: 'place_history',
     description:
       "What went on at a place the person marked on a frame of a camera's recording or live picture. «Кто здесь был», «кто сюда подходил»: " +
-      'mode visits, the people, vehicles and animals the camera tracked there with their times (answers at once). «Что тут произошло», «что ' +
+      'mode visits, the people, vehicles and animals the camera tracked there with their times (answers at once). A person marked («куда пошёл ' +
+      'этот человек», «откуда он пришёл», «кто это»): mode person. «Что тут произошло», «что ' +
       'тут было за неделю»: history over from…to, every change of the place with who was at it then. A thing seen in the marked picture: gone ' +
       '(«куда делся этот телефон», from the marked moment on) or appeared («когда это появилось», back from it). A thing that is NOT in the ' +
       'marked picture any more («здесь лежал телефон, куда он делся», the place empty, also on the live picture): missing, back from the ' +
@@ -343,9 +346,10 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
         },
         mode: {
           type: 'string',
-          enum: ['visits', 'history', 'gone', 'appeared', 'missing'],
+          enum: ['person', 'visits', 'history', 'gone', 'appeared', 'missing'],
           description:
-            'visits: who was there; history: what happened there over a while; gone: the thing in the marked picture, when it disappeared; ' +
+            'person: a person (car, animal) is marked, when they came into the picture, where they went and who was on the other cameras ' +
+            'right before and after; visits: who was there; history: what happened there over a while; gone: the thing in the marked picture, when it disappeared; ' +
             'appeared: when it came; missing: what lay there before and is not in the marked picture, when it went',
         },
         from: {
@@ -493,7 +497,8 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
   {
     name: 'search_events_by_text',
     description:
-      'Find candidate events by visual similarity or AI descriptions. Pass the camera and time when known. Describe the target itself, ' +
+      'Find candidate events by visual similarity or AI descriptions. Pass the camera and time when known. Describe the target itself by what is ' +
+      'seen of it (kind, colours of the clothes, what is carried: «мужчина в красной куртке с ватрушкой»), a few words, ' +
       'keeping its location separate. Scores are leads only. Verify actions with inspect_recording, including when nothing matches.',
     inputSchema: {
       type: 'object',
@@ -1787,15 +1792,16 @@ async function searchByText(host: AssistantHost, input: Input, ctx: AssistantToo
       count: found.length,
       results: events.map(({ hit, event }) =>
         event
-          ? { ...brief(event, names), score: round(hit.score) }
+          ? { ...brief(event, names), ...said(event), score: round(hit.score) }
           : { id: hit.eventId, camera: names.get(hit.cameraId) ?? hit.cameraId, start: iso(hit.timestamp), score: round(hit.score) },
       ),
       ...(found.length
         ? {}
         : {
             hint:
-              'Nothing matched. Search by description needs CLIP/SigLIP on the cameras; ' +
-              'events recorded before it was enabled are indexed by "Reindex" on the recordings page.',
+              'Nothing matched. Try fewer words, or what is seen of it (colours, clothes, what is carried). The words are looked for in the AI ' +
+              'descriptions (only of the events described since they are on); by the look it needs CLIP/SigLIP on the cameras, and events ' +
+              'recorded before it was enabled are indexed by "Reindex" on the recordings page.',
           }),
     },
     references: events
@@ -1846,7 +1852,7 @@ async function eventImage(host: AssistantHost, input: Input, ctx: AssistantToolC
   if (!event) return { error: `No event with id "${id}". Take the id from query_events or search_events_by_text.` };
   const names = cameraNames(host);
   const picture = await host.picture(event);
-  const info = brief(event, names);
+  const info = { ...brief(event, names), ...said(event) };
   if (!picture?.length) return { content: { ...info, image: 'This event has no saved picture.' }, references: [reference(event, names, ctx)] };
   return {
     content: { ...info, image: 'attached' },
@@ -2620,13 +2626,14 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
   const [x, y, width, height] = shares as number[];
   if (width <= 0 || height <= 0 || x + width > 1 || y + height > 1) return { error: 'area must be inside the picture' };
   const now = Date.now();
-  const at = parseTime(input.time, ctx.timezone);
-  if (at === undefined || at > now) return { error: 'time must be the marked moment in the recording' };
+  const at = markedMoment(input.time, ctx.timezone, now);
+  if (at === undefined) return { error: 'time must be the marked moment in the recording' };
   const limit = arrival ? input.from : input.to;
   const bound = limit === undefined ? undefined : parseTime(limit, ctx.timezone);
   if (limit !== undefined && bound === undefined) return { error: 'Invalid time boundary.' };
   const start = arrival ? Math.max(at - PLACE_MAX_MS, bound ?? at - DAY_MS) : at;
-  const end = arrival ? at : Math.min(now, bound ?? now, at + PLACE_MAX_MS);
+  // marked on the live picture this very moment: there is no recording after it yet, and that is no wrong question
+  const end = arrival ? at : Math.min(bound ?? Infinity, Math.max(now, at + 1), at + PLACE_MAX_MS);
   if (start >= end) return { error: arrival ? 'from must be before the marked moment' : 'to must be after the marked moment' };
   const answer = await host.markedThing?.({
     cameraId: camera.id,
@@ -2637,19 +2644,30 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
     carried: input.carried,
   });
   const clock = wallClock(ctx.timezone);
-  if (!saved && arrival && host.placeHistory && (answer?.state === 'no-recording' || answer?.state === 'not-outlined' || answer?.state === 'no-outliner')) {
-    return placeHistory(host, { ...input, mode, live: true }, ctx);
+  // nothing was recorded in the day before the mark, or the thing cannot be outlined there: the earlier clips of a
+  // week are compared at the marked place
+  const earlier = !saved && arrival;
+  if (answer?.state === 'no-recording' && earlier && host.placeHistory) return placeHistory(host, { ...input, mode, live: true }, ctx);
+  if (answer?.state === 'no-recording') {
+    return {
+      error:
+        `Nothing of «${camera.name}» was recorded ${arrival ? `from ${clock(start)} to ${clock(at)}` : `in the day before ${clock(at)}`}. ` +
+        'Say that this time has no recording, not that the archive is unavailable.',
+    };
   }
-  if (answer?.state === 'no-recording') return { error: `No recording of «${camera.name}» at ${clock(at)}. The saved position is historical only.` };
   if (!answer || answer.state === 'no-outliner' || answer.state === 'not-outlined') {
-    if (saved && host.placeHistory) {
-      const fallback = await placeHistory(host, { ...input, mode }, ctx);
+    // the place is watched instead at once: told to ask the other tool, the model often answered «could not tell»
+    if (host.placeHistory) {
+      const fallback = await placeHistory(host, { ...input, mode, ...(earlier ? { live: true } : {}) }, ctx);
       if (fallback.error) return fallback;
       return {
         ...fallback,
         content: {
           ...(fallback.content as object),
-          evidence: 'Region change only. No object outline. Cannot establish arrival, removal or who handled it. Verify with inspect_recording.',
+          evidence:
+            'Region change only: the thing itself could not be outlined. Look at the pictures to tell what changed. Who handled it is not ' +
+            'established by this; verify with inspect_recording.',
+          ...(saved ? {} : { tool: 'place_history was used in place of marked_thing: do not call it again with the same mark' }),
         },
       };
     }
@@ -2665,7 +2683,7 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
   const low = arrival ? answer.goneMs : answer.lastThereMs;
   const high = arrival ? answer.lastThereMs : answer.goneMs;
   const images: AssistantToolImage[] = [
-    { time: at, data: answer.pictures.marked, label: 'marked' },
+    { time: answer.markedMs, data: answer.pictures.marked, label: 'marked' },
     { time: answer.lastThereMs, data: answer.pictures.before, label: arrival ? 'first present' : 'last present' },
     { time: answer.goneMs, data: answer.pictures.after, label: arrival ? 'previously absent' : 'absent' },
     { time: track?.lastSeenMs, data: answer.pictures.lastSeen, label: arrival ? 'earliest similar region' : 'latest similar region' },
@@ -2687,7 +2705,7 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
     minute: '2-digit',
     second: '2-digit',
   });
-  const moments: AssistantToolReference[] = [answer.lastThereMs, answer.goneMs, track?.lastSeenMs, at]
+  const moments: AssistantToolReference[] = [answer.lastThereMs, answer.goneMs, track?.lastSeenMs, answer.markedMs]
     .filter((ms): ms is number => ms !== undefined)
     .filter((ms, i, all) => all.indexOf(ms) === i)
     .sort((a, b) => a - b)
@@ -2713,15 +2731,16 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
       camera: camera.name,
       timezone: ctx.timezone,
       mode,
-      marked: clock(at),
+      marked: clock(answer.markedMs),
+      ...unrecordedMark(at, answer.markedMs, clock),
       requested: { from: clock(start), to: clock(end) },
       ...(changed
         ? arrival
           ? { lastAbsent: clock(answer.goneMs!), firstThere: clock(answer.lastThereMs!) }
           : { lastThere: clock(answer.lastThereMs!), gone: clock(answer.goneMs!) }
         : answer.state === 'uncertain'
-          ? { uncertain: 'Insufficient unobstructed frames. Cannot establish presence or a change.', confirmedFrame: clock(answer.lastThereMs ?? at) }
-          : { stillThere: `Similar outline seen at ${clock(answer.lastThereMs ?? at)}. No transition confirmed.` }),
+          ? { uncertain: 'Insufficient unobstructed frames. Cannot establish presence or a change.', confirmedFrame: clock(answer.lastThereMs ?? answer.markedMs) }
+          : { stillThere: `Similar outline seen at ${clock(answer.lastThereMs ?? answer.markedMs)}. No transition confirmed.` }),
       ...(answer.gap ? { pause: 'Missing recording between observations. Do not infer the action, its exact time or a person.' } : {}),
       ...(answer.turnedMs !== undefined ? { turned: `View changed at ${clock(answer.turnedMs)}. Search stopped there.` } : {}),
       ...(carriedContent ? { carried: carriedContent } : {}),
@@ -2733,6 +2752,25 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
     },
     ...(images.length ? { images } : {}),
     references: [...moments, ...(by ? [reference(by, names, ctx)] : []), ...around.map((ev) => reference(ev, names, ctx))].slice(0, MAX_REFERENCES),
+  };
+}
+
+/**
+ * The moment of a mark. The live picture is marked by the clock of the person's device, which may run a little ahead of
+ * the server's: that is now, not a moment that cannot be.
+ */
+function markedMoment(value: unknown, timezone: string, now: number): number | undefined {
+  const at = parseTime(value, timezone);
+  return at === undefined || at > now + CLOCK_AHEAD_MS ? undefined : Math.min(at, now);
+}
+
+/** Said when the mark is looked at in a picture well before it: what came or went in between was not seen. */
+function unrecordedMark(at: number, lookedAt: number, clock: (ms: number) => string): { markedUnrecorded?: string } {
+  if (at - lookedAt <= PLACE_UNRECORDED_MS) return {};
+  return {
+    markedUnrecorded:
+      `nothing is recorded from ${clock(lookedAt)} to the marked ${clock(at)}: compared with that last picture, a change after it is not seen. ` +
+      "Compare it with the person's picture: what is only in theirs came in that while",
   };
 }
 
@@ -2754,22 +2792,26 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
   const camera = resolveOneCamera(host, input.camera);
   if ('error' in camera) return camera;
   const asked = input.mode;
-  if (asked !== 'visits' && asked !== 'gone' && asked !== 'appeared' && asked !== 'history' && asked !== 'missing') {
-    return { error: 'mode must be visits, history, gone, appeared or missing' };
+  if (asked !== 'person' && asked !== 'visits' && asked !== 'gone' && asked !== 'appeared' && asked !== 'history' && asked !== 'missing') {
+    return { error: 'mode must be person, visits, history, gone, appeared or missing' };
   }
   const missing = asked === 'missing';
   const liveArrival = asked === 'appeared' && input.live === true;
   // a thing gone by now: the changes of the place back from the marked moment, the last ones first
-  const mode: PlaceMode = missing || asked === 'visits' ? 'history' : asked;
+  const mode: PlaceMode = missing || asked === 'visits' || asked === 'person' ? 'history' : asked;
   const area = input.area as Record<string, unknown> | undefined;
   const shares = ['x', 'y', 'width', 'height'].map((key) => Number(area?.[key]));
   if (!area || shares.some((v) => !Number.isFinite(v) || v < 0 || v > 1)) return { error: 'area must be x, y, width, height as shares of the picture (0-1)' };
   const [x, y, width, height] = shares;
   if (width <= 0 || height <= 0) return { error: 'area must have a width and a height' };
   const now = Date.now();
-  const at = parseTime(input.time, ctx.timezone);
-  if (at === undefined) return { error: `time must be the marked moment, got "${String(input.time)}"` };
-  if (at > now) return { error: 'time is in the future: the marked moment is a moment of the recording' };
+  const at = markedMoment(input.time, ctx.timezone, now);
+  if (at === undefined) {
+    return parseTime(input.time, ctx.timezone) === undefined
+      ? { error: `time must be the marked moment, got "${String(input.time)}"` }
+      : { error: 'time is in the future: the marked moment is a moment of the recording' };
+  }
+  if (asked === 'person') return markedPerson(host, camera, { x, y, width, height }, at, ctx);
   const from = input.from === undefined ? undefined : parseTime(input.from, ctx.timezone);
   const to = input.to === undefined ? undefined : parseTime(input.to, ctx.timezone);
   if (from === undefined && input.from !== undefined) return { error: `from must be a time, got ${JSON.stringify(input.from)}` };
@@ -2909,9 +2951,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
             },
           }
         : {}),
-      ...(at - answer.markedMs! > PLACE_UNRECORDED_MS
-        ? { markedUnrecorded: `nothing is recorded from then to the marked ${clock(at)}: compared with that last picture, a change after it is not seen` }
-        : {}),
+      ...unrecordedMark(at, answer.markedMs!, clock),
       lookedThrough: { from: clock(answer.fromMs!), to: clock(answer.toMs!), step: `${Math.max(1, Math.round((answer.stepMs ?? 0) / 1000))} s` },
       ...(mode === 'gone' ? { lastAsMarked: clock(answer.lastSameMs!) } : {}),
       ...(mode === 'appeared' ? { firstAsMarked: clock(answer.firstSameMs!) } : {}),
@@ -2972,8 +3012,15 @@ const PLACE_THERE_MS = 15_000;
 /** Visits listed and pictured in an answer of their own. */
 const PLACE_VISITS_LISTED = 30;
 const PLACE_VISITS_PICTURED = 4;
+/** A marked person nobody tracked: who was at the place this long either side; the other cameras are looked at this long
+ * before they came and after they went, this many events each. */
+const PERSON_AROUND_MS = 30 * 60_000;
+const PERSON_BETWEEN_MS = 3 * 60_000;
+const PERSON_ELSEWHERE = 6;
 /** The marked moment this far after the last recorded picture before it: said, the place may have changed since. */
 const PLACE_UNRECORDED_MS = 60_000;
+/** How far ahead of the server the clock of who marked the live picture may run. */
+const CLOCK_AHEAD_MS = 5 * 60_000;
 /** How long after a thing went it is looked for: whoever took it is away by then. */
 const PLACE_FOLLOWED_MS = 10 * 60_000;
 
@@ -3003,6 +3050,96 @@ function timelineOf(changes: PlaceHistoryAnswer['changes'], visits: PlaceVisit[]
   ]
     .sort((a, b) => a.at - b.at)
     .map((line) => line.text);
+}
+
+/**
+ * The person marked on a picture: their way through it as the camera tracked them, what the event says of them, and who
+ * was on the other cameras right before they came and after they went. Which of those is the same person the pictures
+ * tell, or person_route by the look (an admin's).
+ */
+async function markedPerson(
+  host: AssistantHost,
+  camera: { id: string; name: string },
+  place: Place,
+  at: number,
+  ctx: AssistantToolContext,
+): Promise<AssistantToolResult> {
+  const way = await host.trackAt?.(camera.id, at, place);
+  if (!way) {
+    const around = await placeVisits(host, camera, place, { fromMs: at - PERSON_AROUND_MS, toMs: Math.min(Date.now(), at + PERSON_AROUND_MS) }, ctx);
+    if (around.error) return around;
+    return {
+      ...around,
+      content: {
+        ...(around.content as object),
+        notTracked:
+          'the camera tracked nobody at the marked place at that moment (no event was on, or the detector did not see them): who was at the ' +
+          'place within half an hour is listed instead. The marked one is in the picture the person attached; look at the recording around ' +
+          'the moment with inspect_recording',
+      },
+    };
+  }
+  const clock = wallClock(ctx.timezone);
+  const names = cameraNames(host);
+  const event = host.event(way.eventId);
+  const images: AssistantToolImage[] = [];
+  const shown = [
+    { ms: way.fromMs, box: way.first, what: 'first seen' },
+    { ms: way.atMs, box: way.box, what: 'marked' },
+    { ms: way.toMs, box: way.last, what: 'last seen' },
+  ].filter((moment, i, all) => all.findIndex((other) => Math.abs(other.ms - moment.ms) < 1_000) === i);
+  for (const { ms, box, what } of shown) {
+    const picture = await host.placeVisitPicture?.(camera.id, ms, box, 480).catch(() => undefined);
+    images.push(...jpeg(picture, `${camera.name} · ${what} · ${clock(ms)}`));
+  }
+  const others = host.cameras().filter((other) => other.id !== camera.id);
+  const near = async (startMs: number, endMs: number, about: number) =>
+    others.length
+      ? (await host.events(others.map((other) => other.id), { startMs, endMs, types: [way.label] }, MAX_EVENTS)).events
+          .sort((a, b) => Math.abs(a.startTime - about) - Math.abs(b.startTime - about))
+          .slice(0, PERSON_ELSEWHERE)
+          .sort((a, b) => a.startTime - b.startTime)
+      : [];
+  const before = await near(way.fromMs - PERSON_BETWEEN_MS, way.fromMs, way.fromMs);
+  const after = await near(way.toMs, way.toMs + PERSON_BETWEEN_MS, way.toMs);
+  const told = (ev: RecordedEvent) => ({
+    id: ev.id,
+    camera: names.get(ev.cameraId) ?? ev.cameraId,
+    start: clock(ev.startTime),
+    ...(ev.ai?.title ? { title: ev.ai.title } : {}),
+    ...(ev.ai?.people?.length ? { people: ev.ai.people } : {}),
+    ...(facesOf(ev).length ? { faces: facesOf(ev) } : {}),
+  });
+  const moment = new Intl.DateTimeFormat(ctx.language || 'en', { timeZone: safeZone(ctx.timezone), hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const admin = ctx.role === 'admin' || ctx.role === 'master';
+  return {
+    content: {
+      camera: camera.name,
+      mode: 'person',
+      timezone: ctx.timezone,
+      marked: clock(at),
+      who: way.label,
+      ...(way.name ? { name: way.name } : {}),
+      ...(way.plate ? { plate: way.plate } : {}),
+      inPicture: { from: clock(way.fromMs), to: clock(way.toMs), cameAt: placeWords(way.first), leftAt: placeWords(way.last) },
+      event: way.eventId,
+      ...(event?.ai?.title ? { title: event.ai.title } : {}),
+      ...(event ? said(event) : {}),
+      otherCamerasBefore: before.map(told),
+      otherCamerasAfter: after.map(told),
+      ...(admin && way.label === 'person'
+        ? { next: { tool: 'person_route', why: 'the same person on the other cameras by clothes and build', arguments: { event: way.eventId, person: way.trackId } } }
+        : {}),
+      note:
+        'By the track of the detector within this event: it may begin and end while the person is still there, behind something. Events on ' +
+        'other cameras are near in time only: whether it is the same person tell by the pictures (inspect_recording), and say when it is not sure.',
+    },
+    ...(images.length ? { images } : {}),
+    references: [
+      ...shown.map(({ ms }): AssistantToolReference => ({ kind: 'camera', id: camera.id, timestamp: ms, label: `${camera.name} · ${moment.format(ms)}` })),
+      ...[...before, ...after].map((ev) => reference(ev, names, ctx)),
+    ].slice(0, MAX_REFERENCES),
+  };
 }
 
 /** place_history, mode visits: who was at the place, newest first, the last ones pictured, a button for each moment. */
@@ -3069,6 +3206,16 @@ function brief(ev: RecordedEvent, names: Map<string, string>) {
     ...(ev.favorite ? { favorite: true } : {}),
     // most events are green: a word on each would be noise
     ...(ev.level && ev.level !== 'green' ? { level: ev.level, rules: (ev.levelReasons ?? []).map((reason) => reason.name) } : {}),
+  };
+}
+
+/** What the description says in full, where few events are told: people and things are told apart by it, not by the title. */
+function said(ev: RecordedEvent) {
+  const { description, people, things } = ev.ai ?? {};
+  return {
+    ...(description ? { description } : {}),
+    ...(people?.length ? { people } : {}),
+    ...(things?.length ? { things } : {}),
   };
 }
 

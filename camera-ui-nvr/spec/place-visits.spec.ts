@@ -198,6 +198,33 @@ const call = async (input: Record<string, unknown>) => {
   assert.match(wrong.error ?? '', /from is after to/);
 }
 
+// ---- a person marked: their whole way through the picture, not only the time at the place; who was on another camera
+// right after; an admin is told how to follow them by the look; nobody tracked there: said, with who was at the place
+{
+  await event('yard-after', 'yard', 50, 55);
+  await event('yard-late', 'yard', 600, 605);
+  const marked = { time: iso(T + 12_000), mode: 'person', area: { x: 0.38, y: 0.25, width: 0.2, height: 0.7 } };
+  const { content, images, references } = await call(marked);
+  assert.deepEqual([content.who, content.name, content.event], ['person', 'Анна', 'taker']);
+  assert.deepEqual([content.inPicture.from, content.inPicture.to], [clock(T + 9000), clock(T + 15_000)]);
+  assert.match(content.inPicture.cameAt, /left/);
+  assert.deepEqual(content.otherCamerasBefore, []);
+  assert.deepEqual(content.otherCamerasAfter.map((e: { id: string; camera: string }) => [e.id, e.camera]), [['yard-after', 'Двор']], 'three minutes after, not ten');
+  assert.equal(content.next, undefined, 'following over the cameras is for an admin');
+  assert.ok(images && images.length >= 1 && images.length <= 3);
+  assert.ok(references?.some((r) => r.id === 'yard-after'));
+  const admin = await nvr.callAssistantTool('place_history', { camera: 'Стол', ...marked }, { ...ctx, role: 'admin' });
+  assert.deepEqual((admin.content as { next: unknown }).next, {
+    tool: 'person_route',
+    why: 'the same person on the other cameras by clothes and build',
+    arguments: { event: 'taker', person: 2 },
+  });
+  // a corner nobody was in
+  const empty = await call({ ...marked, area: { x: 0.9, y: 0, width: 0.1, height: 0.1 } });
+  assert.match(empty.content.notTracked, /tracked nobody/);
+  assert.equal(empty.content.count, 0);
+}
+
 // ---- what happened here: the change with who was at it, and both in one line of time
 {
   const { content } = await call({ time: iso(T + 5000), mode: 'history', from: iso(T), to: iso(T + 20_000) });

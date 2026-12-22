@@ -347,6 +347,9 @@ assert.equal(byText[0]?.eventId, 'ev-courier');
 assert.equal(byText[0]?.cameraId, 'cam9');
 // the plain event list search also sees descriptions
 assert.ok((await nvr.getEvents({ limit: 50, search: 'посылку' } as never)).events.some((e) => e.id === 'ev-courier'));
+// in another form than the description has them, all the words of it
+assert.ok((await nvr.getEvents({ limit: 50, search: 'курьером посылки' } as never)).events.some((e) => e.id === 'ev-courier'));
+assert.equal((await nvr.getEvents({ limit: 50, search: 'курьер с велосипедом' } as never)).events.length, 0);
 
 // hybrid: a picture match plus a text match ranks above either alone
 await nvr.ingestDetectionEvent(

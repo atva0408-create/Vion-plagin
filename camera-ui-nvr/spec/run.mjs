@@ -16,6 +16,8 @@ const tests = [
   'recorder',
   'describer',
   'describe-pictures',
+  'scene',
+  'words',
   'paging',
   'stats',
   'storage',

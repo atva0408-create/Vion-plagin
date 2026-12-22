@@ -44,6 +44,22 @@ export interface PlaceVisits {
   untracked: number;
 }
 
+/** One the camera tracked at a moment and a place: their whole way through the event, not only the time at the place. */
+export interface TrackThere {
+  eventId: string;
+  trackId: number;
+  label: string;
+  fromMs: number;
+  toMs: number;
+  /** where they were when first and last seen, and at the moment asked */
+  first: Place;
+  last: Place;
+  atMs: number;
+  box: Place;
+  name?: string;
+  plate?: string;
+}
+
 /** A visit while it is put together: the track it belongs to and the box it ended with. */
 export interface RawVisit extends PlaceVisit {
   trackId?: number;
@@ -88,6 +104,57 @@ export function boxOf(value: unknown): Place | undefined {
   const list = Array.isArray(value) ? value : parts && typeof parts === 'object' ? [parts.x, parts.y, parts.width, parts.height] : [];
   const [x, y, width, height] = list as number[];
   return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? { x, y, width, height } : undefined;
+}
+
+/**
+ * Whom a person marked: the one of the ticks near the moment whose box is most like the marked area. A box drawn by
+ * hand is rarely the detector's, so half of the smaller of the two is enough; of a crowd the likest one.
+ */
+export function trackedThere(
+  ticks: { eventId: string; tick: VisitTick }[],
+  place: Place,
+  atMs: number,
+): { eventId: string; trackId: number; label: string; tickMs: number; box: Place } | undefined {
+  let best: { eventId: string; trackId: number; label: string; tickMs: number; box: Place; worth: number } | undefined;
+  for (const { eventId, tick } of ticks) {
+    const tickMs = Math.round(Number(tick.tMs));
+    if (!Number.isSafeInteger(tickMs)) continue;
+    for (const object of Array.isArray(tick.world) ? tick.world : []) {
+      const box = boxOf(object.box);
+      if (!box || typeof object.id !== 'number' || !object.id || typeof object.label !== 'string' || !object.label) continue;
+      if (atPlace(box, place) < 0.5) continue;
+      // a person before what is behind them, the nearer tick of two as like
+      const worth = iou(box, place) + (object.label === 'person' ? 0.2 : 0) - Math.abs(tickMs - atMs) / 60_000;
+      if (!best || worth > best.worth) best = { eventId, trackId: object.id, label: object.label, tickMs, box, worth };
+    }
+  }
+  if (!best) return undefined;
+  const { worth: _worth, ...found } = best;
+  return found;
+}
+
+/** The way of one track through the ticks of its event. */
+export function wayThrough(eventId: string, ticks: Iterable<VisitTick>, trackId: number, atMs: number): TrackThere | undefined {
+  let way: TrackThere | undefined;
+  let name: string | undefined;
+  let plate: string | undefined;
+  for (const tick of ticks) {
+    const at = Math.round(Number(tick.tMs));
+    if (!Number.isSafeInteger(at)) continue;
+    for (const attr of Array.isArray(tick.attrs) ? tick.attrs : []) {
+      if (attr.weak || attr.parent !== trackId || typeof attr.label !== 'string' || !attr.label || attr.label === 'unknown') continue;
+      if (attr.type === 'face') name = attr.label;
+      else if (attr.type === 'plate') plate = attr.label;
+    }
+    const object = (Array.isArray(tick.world) ? tick.world : []).find((one) => one.id === trackId);
+    const box = object && boxOf(object.box);
+    if (!box || typeof object.label !== 'string') continue;
+    way ??= { eventId, trackId, label: object.label, fromMs: at, toMs: at, first: box, last: box, atMs: at, box };
+    way.toMs = at;
+    way.last = box;
+    if (Math.abs(at - atMs) < Math.abs(way.atMs - atMs)) Object.assign(way, { atMs: at, box });
+  }
+  return way && { ...way, ...(name ? { name } : {}), ...(plate ? { plate } : {}) };
 }
 
 interface Track {

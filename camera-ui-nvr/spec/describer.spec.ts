@@ -7,14 +7,15 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { EventDescriber } from '../src/describer.js';
 
-import type { AskResult } from '../src/describer.js';
+import type { AskResult, EventDescription, EventPictures } from '../src/describer.js';
 import type { RecordedEvent } from '../src/types.js';
 
 interface Setup {
   allowed?: () => boolean;
   /** Resolves when the model may be asked about its permission: holds the queue while pending. */
   gate?: () => Promise<void>;
-  pictures?: (event: RecordedEvent) => Uint8Array[];
+  pictures?: (event: RecordedEvent) => Uint8Array[] | EventPictures;
+  language?: string;
   maxPerHour?: number;
   answer?: (prompt: string) => AskResult;
 }
@@ -25,19 +26,28 @@ function make(setup: Setup = {}) {
   const logs: { level: string; message: string }[] = [];
   const asked: string[] = [];
   const saved: string[] = [];
+  const said: EventDescription[] = [];
+  const images: number[] = [];
   const describer = new EventDescriber(new DatabaseSync(':memory:'), {
     ask: async (request) => {
       asked.push(request.prompt);
+      images.push(request.images.length);
       return setup.answer?.(request.prompt) ?? { ok: true, json: { title: 'A person at the door', description: 'A person walked up to the door.', tags: ['person'] } };
     },
     access: async () => {
       await setup.gate?.();
-      return { allowed: setup.allowed?.() ?? true, model: 'test-model', vision: true, language: 'en' };
+      return { allowed: setup.allowed?.() ?? true, model: 'test-model', vision: true, language: setup.language ?? 'en' };
     },
-    pictures: (event) => setup.pictures?.(event) ?? [picture],
+    pictures: async (event) => {
+      const given = setup.pictures?.(event) ?? [picture];
+      return Array.isArray(given) ? { pictures: given.map((data) => ({ data })) } : given;
+    },
     cameraName: (cameraId) => cameraId,
     settings: () => ({ enabled: true, notify: false, maxPerHour: setup.maxPerHour ?? 0 }),
-    save: (eventId) => void saved.push(eventId),
+    save: (eventId, description) => {
+      saved.push(eventId);
+      said.push(description);
+    },
     notify: async () => undefined,
     log: (level, message) => void logs.push({ level, message }),
   });
@@ -47,7 +57,7 @@ function make(setup: Setup = {}) {
     do await new Promise((resolve) => setTimeout(resolve, 5));
     while (state.running);
   };
-  return { describer, logs, asked, saved, idle };
+  return { describer, logs, asked, saved, said, images, idle };
 }
 
 const event = (id: string) =>
@@ -197,6 +207,66 @@ function gate(): { promise: Promise<void>; release: () => void } {
   plain.describer.offer(event('plain'));
   await plain.idle();
   assert.doesNotMatch(plain.asked[0]!, /Ответы модулей/);
+}
+
+// ------------------------------------------------------------------ what is told and what is kept
+
+{
+  // the pictures of the recording by what each shows, the tracking and the night told; the camera's name as a name only
+  const { describer, asked, images, idle } = make({
+    pictures: () => ({
+      pictures: [
+        { data: picture, shows: 'весь кадр, 14:45:03' },
+        { data: picture, shows: 'человек 1 крупно, 14:45:05' },
+      ],
+      facts: ['людей в кадре одновременно: 2', 'человек 1: в кадре 12 с, сначала слева, в конце справа'],
+      night: true,
+    }),
+  });
+  describer.offer(event('scene'));
+  await idle();
+  assert.equal(images[0], 2);
+  assert.match(asked[0]!, /1 — весь кадр, 14:45:03\n2 — человек 1 крупно, 14:45:05/);
+  assert.match(asked[0]!, /Слежение камеры: людей в кадре одновременно: 2; человек 1: в кадре 12 с/);
+  assert.match(asked[0]!, /Съёмка ночная/);
+  assert.match(asked[0]!, /Камера: door \(это её имя, а не описание места\)/);
+}
+{
+  // people one by one, a field filled in with «nothing» left out; all of it found by the search
+  const { describer, said, idle } = make({
+    language: 'ru',
+    answer: () => ({
+      ok: true,
+      json: {
+        title: 'Мужчина заносит ватрушку',
+        description: 'Мужчина входит в подъезд, за ним женщина.',
+        people: [
+          { who: 'мужчина', clothes: 'чёрная зимняя куртка, синие джинсы', head: 'серая шапка', carrying: 'большая надувная ватрушка', doing: 'входит в дверь' },
+          { who: 'женщина', clothes: 'белый пуховик', head: 'не видно', carrying: 'ничего', doing: 'идёт следом' },
+        ],
+        things: ['красный велосипед у стены', '-'],
+        tags: ['мужчина', 'ватрушка', 'мужчина'],
+      },
+    }),
+  });
+  describer.offer(event('tube'));
+  await idle();
+  assert.deepEqual(said[0]!.people, [
+    'мужчина: чёрная зимняя куртка, синие джинсы, серая шапка; несёт: большая надувная ватрушка; входит в дверь',
+    'женщина: белый пуховик; идёт следом',
+  ]);
+  assert.deepEqual(said[0]!.things, ['красный велосипед у стены']);
+  assert.deepEqual(said[0]!.tags, ['мужчина', 'ватрушка']);
+  for (const query of ['человек с ватрушкой', 'мужчину в черной куртке', 'красный велосипед', 'женщина в белом']) {
+    const [found] = describer.search(query);
+    assert.ok(found?.eventId === 'tube' && found.score >= 0.7, `${query}: ${JSON.stringify(found)}`);
+  }
+  // the old answer of a model that knows nothing of people is still a description
+  const plain = make({ answer: () => ({ ok: true, text: '```json\n{"title":"Курьер","description":"Курьер у двери."}\n```' }) });
+  plain.describer.offer(event('plain-text'));
+  await plain.idle();
+  assert.equal(plain.said[0]!.title, 'Курьер');
+  assert.equal('people' in plain.said[0]!, false);
 }
 
 console.log('describer.spec: hourly limit counts model calls, full queue, permission warning, module classes and answers — ok');
