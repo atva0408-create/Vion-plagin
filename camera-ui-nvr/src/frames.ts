@@ -109,7 +109,10 @@ export async function frameAt(
   mask?: string,
   review?: { width: number; timeoutMs: number },
 ): Promise<Uint8Array | undefined> {
-  const target = Math.max(segment.start_us, Math.min(atUs, segment.end_us - FILE_END_US));
+  // A review is labelled with its requested time. Moving the sample back by
+  // half a second can show the wrong side of a hand-off at a file boundary.
+  if (review && (atUs < segment.start_us || atUs >= segment.end_us)) return undefined;
+  const target = review ? atUs : Math.max(segment.start_us, Math.min(atUs, segment.end_us - FILE_END_US));
   const before = keyframeAtOrBefore(segment, target);
   const far = before !== undefined && target - before.tsUs > FRAME_REACH_US;
   // A later keyframe could be on the other side of the action or outside the requested interval.

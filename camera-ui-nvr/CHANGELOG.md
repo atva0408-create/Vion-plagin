@@ -1,3 +1,7 @@
+## [0.25.21]
+
+- Nika now reviews the moments around detected activity, including the end of long events and short clips. You can recheck one time in detail. Incident reports flag missing footage and unreadable frames for each camera.
+
 ## [0.25.20]
 
 - Nika can look backwards for when a marked item arrived, or forwards for when it left. Reuse a confirmed selection by name. Review the timeline before attributing an action. Ambiguous movement and recording gaps are flagged. Visual search checks hue when available and handles short clips.

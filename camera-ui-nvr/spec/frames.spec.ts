@@ -254,4 +254,22 @@ for (const fps of [50, 60]) {
   assert.equal(answer.changes.filter((c) => c.kind === 'turned').length, 0, 'the camera did not turn');
 }
 
-console.log('frames.spec: a frame at a time, the patch of a place lying and gone, patches across files, the moment found on a recording, a look at a keyframe, the history of a place OK');
+// In review mode a sample at the tail must not move back over a change.
+{
+  const ending = recorded(file('tail.ts', 3, 2.7), T, T + 3e6);
+  const review = { width: 320, timeoutMs: 6000 };
+  const before = await frameAt(FFMPEG, ending, T + 2.5e6, undefined, review);
+  const after = await frameAt(FFMPEG, ending, T + 2.8e6, undefined, review);
+  assert.ok(before?.length && after?.length);
+  const pixel = (picture: Uint8Array) => {
+    const result = spawnSync(FFMPEG, ['-v', 'error', '-i', 'pipe:0', '-vf', 'crop=16:16:156:152,scale=1:1,format=gray', '-f', 'rawvideo', 'pipe:1'], { input: picture });
+    assert.equal(result.status, 0, result.stderr.toString());
+    return result.stdout[0]!;
+  };
+  assert.ok(pixel(before) < 30 && pixel(after) > 55, 'the box disappears during the last 500 ms');
+  assert.equal(await frameAt(FFMPEG, ending, T + 3e6, undefined, review), undefined);
+}
+
+console.log(
+  'frames.spec: a frame at a time, the patch of a place lying and gone, patches across files, the moment found on a recording, a look at a keyframe, the history of a place OK',
+);

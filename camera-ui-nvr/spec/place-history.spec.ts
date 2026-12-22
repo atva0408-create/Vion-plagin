@@ -204,14 +204,44 @@ const call = async (input: Record<string, unknown>) => nvr.callAssistantTool('pl
   assert.equal((single.content as { mode: string }).mode, 'detail');
   assert.match((await review({ mode: 'detail' })).error ?? '', /eventId/);
   assert.match((await review({ eventId: 'taker', mode: 'detail', contextSeconds: 1 })).error ?? '', /context/);
-  const expanded = await review({eventId:'taker', contextSeconds: 8, from:iso(T+9000), to:iso(T+16000)});
-  assert.equal(expanded.error,undefined);
-  const evidence = expanded.content as {pictures:{phase:string;eventId?:string;at:string}[];evidence:{before:number;during:number;after:number;missingDuringMs:number}};
-  assert.deepEqual([...new Set(evidence.pictures.map(p => p.phase))],['before','during','after']);
-  assert.ok(evidence.evidence.during>0 && evidence.evidence.missingDuringMs===0);
-  assert.ok(evidence.pictures.every(p=> (p.phase==='during')===(p.eventId==='taker') && Date.parse(p.at)>=T+9000 && Date.parse(p.at)<T+16000));
-  assert.ok(expanded.images!.length<=12 && pixel(expanded.images![0]!.data)<30 && pixel(expanded.images!.at(-1)!.data)>60);
-  assert.match((await review({eventId:'taker',contextSeconds:8,from:iso(T+14_000),to:iso(T+15_000)})).error ?? '',/overlap/);
+  const recheck = (at: string, extra: Record<string, unknown> = {}) => review({ mode: 'detail', frameTime: at, ...extra });
+  for (const [ms, present] of [
+    [11_400, true],
+    [12_600, false],
+  ] as const) {
+    const at = iso(T + ms);
+    const exact = await recheck(at, present ? { eventId: 'taker' } : {});
+    assert.equal(exact.error, undefined);
+    assert.equal(exact.images?.length, 1);
+    assert.equal((exact.content as { pictures: { at: string }[] }).pictures[0].at, at);
+    assert.equal(exact.references![0].timestamp, T + ms);
+    assert.equal(pixel(exact.images![0].data) < 30, present);
+  }
+  assert.match((await recheck(iso(T + 13_000), { eventId: 'taker' })).error ?? '', /outside/);
+  assert.match((await recheck(iso(T + 11_000), { from: iso(T + 11_100) })).error ?? '', /outside/);
+  assert.match((await recheck('not a time')).error ?? '', /frameTime/);
+  assert.match((await recheck('2026-02-31T12:00:00Z')).error ?? '', /frameTime/);
+  assert.match((await review({ frameTime: iso(T + 11_400) })).error ?? '', /detail/);
+  const timeline = await nvr.callAssistantTool('incident_report', { camera: 'desk', time: iso(T + 12_000), radius: 3 }, { ...ctx, role: 'master' });
+  assert.equal(timeline.error, undefined);
+  const scene = timeline.content as { timeline: { time: string; offsetMs: number }[]; views: { status: string }[] };
+  assert.equal(scene.views[0].status, 'sampled');
+  assert.ok(scene.timeline.some((t) => t.offsetMs === 0));
+  const images = timeline.images!;
+  assert.ok(images.length <= 12 && pixel(images[0].data) < 30 && pixel(images.at(-1)!.data) > 60);
+  const repeat = await recheck(scene.timeline.at(-1)!.time);
+  assert.ok(pixel(repeat.images![0].data) > 60);
+  const expanded = await review({ eventId: 'taker', contextSeconds: 8, from: iso(T + 9000), to: iso(T + 16000) });
+  assert.equal(expanded.error, undefined);
+  const evidence = expanded.content as {
+    pictures: { phase: string; eventId?: string; at: string }[];
+    evidence: { before: number; during: number; after: number; missingDuringMs: number };
+  };
+  assert.deepEqual([...new Set(evidence.pictures.map((p) => p.phase))], ['before', 'during', 'after']);
+  assert.ok(evidence.evidence.during > 0 && evidence.evidence.missingDuringMs === 0);
+  assert.ok(evidence.pictures.every((p) => (p.phase === 'during') === (p.eventId === 'taker') && Date.parse(p.at) >= T + 9000 && Date.parse(p.at) < T + 16000));
+  assert.ok(expanded.images!.length <= 12 && pixel(expanded.images![0]!.data) < 30 && pixel(expanded.images!.at(-1)!.data) > 60);
+  assert.match((await review({ eventId: 'taker', contextSeconds: 8, from: iso(T + 14_000), to: iso(T + 15_000) })).error ?? '', /overlap/);
   assert.ok(pixel(byEvent.images![0]!.data) < 30 && pixel(byEvent.images!.at(-1)!.data) > 60, 'the change inside one event');
   const device = (cameras.get('desk') as { device: { zones?: unknown } }).device;
   device.zones = {
@@ -230,6 +260,7 @@ const call = async (input: Record<string, unknown>) => nvr.callAssistantTool('pl
   };
   const masked = await review({ from: iso(T + 14000), to: iso(T + 15000) });
   assert.ok(pixel(masked.images![0]!.data) < 30, 'camera privacy masks apply even with no events');
+  assert.ok(pixel((await recheck(iso(T + 14_200))).images![0].data) < 30, 'privacy mask also applies to an exact recheck');
   device.zones = undefined;
 }
 

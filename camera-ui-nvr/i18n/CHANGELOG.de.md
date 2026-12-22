@@ -1,3 +1,7 @@
+## [0.25.21]
+
+- Nika prüft Bilder kurz vor und nach erkannter Bewegung, auch bei kurzen Aufnahmen und am Ende langer Ereignisse. Einzelne Zeitpunkte lassen sich erneut prüfen. Der Vorfallbericht nennt Aufnahmelücken und nicht lesbare Bilder für jede Kamera.
+
 ## [0.25.20]
 
 - Nika sucht vor und nach einer Markierung nach dem Auftauchen oder Verschwinden eines Gegenstands. Gespeicherte Markierungen lassen sich per Name abrufen. Bei mehrdeutigen Bewegungen und Aufnahmelücken bleibt die Zuordnung offen. Die Bildsuche berücksichtigt Farben und kurze Aufnahmen.

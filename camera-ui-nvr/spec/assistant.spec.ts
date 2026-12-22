@@ -383,5 +383,65 @@ assert.match((await call('no_such_tool', {})).error ?? '', /Unknown tool/);
   assert.doesNotMatch(stats.error ?? '', /Unknown label/, `event_stats: ${stats.error}`);
 }
 
+// Long alarms need both ends of the activity, even when there are more detections than images.
+{
+  const visits = Array.from({ length: 40 }, (_, i) => ({
+    firstSeen: 10_000 + i * 5000,
+    lastSeen: 10_500 + i * 5000,
+    thumbnailAt: 10_200 + i * 5000,
+    attributes: [],
+    detections: [],
+  }));
+  const event = { id: 'busy', startTime: 5000, endTime: 290000, segments: visits } as RecordedEvent;
+  const runs = [{ startTime: 0, endTime: 300000 }];
+  for (const plan of [actionPlan(runs, 0, 300000, event), inspectionPlan(runs, 0, 300000, [event])]) {
+    assert.ok(plan.times.includes(visits.at(-1)!.thumbnailAt), 'last activity after a long alarm');
+    assert.ok(plan.times.includes(visits[0].thumbnailAt), 'first activity');
+    assert.ok(plan.times.length <= 12 && plan.times.every((t, i, all) => i === 0 || t > all[i - 1]));
+  }
+  const sparse = actionPlan(
+    [
+      { startTime: 203000, endTime: 210000 },
+      { startTime: 0, endTime: 11000 },
+    ],
+    0,
+    300000,
+    event,
+  );
+  assert.ok(sparse.times.includes(10200) && sparse.times.includes(205200));
+  assert.equal(sparse.recordedMs, 18000);
+  const dense = actionPlan(runs, 0, 300000, { ...event, segments: visits.slice(0, 5) });
+  assert.ok(visits.slice(0, 5).every((v) => dense.times.includes(v.thumbnailAt)), 'use spare slots for additional detections');
+  assert.ok(dense.near.length === 3 && dense.times.some((t) => t > 260000));
+  const clipped = actionPlan(runs, 204000, 206000, event, true);
+  assert.deepEqual(clipped.times, [205200]);
+  const momentary = { ...event, segments: [visits[18]] };
+  const sampled = actionPlan(runs, 0, 300000, momentary);
+  const anchor = visits[18].thumbnailAt;
+  assert.ok(sampled.times.some((t) => t < anchor && t >= anchor - 1500));
+  assert.ok(sampled.times.some((t) => t > anchor && t <= anchor + 1500));
+  assert.ok(
+    sampled.times.some((t) => t > 260000),
+    'retain the quiet end too',
+  );
+  assert.equal(sampled.focus, anchor);
+  assert.equal(sampled.near.length, 3);
+  assert.ok(sampled.near.every((t) => Math.abs(t - anchor) <= 1500 && sampled.times.includes(t)));
+  const paused = actionPlan(
+    [
+      { startTime: 0, endTime: anchor - 1 },
+      { startTime: anchor, endTime: anchor + 20 },
+    ],
+    0,
+    300000,
+    { ...event, segments: [{ ...visits[18], firstSeen: anchor, lastSeen: anchor }] },
+  );
+  assert.equal(paused.focus, anchor);
+  assert.ok(
+    paused.near.every((t) => t >= anchor),
+    'do not bridge even a one ms gap',
+  );
+}
+
 console.log('assistant.spec: tools declared, query_events, summarize_day, list_plates, get_event_image OK');
 process.exit(0);
