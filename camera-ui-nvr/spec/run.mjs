@@ -56,6 +56,7 @@ const tests = [
   'thing',
   'marked-thing',
   'place',
+  'arrival',
   'place-history',
   'visits',
   'place-visits',

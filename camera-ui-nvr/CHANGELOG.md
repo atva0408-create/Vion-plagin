@@ -1,3 +1,7 @@
+## [0.25.26]
+
+- For a selection on live video, the recorder now searches up to seven days of earlier recordings for a change at the marked spot. It shows the before and after frames and indicates gaps.
+
 ## [0.25.25]
 
 - The video of favorite events is now kept: it is not deleted by age or to free space while it fits its own limit (10 GB by default, "Video of favorites, GB"). The limits of the plan still apply.

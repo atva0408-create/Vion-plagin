@@ -4752,7 +4752,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       {
         recorded: (from, to) => this.recordedRuns(cameraId, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
         look: async (atMs) => {
-          const segment = this.pictureSegmentAt(cameraId, this.roleAt(cameraId, atMs * 1000), atMs * 1000);
+          const us = atMs * 1000;
+          const low = query.liveArrival ? this.pictureSegmentAt(cameraId, 'low', us) : undefined;
+          const segment = low && low.start_us <= us && low.end_us >= us && keyframeAtOrBefore(low, us)
+            ? low
+            : this.pictureSegmentAt(cameraId, this.roleAt(cameraId, us), us);
           if (!segment || segment.start_us > atMs * 1000 + 2_000_000) return undefined;
           const keyframe = keyframeAtOrBefore(segment, atMs * 1000);
           if (!keyframe) return undefined;

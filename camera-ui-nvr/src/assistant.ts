@@ -351,8 +351,9 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
         from: {
           type: 'string',
           format: 'date-time',
-          description: 'visits, history: the start (default 12 hours before time); appeared, missing: how far back (default a day)',
+          description: 'visits, history: the start (default 12 hours before time); appeared, missing: how far back (default a day, a week for live appeared)',
         },
+        live: { type: 'boolean', description: 'For appeared on a live frame. Search earlier clips even without a recording at the selection time.' },
         to: { type: 'string', format: 'date-time', description: 'visits, history: the end (default 12 hours after time); gone: until when (default now)' },
       },
       required: ['camera', 'time', 'area', 'mode'],
@@ -2636,6 +2637,9 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
     carried: input.carried,
   });
   const clock = wallClock(ctx.timezone);
+  if (!saved && arrival && host.placeHistory && (answer?.state === 'no-recording' || answer?.state === 'not-outlined' || answer?.state === 'no-outliner')) {
+    return placeHistory(host, { ...input, mode, live: true }, ctx);
+  }
   if (answer?.state === 'no-recording') return { error: `No recording of «${camera.name}» at ${clock(at)}. The saved position is historical only.` };
   if (!answer || answer.state === 'no-outliner' || answer.state === 'not-outlined') {
     if (saved && host.placeHistory) {
@@ -2754,6 +2758,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     return { error: 'mode must be visits, history, gone, appeared or missing' };
   }
   const missing = asked === 'missing';
+  const liveArrival = asked === 'appeared' && input.live === true;
   // a thing gone by now: the changes of the place back from the marked moment, the last ones first
   const mode: PlaceMode = missing || asked === 'visits' ? 'history' : asked;
   const area = input.area as Record<string, unknown> | undefined;
@@ -2776,7 +2781,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     fromMs = at;
     end = Math.min(now, to ?? now, at + PLACE_MAX_MS);
   } else if (mode === 'appeared' || missing) {
-    fromMs = Math.max(from ?? at - DAY_MS, at - PLACE_MAX_MS);
+    fromMs = Math.max(from ?? at - (liveArrival ? PLACE_MAX_MS : DAY_MS), at - PLACE_MAX_MS);
     end = at;
   } else {
     fromMs = from ?? at - PLACE_AROUND_MS;
@@ -2788,7 +2793,10 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
   if (asked === 'visits') return fromMs < end ? placeVisits(host, camera, place, { fromMs, toMs: end }, ctx) : { error: 'from is after to' };
   if (fromMs > at || end < at) return { error: 'the marked moment must be inside from…to' };
 
-  const answer = await host.placeHistory({ cameraId: camera.id, place, atMs: at, fromMs, toMs: end, mode, ...(missing ? { newest: true } : {}) });
+  const answer = await host.placeHistory({
+    cameraId: camera.id, place, atMs: at, fromMs, toMs: end, mode,
+    ...(liveArrival ? { liveArrival: true } : {}), ...(missing ? { newest: true } : {}),
+  });
   const clock = wallClock(ctx.timezone);
   const head = { camera: camera.name, mode: asked, timezone: ctx.timezone, asked: { from: clock(fromMs), to: clock(end) } };
   if (answer.state === 'no-recording') return { error: `Nothing of «${camera.name}» was recorded from ${clock(fromMs)} to ${clock(end)}.` };
@@ -2879,6 +2887,19 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     content: {
       ...head,
       marked: clock(answer.markedMs!),
+      ...(answer.sampled
+        ? {
+            sampledArrival: {
+              selected: clock(at), reference: clock(answer.markedMs!),
+              ...(placeChanges.length && shown.get(answer.changes.indexOf(placeChanges[0]))?.before && shown.get(answer.changes.indexOf(placeChanges[0]))?.after
+                ? { before: clock(placeChanges[0].beforeMs), after: clock(placeChanges[0].afterMs), gap: !!placeChanges[0].gap }
+                : {}),
+              partial: answer.cut === true || !!answer.unreadable,
+              note: 'An earlier recorded view is the reference. Compare the selection and pictures. Only a candidate. ' +
+                'Never guess an object name or a person. Inspect the interval to verify the action.',
+            },
+          }
+        : {}),
       ...(at - answer.markedMs! > PLACE_UNRECORDED_MS
         ? { markedUnrecorded: `nothing is recorded from then to the marked ${clock(at)}: compared with that last picture, a change after it is not seen` }
         : {}),
@@ -2910,7 +2931,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
                 'week at most) or ask when the thing was last there',
             }
         : {}),
-      ...(mode !== 'history' && !placeChanges.length
+      ...(!answer.sampled && mode !== 'history' && !placeChanges.length
         ? { unchanged: mode === 'gone' ? 'the place looks as marked to the end of the time looked through' : 'the place looks as marked since its start' }
         : {}),
       changes,

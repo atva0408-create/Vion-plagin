@@ -6,6 +6,7 @@
 // without colour is the night one (compared with night pictures only). A change seen once and gone at the next look
 // is someone passing in front. Reading the recording is given (index.ts), so this is tested on its own.
 
+import { previousAppearance } from './arrival.js';
 import { awayMask, NIGHT_COLOUR, patchDiff, SAME_LOOK, timeline, TURN_LOOK } from './gone.js';
 
 import type { Place, Stretch } from './gone.js';
@@ -44,6 +45,8 @@ export interface PlaceQuery {
   mode: PlaceMode;
   /** history: the last changes matter most (a thing gone by now): they are the ones narrowed and pictured */
   newest?: boolean;
+  /** Compare earlier clips when the selected live frame is not itself a recording. */
+  liveArrival?: boolean;
 }
 
 export interface PlaceChange {
@@ -71,6 +74,7 @@ export interface PlaceAnswer {
   state: 'ok' | 'no-recording' | 'unreadable';
   /** the look the others are compared with: the moment marked, at its keyframe */
   markedMs?: number;
+  sampled?: boolean;
   /** the time looked through: the one asked, cut where the camera turned or the looks ran out */
   fromMs?: number;
   toMs?: number;
@@ -135,6 +139,7 @@ export function insidePicture(place: Place): Place {
 }
 
 export async function placeHistory(sources: PlaceSources, query: Omit<PlaceQuery, 'cameraId'>): Promise<PlaceAnswer> {
+  if (query.liveArrival && query.mode === 'appeared') return previousAppearance(sources, query);
   const { place, mode } = query;
   const recorded = sources.recorded(query.fromMs, query.toMs);
   const stretches = recorded.map((s) => ({ startMs: Math.max(s.startMs, query.fromMs), endMs: Math.min(s.endMs, query.toMs) })).filter((s) => s.endMs > s.startMs);

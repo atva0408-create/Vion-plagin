@@ -1,3 +1,7 @@
+## [0.25.26]
+
+- Bei einer Markierung im Livebild sucht der Rekorder in den Aufnahmen der letzten sieben Tage nach einer Änderung an dieser Stelle. Er zeigt die Bilder davor und danach und weist auf Lücken hin.
+
 ## [0.25.25]
 
 - Videos der Favoriten bleiben jetzt erhalten: Sie werden weder nach Alter noch bei Platzmangel gelöscht, solange sie in ihr eigenes Limit passen („Videos der Favoriten, GB“, standardmäßig 10 GB). Die Frist des Tarifs gilt auch für sie.
