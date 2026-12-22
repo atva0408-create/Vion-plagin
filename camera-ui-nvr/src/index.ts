@@ -23,6 +23,7 @@ import { makeRecap } from './recap.js';
 import type { Recap } from './recap.js';
 import { insidePicture, placeHistory } from './place.js';
 import { privacyFilter } from './privacy.js';
+import { boxOf, joinVisits, publicVisit, visitsOfSegments, visitsOfTrace } from './visits.js';
 import { probeCodec } from './media/codec.js';
 import { findH264Encoder, readFramesAsH264 } from './media/transcode.js';
 import { PlaybackManager, START_GAP_US } from './playback.js';
@@ -53,8 +54,9 @@ import type { FaceImageData, FaceMatchResult, FaceNearestResult, FaceProfile, Fa
 import type { PersonHit, PersonVector } from './people.js';
 import type { ClipEncoder, ClipReindexStatus, ClipSearchResult, TextEmbedding, TextFindAnswer } from './semantic.js';
 import type { GoneAnswer, Place } from './gone.js';
-import type { PlaceHistoryAnswer, PlaceLook, PlaceMode } from './place.js';
+import type { PlaceHistoryAnswer, PlaceLook, PlaceQuery } from './place.js';
 import type { Outlined, PersonThere, Prompt, ThingAnswer, ThingQuery } from './thing.js';
+import type { PlaceVisits, RawVisit, VisitTick } from './visits.js';
 import type { EventRow, Keyframe, SegmentRow } from './store.js';
 import type { IndexFilter } from './vector-index.js';
 import type { H264Encoder } from './media/transcode.js';
@@ -354,6 +356,15 @@ const THING_BUDGET_MS = BUDGET_MS;
 /** The people the camera tracked about a time: its trace ticks are 500 ms apart, an event lasts up to an hour here. */
 const PEOPLE_NEAR_MS = 600;
 const EVENT_LONGEST_MS = 3_600_000;
+/** Who was at a place: a week at most, a page of visits, and the time one page may take (in slices, see placeVisits). */
+const PLACE_VISITS_MAX_MS = 7 * 86_400_000;
+const PLACE_VISITS = 30;
+const PLACE_VISITS_LIMIT = 100;
+const PLACE_VISITS_BUDGET_MS = 10_000;
+const PLACE_VISITS_SLICE_MS = 10;
+/** How far before a file with nothing indexed yet the picture of a moment is looked for: a recorder begins the next file at once. */
+const PICTURE_BEFORE_US = 60_000_000;
+const PLACE_PICTURES_WAITING = 60;
 
 /** A detection plugin's outliner of a thing marked on a picture (sam.py outlineMarked). */
 interface Outliner {
@@ -406,6 +417,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private people!: PersonIndex;
   /** one people search at a time: each reads the vectors of its window from the disk */
   private similarChain: Promise<unknown> = Promise.resolve();
+  private readonly visitPictures = { chain: Promise.resolve() as Promise<unknown>, waiting: 0 };
   /** one search for a thing's going at a time (objectGone) */
   private goneChain: Promise<unknown> = Promise.resolve();
   private reviewing = false;
@@ -2947,7 +2959,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   /** What this NVR supports beyond the basics; the UI hides the rest. */
   public async getNvrFeatures(): Promise<NvrFeatures> {
-    return { episodes: true, exportQuality: true, manualRecording: true, personSearch: true, h264: true, eventLevels: true };
+    return { episodes: true, exportQuality: true, manualRecording: true, personSearch: true, h264: true, eventLevels: true, placeVisits: true };
   }
 
   // ------------------------------------------------------------ people search
@@ -3735,6 +3747,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       objectGone: (query) => this.objectGone(query),
       markedThing: (query) => this.markedThing(query),
       placeHistory: (query) => this.placeHistory(query),
+      placeVisits: (cameraId, query) => this.placeVisits(cameraId, query),
+      placeVisitPicture: (cameraId, atMs, box, width) => this.placeVisitPicture(cameraId, atMs, box, width),
       crossings: (cameraIds, startMs, endMs, maxRows, visit) => this.scanCrossings(cameraIds, startMs, endMs, maxRows, visit),
       crossingLines: (cameraIds, startMs, endMs) => this.store.crossingLines({ cameraIds, startMs, endMs }),
       crossingLabels: (cameraIds, startMs, endMs) => this.store.crossingLabels({ cameraIds, startMs, endMs }),
@@ -4129,7 +4143,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /** A region of the recording's picture at a time, as JPEG (privacy zones black). */
   private async recordedPicture(cameraId: string, role: string, atMs: number, region: Place, maxWidth: number | undefined, mask: string | undefined) {
     const ffmpeg = this.ffmpegPath;
-    const segment = this.store.segmentAt(cameraId, role, atMs * 1000);
+    const segment = this.pictureSegmentAt(cameraId, role, atMs * 1000);
     const frame = segment && segment.start_us <= atMs * 1000 + 2_000_000 ? await frameAt(ffmpeg, this.store.located(segment), atMs * 1000, mask) : undefined;
     return frame ? cropOfPicture(ffmpeg, frame, region, maxWidth) : undefined;
   }
@@ -4182,7 +4196,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       {
         recorded,
         frame: async (atMs) => {
-          const segment = this.segmentAt(cameraId, role, atMs * 1000);
+          const segment = this.pictureSegmentAt(cameraId, role, atMs * 1000);
           if (!segment || segment.start_us > atMs * 1000 + 2_000_000) return undefined;
           return frameAt(ffmpeg, this.store.located(segment), atMs * 1000, mask).catch((error: Error) => {
             unreadable++;
@@ -4216,7 +4230,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
             {
               recorded,
               look: async (atMs) => {
-                const segment = this.store.segmentAt(cameraId, role, atMs * 1000);
+                const segment = this.pictureSegmentAt(cameraId, role, atMs * 1000);
                 if (!segment || segment.start_us > atMs * 1000 + 2_000_000) return undefined;
                 const keyframe = keyframeAtOrBefore(segment, atMs * 1000);
                 if (!keyframe) return undefined;
@@ -4340,14 +4354,92 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return people;
   }
 
-  public async placeHistory(query: { cameraId: string; place: Place; atMs: number; fromMs: number; toMs: number; mode: PlaceMode }): Promise<PlaceHistoryAnswer> {
+  public async placeHistory(query: PlaceQuery): Promise<PlaceHistoryAnswer> {
     await this.ready;
     const run = this.goneChain.then(() => this.placeHistoryNow(query));
     this.goneChain = run.catch(() => undefined);
     return run;
   }
 
-  private async placeHistoryNow(query: { cameraId: string; place: Place; atMs: number; fromMs: number; toMs: number; mode: PlaceMode }): Promise<PlaceHistoryAnswer> {
+  /**
+   * Who was at a place of a camera's picture (visits.ts): the tracks its events kept, newest first, a page at a time.
+   * Read by a connection of its own, a slice at a time: a week of a busy yard is some hundred thousand ticks, and the
+   * recorder writes on this thread. Out of time it answers with what it has and where to go on.
+   */
+  public async placeVisits(cameraId: string, query: { area: Place; fromMs: number; toMs: number; beforeMs?: number; limit?: number }): Promise<PlaceVisits> {
+    await this.ready;
+    const drawn = boxOf(query?.area);
+    if (!drawn) throw new Error('area must be x, y, width, height as shares of the picture');
+    const place = insidePicture(drawn);
+    const toMs = Math.min(Math.round(Number(query.toMs)) || 0, Date.now());
+    const fromMs = Math.max(Math.round(Number(query.fromMs)) || 0, toMs - PLACE_VISITS_MAX_MS);
+    const before = Number.isFinite(query.beforeMs) ? Math.min(Number(query.beforeMs), toMs + 1) : toMs + 1;
+    const limit = Math.min(Math.max(Math.floor(Number(query.limit) || PLACE_VISITS), 1), PLACE_VISITS_LIMIT);
+    const answer = { fromMs, toMs, events: 0, untracked: 0 };
+    if (fromMs >= toMs || before <= fromMs - EVENT_LONGEST_MS) return { ...answer, visits: [] };
+    const raw: RawVisit[] = [];
+    let beforeMs: number | undefined;
+    let unread = 0;
+    const db = this.store.archiveReader();
+    try {
+      const events = Store.eventsAbout(db, cameraId, fromMs, before, EVENT_LONGEST_MS);
+      const deadline = Date.now() + PLACE_VISITS_BUDGET_MS;
+      let slice = Date.now();
+      for (const [index, event] of events.entries()) {
+        const rows = Store.ticksOf(db, event.id);
+        const ticks: VisitTick[] = [];
+        for (const row of rows) {
+          try {
+            ticks.push(JSON.parse(row) as VisitTick);
+          } catch {
+            // a tick cut short (the disk full while it was written): the others still tell
+            unread++;
+          }
+        }
+        answer.events++;
+        if (ticks.length) raw.push(...visitsOfTrace(event.id, ticks, place, fromMs, toMs));
+        else {
+          const data = Store.eventData(db, event.id);
+          const segments = data ? (JSON.parse(data) as Partial<RecordedEvent>).segments : undefined;
+          if (segments?.some((segment) => segment.detections?.length)) answer.untracked++;
+          raw.push(...visitsOfSegments(event.id, segments ?? [], place, fromMs, toMs));
+        }
+        const next = events[index + 1];
+        // the page ends between events of different starts: the next one begins before the last start read
+        if (next && next.startMs !== event.startMs && (Date.now() > deadline || (raw.length >= limit && joinVisits(raw).length >= limit))) {
+          beforeMs = event.startMs;
+          break;
+        }
+        if (Date.now() - slice > PLACE_VISITS_SLICE_MS) {
+          await new Promise((resolve) => setImmediate(resolve));
+          slice = Date.now();
+        }
+      }
+    } finally {
+      db.close();
+    }
+    if (unread) this.logger.debug(`${unread} trace tick(s) of ${cameraId} could not be read for the visits of a place`);
+    return { ...answer, ...(beforeMs === undefined ? {} : { beforeMs, fromMs: Math.max(fromMs, beforeMs) }), visits: joinVisits(raw).map(publicVisit) };
+  }
+
+  /** The one of a visit as they were at the place: a small picture out of the recording (privacy zones black). */
+  public async placeVisitPicture(cameraId: string, atMs: number, box: Place, width = 240): Promise<Uint8Array | undefined> {
+    await this.ready;
+    const about = boxOf(box);
+    if (!about || !Number.isFinite(atMs)) return undefined;
+    if (this.visitPictures.waiting >= PLACE_PICTURES_WAITING) throw new Error('Too many pictures are asked for at once');
+    this.visitPictures.waiting++;
+    // one after another: each is an ffmpeg
+    const run = this.visitPictures.chain.then(async () => {
+      const { role } = this.readRole(cameraId, 'low', atMs * 1000);
+      const across = Math.min(Math.max(Number(width) || 240, 120), 640);
+      return this.recordedPicture(cameraId, role, atMs, widened(insidePicture(about), 0.25), across, this.privacyMask(cameraId));
+    });
+    this.visitPictures.chain = run.catch(() => undefined).then(() => void this.visitPictures.waiting--);
+    return run;
+  }
+
+  private async placeHistoryNow(query: PlaceQuery): Promise<PlaceHistoryAnswer> {
     const { cameraId } = query;
     const role = this.primaryRole(cameraId);
     const ffmpeg = this.ffmpegPath;
@@ -4360,7 +4452,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       {
         recorded: (from, to) => this.merged(cameraId, role, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
         look: async (atMs) => {
-          const segment = this.store.segmentAt(cameraId, role, atMs * 1000);
+          const segment = this.pictureSegmentAt(cameraId, role, atMs * 1000);
           if (!segment || segment.start_us > atMs * 1000 + 2_000_000) return undefined;
           const keyframe = keyframeAtOrBefore(segment, atMs * 1000);
           if (!keyframe) return undefined;
@@ -4396,7 +4488,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const shown = answer.changes
       .map((change, index) => ({ change, index }))
       .filter(({ change }) => change.kind !== 'light')
-      .sort((a, b) => (a.change.kind === 'changed' ? 0 : 1) - (b.change.kind === 'changed' ? 0 : 1))
+      // of a place looked back from, the last change first: it is the one asked about
+      .sort((a, b) => (a.change.kind === 'changed' ? 0 : 1) - (b.change.kind === 'changed' ? 0 : 1) || (query.newest ? b.index - a.index : a.index - b.index))
       .slice(0, PICTURED_CHANGES);
     for (const { change, index } of shown) {
       const region = change.kind === 'turned' ? whole : around;
@@ -4955,6 +5048,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const id = this.cameras.get(cameraId)?.recorders.get(role as Role)?.liveSegmentId;
     const live = id === undefined ? undefined : this.store.segment(id);
     return live && live.start_us <= tsUs && tsUs <= Date.now() * 1000 ? live : undefined;
+  }
+
+  /**
+   * The file a picture of a time is read from: a file just begun has nothing in its index for the first seconds, and
+   * the last picture before it stands for the moment. A place marked in the live picture is asked about in them too.
+   */
+  private pictureSegmentAt(cameraId: string, role: string, tsUs: number): SegmentRow | undefined {
+    const segment = this.segmentAt(cameraId, role, tsUs);
+    if (!segment || segment.start_us > tsUs + 2_000_000 || parseKeyframes(segment.keyframes).length) return segment;
+    const before = this.store.segments(cameraId, role, tsUs - PICTURE_BEFORE_US, tsUs).filter((row) => row.id !== segment.id && parseKeyframes(row.keyframes).length);
+    return before.at(-1) ?? segment;
   }
 
   private resolveRole(cameraId: string, requested?: string): string {

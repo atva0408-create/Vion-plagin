@@ -19,7 +19,8 @@ import type { Recap } from './recap.js';
 import type { AssistantToolContext, AssistantToolImage, AssistantToolReference, AssistantToolResult, AssistantToolSpec } from '@camera.ui/sdk';
 import type { FaceProfile } from './faces.js';
 import type { GoneAnswer, Place } from './gone.js';
-import type { PlaceHistoryAnswer, PlaceMode } from './place.js';
+import type { PlaceHistoryAnswer, PlaceMode, PlaceQuery } from './place.js';
+import type { PlaceVisit, PlaceVisits } from './visits.js';
 import type { ThingAnswer, ThingQuery } from './thing.js';
 import type { ClipSearchResult } from './semantic.js';
 import type {
@@ -79,7 +80,10 @@ export interface AssistantHost {
   /** A thing marked on a frame of the recording, followed by its outline (thing.ts): when it went, where it was carried. */
   markedThing?(query: ThingQuery): Promise<ThingAnswer>;
   /** What became of a place marked on a frame of the recording (place.ts): its look at keyframes against the marked moment. */
-  placeHistory?(query: { cameraId: string; place: Place; atMs: number; fromMs: number; toMs: number; mode: PlaceMode }): Promise<PlaceHistoryAnswer>;
+  placeHistory?(query: PlaceQuery): Promise<PlaceHistoryAnswer>;
+  /** Who was at a place marked on the picture (visits.ts): the tracks the camera's events kept, newest first. */
+  placeVisits?(cameraId: string, query: { area: Place; fromMs: number; toMs: number; limit?: number }): Promise<PlaceVisits>;
+  placeVisitPicture?(cameraId: string, atMs: number, box: Place, width?: number): Promise<Uint8Array | undefined>;
   /** The lines that counted in a range, by camera, and whether one has a way in. */
   crossingLines(cameraIds: string[] | undefined, startMs: number, endMs: number): { cameraId: string; line: string; hasWay: boolean }[];
   /** The labels the lines counted in a range, each once. */
@@ -304,14 +308,19 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
   {
     name: 'place_history',
     description:
-      "What became of a place the person marked on a frame of a camera's recording: «куда делся этот телефон», «когда это исчезло» (mode " +
-      'gone: from the marked moment on), «когда это появилось» (appeared: back from it), «что было тут за неделю» (history over from…to). The ' +
-      'place is watched, not the thing: its look at keyframes of the recording is compared with the marked moment, so it works for anything, ' +
+      "What went on at a place the person marked on a frame of a camera's recording or live picture. «Кто здесь был», «кто сюда подходил»: " +
+      'mode visits, the people, vehicles and animals the camera tracked there with their times (answers at once). «Что тут произошло», «что ' +
+      'тут было за неделю»: history over from…to, every change of the place with who was at it then. A thing seen in the marked picture: gone ' +
+      '(«куда делся этот телефон», from the marked moment on) or appeared («когда это появилось», back from it). A thing that is NOT in the ' +
+      'marked picture any more («здесь лежал телефон, куда он делся», the place empty, also on the live picture): missing, back from the ' +
+      'marked moment to when it went; then call marked_thing with the arguments `next` gives to see who carried it away and where. In the modes ' +
+      'but visits the place is watched, not the thing: its look at keyframes of the recording is compared with the marked moment, so it works for anything, ' +
       'also what the search in pictures does not know (object_gone needs words it knows). The camera, the moment and the area come with the ' +
       "person's message (a selection made in the archive); without one ask them to open the recording, pause it and mark the place. The " +
       'answer: when the place stopped (started) looking as marked, to a keyframe (1-3 s); when someone stood in front of it; night pictures; ' +
       'where the camera turned (the looking stops there: the place is elsewhere in the picture after it); pauses of the recording; the ' +
-      'pictures before and after each change and the events around it (buttons). Look at the pictures before telling and say what is in ' +
+      'pictures before and after each change, who was at the place then (atThePlace: being there does not prove they took it) and the events ' +
+      'around it (buttons). Look at the pictures before telling and say what is in ' +
       'them: a person standing in front, a lamp or a moved chair change a place too. Takes up to a few minutes.',
     inputSchema: {
       type: 'object',
@@ -331,11 +340,17 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
         },
         mode: {
           type: 'string',
-          enum: ['gone', 'appeared', 'history'],
-          description: 'gone: where it went, when it disappeared; appeared: when it came; history: what was there over a while',
+          enum: ['visits', 'history', 'gone', 'appeared', 'missing'],
+          description:
+            'visits: who was there; history: what happened there over a while; gone: the thing in the marked picture, when it disappeared; ' +
+            'appeared: when it came; missing: what lay there before and is not in the marked picture, when it went',
         },
-        from: { type: 'string', format: 'date-time', description: 'history: the start (default 12 hours before time); appeared: how far back (default a day)' },
-        to: { type: 'string', format: 'date-time', description: 'history: the end (default 12 hours after time); gone: until when (default now)' },
+        from: {
+          type: 'string',
+          format: 'date-time',
+          description: 'visits, history: the start (default 12 hours before time); appeared, missing: how far back (default a day)',
+        },
+        to: { type: 'string', format: 'date-time', description: 'visits, history: the end (default 12 hours after time); gone: until when (default now)' },
       },
       required: ['camera', 'time', 'area', 'mode'],
     },
@@ -2707,8 +2722,13 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
   if (!host.placeHistory) return { error: 'This recorder cannot look at a place in its recording' };
   const camera = resolveOneCamera(host, input.camera);
   if ('error' in camera) return camera;
-  const mode = input.mode;
-  if (mode !== 'gone' && mode !== 'appeared' && mode !== 'history') return { error: 'mode must be gone, appeared or history' };
+  const asked = input.mode;
+  if (asked !== 'visits' && asked !== 'gone' && asked !== 'appeared' && asked !== 'history' && asked !== 'missing') {
+    return { error: 'mode must be visits, history, gone, appeared or missing' };
+  }
+  const missing = asked === 'missing';
+  // a thing gone by now: the changes of the place back from the marked moment, the last ones first
+  const mode: PlaceMode = missing || asked === 'visits' ? 'history' : asked;
   const area = input.area as Record<string, unknown> | undefined;
   const shares = ['x', 'y', 'width', 'height'].map((key) => Number(area?.[key]));
   if (!area || shares.some((v) => !Number.isFinite(v) || v < 0 || v > 1)) return { error: 'area must be x, y, width, height as shares of the picture (0-1)' };
@@ -2728,7 +2748,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
   if (mode === 'gone') {
     fromMs = at;
     end = Math.min(now, to ?? now, at + PLACE_MAX_MS);
-  } else if (mode === 'appeared') {
+  } else if (mode === 'appeared' || missing) {
     fromMs = Math.max(from ?? at - DAY_MS, at - PLACE_MAX_MS);
     end = at;
   } else {
@@ -2736,15 +2756,26 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     end = Math.min(now, to ?? at + PLACE_AROUND_MS);
     if (end - fromMs > PLACE_MAX_MS) return { error: 'from…to is longer than a week: ask a shorter while around the marked moment' };
   }
+  const place = { x, y, width, height };
+  // the tracks do not hang on the marked moment: yesterday evening may be asked about from a frame of today
+  if (asked === 'visits') return fromMs < end ? placeVisits(host, camera, place, { fromMs, toMs: end }, ctx) : { error: 'from is after to' };
   if (fromMs > at || end < at) return { error: 'the marked moment must be inside from…to' };
 
-  const answer = await host.placeHistory({ cameraId: camera.id, place: { x, y, width, height }, atMs: at, fromMs, toMs: end, mode });
+  const answer = await host.placeHistory({ cameraId: camera.id, place, atMs: at, fromMs, toMs: end, mode, ...(missing ? { newest: true } : {}) });
   const clock = wallClock(ctx.timezone);
-  const head = { camera: camera.name, mode, timezone: ctx.timezone, asked: { from: clock(fromMs), to: clock(end) } };
+  const head = { camera: camera.name, mode: asked, timezone: ctx.timezone, asked: { from: clock(fromMs), to: clock(end) } };
   if (answer.state === 'no-recording') return { error: `Nothing of «${camera.name}» was recorded from ${clock(fromMs)} to ${clock(end)}.` };
   if (answer.state === 'unreadable') {
     return { error: `The recording of «${camera.name}» at ${clock(at)} could not be read${answer.problem ? `: ${answer.problem}` : ''}.` };
   }
+
+  // who was there, by the camera's own tracks: told with each change, and in one line of time with them. The looks at
+  // the place answer without it (a recorder without tracks, the reading failed)
+  const looked = { fromMs: answer.fromMs ?? fromMs, toMs: answer.toMs ?? end };
+  const seen = await host.placeVisits?.(camera.id, { area: place, ...looked, limit: PLACE_VISITS_TOLD }).catch(() => undefined);
+  const visits = seen?.visits ?? [];
+  const there = (change: { beforeMs: number; afterMs: number }) =>
+    visits.filter((v) => !v.still && v.toMs >= change.beforeMs - PLACE_THERE_MS && v.fromMs <= change.afterMs + PLACE_THERE_MS).map((v) => toldVisit(v, clock));
 
   const images: AssistantToolImage[] = [];
   const shown = new Map(answer.pictures.map((p) => [p.change, p]));
@@ -2777,6 +2808,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
           ? {}
           : { roughly: `the two are looks of the first pass, up to ${apart(answer.stepMs ?? 0)} apart` }),
       ...(change.asMarked ? { asMarked: 'after it the place looks as at the marked moment again' } : {}),
+      ...(change.kind === 'changed' && there(change).length ? { atThePlace: there(change) } : {}),
       ...(images.length >= first ? { pictures: `${first}-${images.length}` } : {}),
     };
   });
@@ -2802,8 +2834,13 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     second: '2-digit',
   });
   const stillMs = answer.still ? (mode === 'appeared' ? answer.firstSameMs : answer.lastSameMs) : undefined;
+  // the last time the place came to look as it does now: what lay there went then
+  const went = missing ? answer.changes.map((c) => c.kind === 'changed' && c.asMarked === true).lastIndexOf(true) : -1;
+  const goneAt = went < 0 ? undefined : answer.changes[went];
   const momentTimes = answer.pictures.length
-    ? answer.pictures.flatMap((p) => [answer.changes[p.change].beforeMs, answer.changes[p.change].afterMs])
+    ? [...answer.pictures]
+        .sort((a, b) => Number(b.change === went) - Number(a.change === went))
+        .flatMap((p) => [answer.changes[p.change].beforeMs, answer.changes[p.change].afterMs])
     : stillMs === undefined
       ? []
       : [stillMs];
@@ -2815,13 +2852,45 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     content: {
       ...head,
       marked: clock(answer.markedMs!),
+      ...(at - answer.markedMs! > PLACE_UNRECORDED_MS
+        ? { markedUnrecorded: `nothing is recorded from then to the marked ${clock(at)}: compared with that last picture, a change after it is not seen` }
+        : {}),
       lookedThrough: { from: clock(answer.fromMs!), to: clock(answer.toMs!), step: `${Math.max(1, Math.round((answer.stepMs ?? 0) / 1000))} s` },
       ...(mode === 'gone' ? { lastAsMarked: clock(answer.lastSameMs!) } : {}),
       ...(mode === 'appeared' ? { firstAsMarked: clock(answer.firstSameMs!) } : {}),
+      ...(missing
+        ? goneAt
+          ? {
+              went: { lastThere: clock(goneAt.beforeMs), gone: clock(goneAt.afterMs), change: went + 1 },
+              next: {
+                tool: 'marked_thing',
+                why:
+                  'to see who took it and where it went, when the picture before this change shows the thing asked about (else take the time ' +
+                  'before of the change that does)',
+                arguments: {
+                  camera: camera.id,
+                  time: iso(goneAt.beforeMs),
+                  area: place,
+                  mode: 'gone',
+                  carried: true,
+                  to: iso(Math.min(now, goneAt.afterMs + PLACE_FOLLOWED_MS)),
+                },
+              },
+            }
+          : {
+              notFound:
+                'the place never came to look as now in the time looked through: nothing was seen to go from it. Look further back (from, a ' +
+                'week at most) or ask when the thing was last there',
+            }
+        : {}),
       ...(mode !== 'history' && !placeChanges.length
         ? { unchanged: mode === 'gone' ? 'the place looks as marked to the end of the time looked through' : 'the place looks as marked since its start' }
         : {}),
       changes,
+      ...(mode === 'history' && visits.length ? { timeline: timelineOf(answer.changes, visits, clock) } : {}),
+      ...(seen?.beforeMs === undefined
+        ? {}
+        : { visitsSince: `who was at the place is listed only since ${clock(seen.fromMs)}: ask mode visits with to ${iso(seen.beforeMs)} for before` }),
       ...(answer.passes.length
         ? {
             passes: answer.passes.slice(0, PLACE_PASSES).map((p) => (p.fromMs === p.toMs ? clock(p.fromMs) : `${clock(p.fromMs)} – ${clock(p.toMs)}`)),
@@ -2837,6 +2906,94 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     },
     ...(images.length ? { images } : {}),
     references: [...moments, ...around.map((ev) => reference(ev, names, ctx))].slice(0, MAX_REFERENCES),
+  };
+}
+
+/** Visits told with a history; a change is by someone at the place this close to it. */
+const PLACE_VISITS_TOLD = 40;
+const PLACE_THERE_MS = 15_000;
+/** Visits listed and pictured in an answer of their own. */
+const PLACE_VISITS_LISTED = 30;
+const PLACE_VISITS_PICTURED = 4;
+/** The marked moment this far after the last recorded picture before it: said, the place may have changed since. */
+const PLACE_UNRECORDED_MS = 60_000;
+/** How long after a thing went it is looked for: whoever took it is away by then. */
+const PLACE_FOLLOWED_MS = 10 * 60_000;
+
+function toldVisit(visit: PlaceVisit, clock: (ms: number) => string) {
+  return {
+    who: visit.label,
+    ...(visit.name ? { name: visit.name } : {}),
+    ...(visit.plate ? { plate: visit.plate } : {}),
+    from: clock(visit.fromMs),
+    to: clock(visit.toMs),
+    ...(visit.still ? { still: 'stood there all the while' } : {}),
+    ...(visit.rough ? { roughly: 'the event kept no track: there at some moment of it' } : {}),
+    eventId: visit.eventId,
+  };
+}
+
+/** The visits and the changes of a place in one line of time. */
+function timelineOf(changes: PlaceHistoryAnswer['changes'], visits: PlaceVisit[], clock: (ms: number) => string): string[] {
+  const who = (v: PlaceVisit) => [v.name ?? v.label, v.plate].filter(Boolean).join(' ');
+  const what = { changed: 'the place changed', turned: 'the camera turned', light: 'the light changed' };
+  return [
+    ...visits.map((v) => ({ at: v.fromMs, text: `${clock(v.fromMs)} – ${clock(v.toMs)}: ${who(v)} ${v.still ? 'stood' : 'was'} at the place` })),
+    ...changes.map((c, i) => ({
+      at: c.afterMs,
+      text: `${clock(c.beforeMs)} – ${clock(c.afterMs)}: ${what[c.kind]} (change ${i + 1})`,
+    })),
+  ]
+    .sort((a, b) => a.at - b.at)
+    .map((line) => line.text);
+}
+
+/** place_history, mode visits: who was at the place, newest first, the last ones pictured, a button for each moment. */
+async function placeVisits(
+  host: AssistantHost,
+  camera: { id: string; name: string },
+  place: Place,
+  range: { fromMs: number; toMs: number },
+  ctx: AssistantToolContext,
+): Promise<AssistantToolResult> {
+  if (!host.placeVisits) return { error: 'This recorder does not keep who was where in the picture' };
+  const answer = await host.placeVisits(camera.id, { area: place, ...range, limit: PLACE_VISITS_LISTED });
+  const clock = wallClock(ctx.timezone);
+  const visits = answer.visits.slice(0, PLACE_VISITS_LISTED);
+  const images: AssistantToolImage[] = [];
+  for (const visit of visits.slice(0, PLACE_VISITS_PICTURED)) {
+    const picture = await host.placeVisitPicture?.(camera.id, visit.bestMs, visit.box, 480).catch(() => undefined);
+    images.push(...jpeg(picture, `${camera.name} · ${visit.name ?? visit.label} · ${clock(visit.bestMs)}`));
+  }
+  const momentLabel = new Intl.DateTimeFormat(ctx.language || 'en', {
+    timeZone: safeZone(ctx.timezone),
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  return {
+    content: {
+      camera: camera.name,
+      mode: 'visits',
+      timezone: ctx.timezone,
+      asked: { from: clock(range.fromMs), to: clock(range.toMs) },
+      lookedThrough: { from: clock(answer.fromMs), to: clock(answer.toMs) },
+      count: visits.length,
+      visits: visits.map((visit) => toldVisit(visit, clock)),
+      ...(answer.beforeMs === undefined ? {} : { more: `earlier visits were not listed: ask again with to ${iso(answer.beforeMs)}` }),
+      ...(answer.untracked
+        ? { untracked: `${answer.untracked} of ${answer.events} events kept no track of their objects: someone in them may be missing here` }
+        : {}),
+      note:
+        'By the boxes of the detector while the camera recorded events: only people, vehicles, animals and the classes of installed modules, ' +
+        'not things. None listed does not prove nobody came. What they did there is in the recording: inspect_recording with the eventId.',
+    },
+    ...(images.length ? { images } : {}),
+    references: visits
+      .slice(0, MAX_REFERENCES)
+      .map((visit) => ({ kind: 'camera', id: camera.id, timestamp: visit.bestMs, label: `${camera.name} · ${momentLabel.format(visit.bestMs)}` })),
   };
 }
 

@@ -103,6 +103,8 @@ export interface NvrFeatures {
   personSearch: boolean;
   /** Events keep their level and are found by it (`levels`); an older recorder lists every event whatever is asked. */
   eventLevels: boolean;
+  /** Who was at a place marked on the picture (`placeVisits`, `placeVisitPicture`). */
+  placeVisits: boolean;
 }
 
 /**

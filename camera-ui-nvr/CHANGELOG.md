@@ -1,3 +1,9 @@
+## [0.25.24]
+
+- Mark a place in the camera picture to see who was there: people, vehicles and animals with the time, a small picture and the moment in the recording. It is read from the stored tracks and needs neither the assistant nor a neural network.
+- The assistant puts who was at a marked place and what changed there on one timeline. A person nearby is not named as the one who took the thing unless the recording shows it.
+- A thing that is already gone can be asked about too, also on the live picture: the recorder looks back for the last picture with it.
+
 ## [0.25.23]
 
 - Face review keeps ambiguous groups, separate face slots and incompatible vectors apart. Invalid samples no longer interrupt rescans. Searching by a complete Russian passenger plate now distinguishes regions such as 77 and 777. Partial searches still work. The archive filter now reflects retracted readings.

@@ -55,6 +55,8 @@ const tests = [
   'marked-thing',
   'place',
   'place-history',
+  'visits',
+  'place-visits',
   'faces-nearest',
   'autoindex',
   'export',

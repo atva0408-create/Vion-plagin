@@ -1,3 +1,9 @@
+## [0.25.24]
+
+- Markieren Sie eine Stelle im Kamerabild und sehen Sie, wer dort war: Personen, Fahrzeuge und Tiere mit Uhrzeit, kleinem Bild und dem Moment in der Aufnahme. Die Liste stammt aus den gespeicherten Bewegungsspuren und braucht weder den Assistenten noch ein neuronales Netz.
+- Nika zeigt auf einer Zeitachse, wer an der markierten Stelle war und was sich dort geändert hat. Ist in der Aufnahme nicht zu sehen, wer den Gegenstand genommen hat, sagt sie das.
+- Auch nach einem Gegenstand, der schon weg ist, kann gefragt werden, auch im Livebild: Der Rekorder sucht das letzte Bild mit ihm.
+
 ## [0.25.23]
 
 - Bei der Prüfung unbekannter Gesichter bleiben mehrdeutige Zuordnungen, verschiedene Gesichter eines Abschnitts und inkompatible Vektoren getrennt. Beschädigte Daten unterbrechen den erneuten Abgleich nicht mehr. Die Suche nach vollständigen russischen Pkw-Kennzeichen unterscheidet Regionen wie 77 und 777. Die Teilsuche bleibt verfügbar. Der Archivfilter wird aktualisiert, wenn ein Kennzeichen zurückgezogen wird.

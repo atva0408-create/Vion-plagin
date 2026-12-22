@@ -861,6 +861,27 @@ export class Store {
     return out;
   }
 
+  /**
+   * The events of a camera that overlap a time, newest first, ids and starts alone; and the ticks of one of them. For a
+   * reader of its own (archiveReader): a week of traces is read between the recorder's writes.
+   */
+  public static eventsAbout(db: DatabaseSync, cameraId: string, fromMs: number, beforeMs: number, longestMs: number): { id: string; startMs: number }[] {
+    return db
+      .prepare(
+        `SELECT id, start_ms AS startMs FROM events INDEXED BY events_camera_time
+         WHERE camera_id = ? AND start_ms >= ? AND start_ms < ? AND (${stillOn()} OR COALESCE(end_ms, start_ms) >= ?) ORDER BY start_ms DESC`,
+      )
+      .all(cameraId, fromMs - longestMs, beforeMs, fromMs) as { id: string; startMs: number }[];
+  }
+
+  public static ticksOf(db: DatabaseSync, eventId: string): string[] {
+    return (db.prepare('SELECT data FROM event_trace WHERE event_id = ? ORDER BY t_ms, rowid').all(eventId) as { data: string }[]).map((row) => row.data);
+  }
+
+  public static eventData(db: DatabaseSync, eventId: string): string | undefined {
+    return (db.prepare('SELECT data FROM events WHERE id = ?').get(eventId) as { data: string } | undefined)?.data;
+  }
+
   public addTrace(eventId: string, ticks: { tMs: number }[]): void {
     const insert = this.db.prepare('INSERT INTO event_trace (event_id, t_ms, data) VALUES (?, ?, ?)');
     this.db.exec('BEGIN');

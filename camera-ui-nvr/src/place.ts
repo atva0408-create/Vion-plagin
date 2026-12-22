@@ -35,6 +35,17 @@ export interface PlaceSources {
 /** gone: from the moment on, when it stopped looking so; appeared: back from it, since when; history: all of a while. */
 export type PlaceMode = 'gone' | 'appeared' | 'history';
 
+export interface PlaceQuery {
+  cameraId: string;
+  place: Place;
+  atMs: number;
+  fromMs: number;
+  toMs: number;
+  mode: PlaceMode;
+  /** history: the last changes matter most (a thing gone by now): they are the ones narrowed and pictured */
+  newest?: boolean;
+}
+
 export interface PlaceChange {
   /** changed: the place itself; turned: the whole picture (the camera looks elsewhere); light: the night picture came or went */
   kind: 'changed' | 'turned' | 'light';
@@ -123,7 +134,7 @@ export function insidePicture(place: Place): Place {
   return { x: x.start, y: y.start, width: x.size, height: y.size };
 }
 
-export async function placeHistory(sources: PlaceSources, query: { place: Place; atMs: number; fromMs: number; toMs: number; mode: PlaceMode }): Promise<PlaceAnswer> {
+export async function placeHistory(sources: PlaceSources, query: Omit<PlaceQuery, 'cameraId'>): Promise<PlaceAnswer> {
   const { place, mode } = query;
   const recorded = sources.recorded(query.fromMs, query.toMs);
   const stretches = recorded.map((s) => ({ startMs: Math.max(s.startMs, query.fromMs), endMs: Math.min(s.endMs, query.toMs) })).filter((s) => s.endMs > s.startMs);
@@ -147,7 +158,9 @@ export async function placeHistory(sources: PlaceSources, query: { place: Place;
     return look;
   };
 
-  const first = await lookAt(Math.max(query.fromMs, Math.min(query.atMs, query.toMs)));
+  // marked on the live picture: the moment is a second or two ahead of the archive, its last picture stands for it
+  const lastMs = stretches[stretches.length - 1].endMs;
+  const first = await lookAt(Math.max(query.fromMs, Math.min(query.atMs, query.toMs, lastMs > query.fromMs ? lastMs - 1 : lastMs)));
   if (!first) return { state: 'unreadable', changes: [], passes: [], looks };
   const marked: Seen = { look: first, night: first.colour < NIGHT_COLOUR, asMarked: true };
   const markedMs = first.atMs;
@@ -366,9 +379,9 @@ export async function placeHistory(sources: PlaceSources, query: { place: Place;
   for (const [k, f] of found.entries()) {
     const change: PlaceChange = f.throughLight
       ? { kind: 'changed', ...edges(f.was, f.became), exact: false, throughLight: true }
-      : k < NARROWED_MAX
-        ? await changeAt(f.was, f.became, f.settled)
-        : { kind: 'changed', ...edges(f.was, f.became), exact: false };
+      : (query.newest ? found.length - 1 - k : k) < NARROWED_MAX
+          ? await changeAt(f.was, f.became, f.settled)
+          : { kind: 'changed', ...edges(f.was, f.became), exact: false };
     narrowed.push(f.asMarked ? { ...change, asMarked: true } : change);
   }
   return done({ passes }, narrowed);
