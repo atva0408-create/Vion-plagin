@@ -1,3 +1,7 @@
+## [0.25.27]
+
+- Faster searches for a marked place on event-only cameras. The recorder reads the recording index and checks tracks near the change. Checking protected video reads favourites first.
+
 ## [0.25.26]
 
 - For a selection on live video, the recorder now searches up to seven days of earlier recordings for a change at the marked spot. It shows the before and after frames and indicates gaps.

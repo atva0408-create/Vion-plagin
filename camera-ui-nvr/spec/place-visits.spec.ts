@@ -224,6 +224,20 @@ const call = async (input: Record<string, unknown>) => {
   assert.equal(never.content.next, undefined);
   // marked in the live picture: a moment that is not in the archive yet is taken as its end
   const live = await nvr.callAssistantTool('place_history', { camera: 'Стол', area: BOX, time: iso(Date.now()), mode: 'missing' }, ctx);
+  // A live arrival reads only the interval index, not a week's worth of keyframe lists or unrelated trajectories.
+  const recorder = nvr as any;
+  const oldRuns = recorder.recordedRuns;
+  const oldVisits = recorder.placeVisits;
+  recorder.recordedRuns = () => { throw new Error('read a whole week of segment data'); };
+  recorder.placeVisits = () => { throw new Error('read unrelated tracks'); };
+  try {
+    const sampled = await call({ time: iso(Date.now()), mode: 'appeared', live: true });
+    assert.equal(sampled.content.sampledArrival.reference, clock(T + 19_000));
+    assert.equal(sampled.content.sampledArrival.before, undefined);
+  } finally {
+    recorder.recordedRuns = oldRuns;
+    recorder.placeVisits = oldVisits;
+  }
   const told = live.content as { went?: { gone: string }; markedUnrecorded?: string } | undefined;
   assert.equal(told?.went?.gone, clock(T + 12_000), String(live.error));
   assert.match(told?.markedUnrecorded ?? '', /nothing is recorded/, 'the hour since is not passed off as looked at');

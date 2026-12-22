@@ -1,3 +1,7 @@
+## [0.25.27]
+
+- Die Suche nach einer Markierung liest die Zeiträume aus dem Index und prüft Bewegungsspuren rund um die Änderung. Der Schutz der Favoriten benötigt weniger Festplattenzugriffe.
+
 ## [0.25.26]
 
 - Bei einer Markierung im Livebild sucht der Rekorder in den Aufnahmen der letzten sieben Tage nach einer Änderung an dieser Stelle. Er zeigt die Bilder davor und danach und weist auf Lücken hin.

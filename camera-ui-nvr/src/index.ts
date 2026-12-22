@@ -17,7 +17,7 @@ import { Episodes } from './episodes.js';
 import { clipPauses, exportClip, madeH264, mosaic, writeZip, ZIP_MAX_BYTES, zipTooLarge } from './export.js';
 import { FaceStore } from './faces.js';
 import { matchesEvent } from './filter.js';
-import { colourOfPicture, cropOfPicture, frameAt, lookOf, patchesOf, patchOfPicture, rgbPatchOfPicture } from './frames.js';
+import { colourOfPicture, cropOfPicture, frameAt, indexedLook, lookOf, patchesOf, patchOfPicture, rgbPatchOfPicture } from './frames.js';
 import { NIGHT_COLOUR, NO_FINDER, whenGone, widened } from './gone.js';
 import { rateEvent, reviewEvents } from './insights.js';
 import type { Highlight } from './insights.js';
@@ -4750,7 +4750,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     let problem: string | undefined;
     const answer = await placeHistory(
       {
-        recorded: (from, to) => this.recordedRuns(cameraId, from, to).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
+        // A live mark can cover a week. Keep keyframe lists on disk except for sampled times.
+        // Leave gaps intact so that a missing interval is never reported as an observed change.
+        recorded: (from, to) => (query.liveArrival
+          ? joinTimes(STREAMS.flatMap((role) => this.store.archiveTimes(cameraId, role, from, to)))
+          : this.recordedRuns(cameraId, from, to)).map((run) => ({ startMs: run.startTime, endMs: run.endTime })),
         look: async (atMs) => {
           const us = atMs * 1000;
           const low = query.liveArrival ? this.pictureSegmentAt(cameraId, 'low', us) : undefined;
@@ -4762,7 +4766,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
           if (!keyframe) return undefined;
           // halving asks the same keyframe by many times between it and the next: decoded once
           if (read.has(keyframe.tsUs)) return read.get(keyframe.tsUs);
-          const look = await lookOf(ffmpeg, this.store.located(segment), keyframe.tsUs, place, mask).catch((error: Error) => {
+          const row = this.store.located(segment);
+          const readLook = query.liveArrival ? indexedLook(ffmpeg, row, keyframe, place, mask) : lookOf(ffmpeg, row, keyframe.tsUs, place, mask);
+          const look = await readLook.catch((error: Error) => {
             unreadable++;
             problem ??= error.message;
             return undefined;

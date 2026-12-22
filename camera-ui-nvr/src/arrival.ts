@@ -10,8 +10,15 @@ const BACKGROUND = 0.32;
 const MATCH = 0.39;
 const MAX_WAIT_MS = 90_000;
 
-interface Sample { look: PlaceLook; background: Uint8Array }
-interface View { sample: Sample; hits: number; established: boolean }
+interface Sample {
+  look: PlaceLook;
+  background: Uint8Array;
+}
+interface View {
+  sample: Sample;
+  hits: number;
+  established: boolean;
+}
 
 export async function previousAppearance(sources: PlaceSources, query: Omit<PlaceQuery, 'cameraId'>): Promise<PlaceAnswer> {
   const end = Math.min(query.toMs, query.atMs);
@@ -87,24 +94,32 @@ export async function previousAppearance(sources: PlaceSources, query: Omit<Plac
   if (!before || !away) return { ...base, fromMs: series.at(-1)!.look.atMs, firstSameMs: newer.look.atMs, changes: [], looks, cut: cut || lastOffset > 1 || !away };
   // Refine in recorded time. Different light, an occlusion or an unreadable
   // picture is never in itself evidence for the time a thing was placed.
-  const a = offsetOf(before.look.atMs),
-    b = offsetOf(newer.look.atMs);
-  const stride = Math.max(2000, Math.ceil((b - a) / DETAIL));
-  const original = before;
+  let stride = step;
   let busy: { fromMs: number; toMs: number } | undefined;
-  for (let o = a + stride; o < b && !cut; o += stride) {
-    const s = await sample(at(o));
-    if (!s || s.look.atMs <= before.look.atMs || s.look.atMs >= newer.look.atMs) continue;
-    const v = viewOf(s);
-    if (v?.established && resembles(s, v.sample)) {
-      newer = s;
-      break;
+  // A coarse sweep can land on either side of a long wall-clock pause. Re-sample
+  // only the remaining recorded interval, keeping both brackets on real frames.
+  for (let pass = 0; pass < 3 && !cut; pass++) {
+    const a = offsetOf(before.look.atMs),
+      b = offsetOf(newer.look.atMs);
+    const original: Sample = before;
+    stride = Math.max(2000, Math.ceil((b - a) / 12));
+    let transient: { fromMs: number; toMs: number } | undefined;
+    for (let o = a + stride; o < b && !cut; o += stride) {
+      const s = await sample(at(o));
+      if (!s || s.look.atMs <= before.look.atMs || s.look.atMs >= newer.look.atMs) continue;
+      const v = viewOf(s);
+      if (v?.established && resembles(s, v.sample)) {
+        newer = s;
+        break;
+      }
+      if (v === viewOf(original) && resembles(s, original)) {
+        before = s;
+        transient = undefined;
+      } else if (transient) transient.toMs = s.look.atMs;
+      else transient = { fromMs: s.look.atMs, toMs: s.look.atMs };
     }
-    if (v === viewOf(original) && resembles(s, original)) {
-      before = s;
-      busy = undefined;
-    } else if (busy) busy.toMs = s.look.atMs;
-    else busy = { fromMs: s.look.atMs, toMs: s.look.atMs };
+    busy = transient;
+    if (stride === 2000 || (a === offsetOf(before.look.atMs) && b === offsetOf(newer.look.atMs))) break;
   }
   const beforeMs = before.look.atMs,
     afterMs = newer.look.atMs;

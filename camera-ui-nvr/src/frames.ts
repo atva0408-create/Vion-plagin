@@ -9,7 +9,7 @@ import type { ChildProcess } from 'node:child_process';
 
 import { PATCH } from './gone.js';
 import { OVERVIEW_H, OVERVIEW_W } from './place.js';
-import { keyframeAtOrBefore } from './reader.js';
+import { keyframeAtOrBefore, readKeyframe } from './reader.js';
 import { parseKeyframes } from './store.js';
 
 import type { Place } from './gone.js';
@@ -259,6 +259,7 @@ export async function lookOf(
   keyframeUs: number,
   region: Place,
   mask?: string,
+  packet?: { codec: SegmentRow['codec']; data: Uint8Array },
 ): Promise<{ patch: Uint8Array; overview: Uint8Array; colour: number } | undefined> {
   const width = Math.max(PATCH, OVERVIEW_W);
   const height = PATCH + OVERVIEW_H;
@@ -266,13 +267,9 @@ export async function lookOf(
     '-hide_banner',
     '-loglevel',
     'error',
-    '-noaccurate_seek',
-    '-skip_frame',
-    'nokey',
-    '-ss',
-    ((keyframeUs - segment.start_us) / 1e6 + KEYFRAME_PAST_S).toFixed(3),
-    '-i',
-    segment.path,
+    ...(packet
+      ? ['-threads', '1', '-f', packet.codec === 'h265' ? 'hevc' : 'h264', '-i', 'pipe:0']
+      : ['-noaccurate_seek', '-skip_frame', 'nokey', '-ss', ((keyframeUs - segment.start_us) / 1e6 + KEYFRAME_PAST_S).toFixed(3), '-i', segment.path]),
     '-frames:v',
     '1',
     '-filter_complex',
@@ -286,7 +283,7 @@ export async function lookOf(
     '-f',
     'rawvideo',
     'pipe:1',
-  ]).catch((error: Error) => {
+  ], packet?.data).catch((error: Error) => {
     // a keyframe past the frames of the file (it ends early): no look there, not a failure of the search
     if (/Nothing was written|no packets|Output file is empty/i.test(error.message)) return Buffer.alloc(0);
     throw error;
@@ -360,4 +357,15 @@ export async function patchesOf(
     }
   }
   return out;
+}
+
+// Read just the indexed access unit. A decoder seeking the complete file probes both ends
+// on every sample, expensive on a cold disk. Older files may need their transport headers.
+export async function indexedLook(ffmpeg: string, segment: SegmentRow, key: Keyframe, place: Place, mask?: string) {
+  const frame = await readKeyframe(segment, key).catch(() => undefined);
+  if (frame?.tsUs === key.tsUs) {
+    const look = await lookOf(ffmpeg, segment, key.tsUs, place, mask, { codec: segment.codec, data: frame.data }).catch(() => undefined);
+    if (look) return look;
+  }
+  return lookOf(ffmpeg, segment, key.tsUs, place, mask);
 }

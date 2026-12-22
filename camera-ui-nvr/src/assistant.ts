@@ -2807,7 +2807,15 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
   // who was there, by the camera's own tracks: told with each change, and in one line of time with them. The looks at
   // the place answer without it (a recorder without tracks, the reading failed)
   const looked = { fromMs: answer.fromMs ?? fromMs, toMs: answer.toMs ?? end };
-  const seen = await host.placeVisits?.(camera.id, { area: place, ...looked, limit: PLACE_VISITS_TOLD }).catch(() => undefined);
+  // A live arrival needs the transition only. A week of unrelated tracks can hold
+  // up the recorder and a person elsewhere in the interval does not establish a carrier.
+  const transition = answer.changes.find((change) => change.kind === 'changed');
+  const visitsRange = !answer.sampled
+    ? looked
+    : transition && !transition.gap && transition.afterMs - transition.beforeMs <= 120_000
+      ? { fromMs: transition.beforeMs, toMs: transition.afterMs }
+      : undefined;
+  const seen = visitsRange && await host.placeVisits?.(camera.id, { area: place, ...visitsRange, limit: PLACE_VISITS_TOLD }).catch(() => undefined);
   const visits = seen?.visits ?? [];
   const there = (change: { beforeMs: number; afterMs: number }) =>
     visits.filter((v) => !v.still && v.toMs >= change.beforeMs - PLACE_THERE_MS && v.fromMs <= change.afterMs + PLACE_THERE_MS).map((v) => toldVisit(v, clock));
@@ -2854,6 +2862,7 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
   const around: RecordedEvent[] = [];
   for (const p of answer.pictures) {
     const change = answer.changes[p.change];
+    if (answer.sampled && !visitsRange) continue;
     const found = (await host.events([camera.id], { startMs: change.beforeMs - 60_000, endMs: change.afterMs + 60_000 }, MAX_EVENTS)).events;
     for (const ev of found) if (!around.some((a) => a.id === ev.id)) around.push(ev);
   }

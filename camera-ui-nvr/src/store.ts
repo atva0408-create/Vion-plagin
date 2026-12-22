@@ -552,19 +552,22 @@ export class Store {
   // --- files kept for a favourite ---
 
   /** When the favourite events and the events of the favourite episodes were. */
+  // Drive the joins from the sparse favourite indexes. SQLite otherwise walks every member
+  // and reads its event on a cold disk, even when no episode has been marked.
   public favoriteSpans(): { camera_id: string; start_ms: number; end_ms: number | null }[] {
     return this.db
       .prepare(
         `SELECT camera_id, start_ms, end_ms FROM events WHERE favorite = 1
          UNION ALL
-         SELECT e.camera_id, e.start_ms, e.end_ms FROM episodes p JOIN episode_members m ON m.episode_id = p.id JOIN events e ON e.id = m.event_id WHERE p.favorite = 1`,
+         SELECT e.camera_id, e.start_ms, e.end_ms FROM episodes p INDEXED BY episodes_favorite
+         CROSS JOIN episode_members m ON m.episode_id = p.id CROSS JOIN events e ON e.id = m.event_id WHERE p.favorite = 1`,
       )
       .all() as unknown as { camera_id: string; start_ms: number; end_ms: number | null }[];
   }
 
   /** The files kept for a favourite, the newest first. */
   public keptSegments(): SegmentRow[] {
-    return this.db.prepare('SELECT s.* FROM kept_segments k JOIN segments s ON s.id = k.id ORDER BY s.start_us DESC, s.id DESC').all() as unknown as SegmentRow[];
+    return this.db.prepare('SELECT s.* FROM kept_segments k CROSS JOIN segments s ON s.id = k.id ORDER BY s.start_us DESC, s.id DESC').all() as unknown as SegmentRow[];
   }
 
   public keepSegment(id: number, keep = true): void {
@@ -573,7 +576,7 @@ export class Store {
 
   /** The bytes kept for favourites, by camera. */
   public keptBytes(): Map<string, number> {
-    const rows = this.db.prepare('SELECT s.camera_id, SUM(s.bytes) AS bytes FROM kept_segments k JOIN segments s ON s.id = k.id GROUP BY s.camera_id').all();
+    const rows = this.db.prepare('SELECT s.camera_id, SUM(s.bytes) AS bytes FROM kept_segments k CROSS JOIN segments s ON s.id = k.id GROUP BY s.camera_id').all();
     return new Map(rows.map((row) => [String(row.camera_id), Number(row.bytes)]));
   }
 
@@ -1061,7 +1064,8 @@ export class Store {
     return this.db
       .prepare(
         `SELECT * FROM events WHERE start_ms < ? AND favorite = 0 ${cameras}
-           AND id NOT IN (SELECT m.event_id FROM episode_members m JOIN episodes e ON e.id = m.episode_id WHERE e.favorite = 1)
+           AND id NOT IN (SELECT m.event_id FROM episodes e INDEXED BY episodes_favorite
+                          CROSS JOIN episode_members m ON e.id = m.episode_id WHERE e.favorite = 1)
          ORDER BY start_ms LIMIT ?`,
       )
       .all(cutoffMs, ...(cameras ? [JSON.stringify(ids)] : []), limit) as unknown as EventRow[];
