@@ -7,6 +7,7 @@ export const NODE = {
   'camera-ui-dahua': '',
   'camera-ui-hikvision': '',
   'camera-ui-homeassistant': '',
+  'camera-ui-nika': '',
   'camera-ui-nvr': '',
   'camera-ui-shift-recap': '',
   'camera-ui-pamdiff': '',

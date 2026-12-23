@@ -186,19 +186,19 @@
     }
   },
   "@vionvision/camera-ui-homeassistant": {
-    "displayName": "Home Assistant",
+    "displayName": "VION Home",
     "category": "automation",
     "featured": true,
-    "tagline": "Imports Home Assistant sensors into VION: motion, occupancy, contact, doorbell, smoke, leak and others become VION sensors that can trigger detection on cameras.",
+    "tagline": "Connects VION with the smart home VION Home or Home Assistant: screens with cameras, rooms, devices and scenes in the menu of VION, the sensors of the home as sensors of cameras, notifications through the home.",
     "i18n": {
       "en": {
-        "tagline": "Imports Home Assistant sensors into VION: motion, occupancy, contact, doorbell, smoke, leak and others become VION sensors that can trigger detection on cameras."
+        "tagline": "Connects VION with the smart home VION Home or Home Assistant: screens with cameras, rooms, devices and scenes in the menu of VION, the sensors of the home as sensors of cameras, notifications through the home."
       },
       "ru": {
-        "tagline": "Импортирует датчики Home Assistant в VION: движение, присутствие, контакты, звонки, дым, протечки и другие становятся датчиками VION, которые могут запускать обнаружение на камерах."
+        "tagline": "Соединяет VION с умным домом VION Home или Home Assistant: экраны с камерами, комнатами, устройствами и сценариями в меню VION, датчики дома как датчики камер, уведомления через дом."
       },
       "de": {
-        "tagline": "Importiert Sensoren aus Home Assistant in VION: Bewegung, Anwesenheit, Kontakte, Türklingeln, Rauch, Wasserlecks und weitere werden zu VION-Sensoren, die die Erkennung an Kameras auslösen können."
+        "tagline": "Verbindet VION mit dem Smart Home VION Home oder Home Assistant: Seiten mit Kameras, Räumen, Geräten und Szenen im Menü von VION, die Sensoren des Hauses als Kamerasensoren, Benachrichtigungen über das Haus."
       }
     },
     "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/camera-ui-homeassistant/logo.png",
@@ -260,6 +260,32 @@
     "cpu": [],
     "engines": {
       "camera.ui": ">=2.2.5",
+      "node": ">=22.0.0"
+    }
+  },
+  "@vionvision/camera-ui-nika": {
+    "displayName": "NIKA",
+    "category": "automation",
+    "featured": false,
+    "tagline": "Links VION with the voice assistant NIKA: finds NIKA on the home network, connects her with a code she says aloud, says VION's alarms in her voice and carries out her commands, such as «give him one more hour», with a parent's permission.",
+    "i18n": {
+      "en": {
+        "tagline": "Links VION with the voice assistant NIKA: finds NIKA on the home network, connects her with a code she says aloud, says VION's alarms in her voice and carries out her commands, such as «give him one more hour», with a parent's permission."
+      },
+      "ru": {
+        "tagline": "Связь VION с голосовым помощником NIKA: находит NIKA в домашней сети, подключает её по коду, который она произносит, говорит её голосом тревоги VION и выполняет её команды — например, «разреши ещё час» — с подтверждением родителя."
+      },
+      "de": {
+        "tagline": "Verbindet VION mit der Sprachassistentin NIKA: findet NIKA im Heimnetz, verbindet sie mit einem Code, den sie ausspricht, sagt die Alarme von VION mit ihrer Stimme und führt ihre Befehle aus, etwa «gib ihm noch eine Stunde», mit der Erlaubnis eines Elternteils."
+      }
+    },
+    "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/camera-ui-nika/logo.png",
+    "screenshots": [],
+    "protocolLevel": 2,
+    "os": [],
+    "cpu": [],
+    "engines": {
+      "camera.ui": ">=2.6.5",
       "node": ">=22.0.0"
     }
   },

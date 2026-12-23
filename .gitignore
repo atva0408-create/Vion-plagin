@@ -25,3 +25,4 @@ __pycache__
 .venv
 .tmp
 /templates
+/camera-ui-nika/bundle/
