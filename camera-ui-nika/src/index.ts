@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { API_EVENT, ServicePlugin } from '@camera.ui/sdk';
 
-import { COMMANDS, COMMAND_NAMES, checkArgs, commandOf, runCommand } from './commands.js';
+import { COMMANDS, COMMAND_NAMES, DEFAULT_COMMANDS, beforeAsking, checkArgs, commandOf, runCommand } from './commands.js';
 import { Discovery } from './discovery.js';
 import { MAX_TTS_CHARS, doorMessage, generate, linkOfModel, modelIdOf, modelSpecs, synthesize } from './door.js';
 import { GRANT_MODES, Grants } from './grants.js';
@@ -32,6 +32,7 @@ import type { CareAnswer, CareRequest } from './care.js';
 import type { CommandHost, VoicePort } from './commands.js';
 import type { DoorEvent, SpeakRequest } from './door.js';
 import type { GrantMode, JournalEntry, PendingGrant } from './grants.js';
+import type { RecorderAnswer, RecorderRequest } from './recorder.js';
 import type { Address, Call, CallResult, LinkHost, PairedNika } from './link.js';
 import type { Message } from './protocol.js';
 import type { Lang } from './texts.js';
@@ -93,8 +94,8 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
   private pairing?: Pairing;
   private expireTimer?: NodeJS.Timeout;
   private started = false;
-  /** the NIKA being connected was given by her address: she is looked for there, not on the network */
-  private pairingManual = false;
+  /** how the NIKA being connected was given: she is looked for the same way later, not always on the network */
+  private pairingWay: Pick<PairedNika, 'manual' | 'viaHome'> = {};
   /** where each NIKA was last heard, for the log */
   private heardAt = new Map<string, string>();
   /** which NIKA was connected at the last change of her link, to tell a new connection from news of an old one */
@@ -198,9 +199,15 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     return undefined;
   }
 
-  /** What the commands reach: VOICE for the screen time, the core for care. */
+  /** What the commands reach: VOICE for the screen time, the core for care and the recorder. */
   private commandHost(): CommandHost {
-    return { voice: () => this.voice(), care: (request) => this.care(request), visits: () => this.visits() };
+    return {
+      voice: () => this.voice(),
+      care: (request) => this.care(request),
+      visits: () => this.visits(),
+      recorder: (request) => this.recorder(request),
+      timezone: this.pageZone(),
+    };
   }
 
   /**
@@ -210,6 +217,12 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
   protected async care(request: CareRequest): Promise<CareAnswer | undefined> {
     const core = this.api.coreManager as unknown as { care?: (request: CareRequest) => Promise<CareAnswer> };
     return typeof core.care === 'function' ? core.care(request) : undefined;
+  }
+
+  /** The recorder of VION over the core manager (nika/recorder.ts of the server), called untyped as care is. */
+  protected async recorder(request: RecorderRequest): Promise<RecorderAnswer | undefined> {
+    const core = this.api.coreManager as unknown as { recorder?: (request: RecorderRequest) => Promise<RecorderAnswer> };
+    return typeof core.recorder === 'function' ? core.recorder(request) : undefined;
   }
 
   /** The intercom's visits for the house (DOOR.md 5a); none while the intercom is not running. */
@@ -278,7 +291,9 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
         type: 'string',
         key: 'grants',
         title: 'Permissions asked by voice',
-        description: 'When someone tells NIKA to give a child more time. NIKA cannot tell a parent from a child by voice alone.',
+        description:
+          'When someone tells NIKA to give a child more time, quiet notifications or run an automation. She cannot tell by voice alone who speaks. ' +
+          'Turning the guard off is always confirmed.',
         enum: GRANT_MODES,
         enumLabels: { confirm: 'A parent confirms (notification on the phone)', direct: 'Give at once and tell the parents' },
         defaultValue: 'confirm',
@@ -288,7 +303,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
         type: 'string',
         key: 'commands',
         title: 'What NIKA may ask VION',
-        description: 'NIKA learns these when she connects; unchecked ones she cannot ask for.',
+        description: 'NIKA learns these when she connects; unchecked ones she cannot ask for. What changes something in the recorder is off until you tick it.',
         enum: COMMAND_NAMES,
         enumLabels: {
           screen_time_status: 'Screen time now',
@@ -304,9 +319,17 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
           door_visits: 'Visits at the door: the list',
           door_visit: 'Visits at the door: one with what was said',
           door_clip: 'Visits at the door: the file of a visit',
+          recorder_ask: 'Recorder: ask about cameras and archive',
+          recorder_guard: 'Recorder: whether the guard is on',
+          recorder_automations: 'Recorder: the list of automations',
+          recorder_guard_on: 'Recorder: turn the guard on',
+          recorder_guard_off: 'Recorder: turn the guard off (always confirmed on the phone)',
+          recorder_record: 'Recorder: record a camera now',
+          recorder_quiet: 'Recorder: turn off notifications for a time',
+          recorder_run: 'Recorder: run an automation',
         },
         multiple: true,
-        defaultValue: COMMAND_NAMES,
+        defaultValue: DEFAULT_COMMANDS,
         store: true,
         onSet: async () => this.offerAll(),
       },
@@ -368,7 +391,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
 
   /**
    * Commands that came with a newer plugin than the saved choice of «What NIKA may ask VION»: one that only reads is
-   * added to it, one that gives something (a grant) waits for a parent to tick it. The choice is saved as a list, so
+   * added to it, one that gives or changes something (a grant, `optIn`) waits for a person to tick it. The choice is saved as a list, so
    * every command added later stayed off on a VION that had saved it once (2026-12-05: NIKA got 4 commands of 13, the
    * door visits among those she never got). A list saved before this knew no more than what it holds.
    */
@@ -376,7 +399,9 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     const chosen = this.storage.values.commands;
     if (Array.isArray(chosen)) {
       const known = this.storage.values._commandsKnown ?? chosen;
-      const added = COMMANDS.filter((command) => !known.includes(command.name) && !chosen.includes(command.name) && !command.grant).map((command) => command.name);
+      const added = COMMANDS.filter((command) => !known.includes(command.name) && !chosen.includes(command.name))
+        .filter((command) => !command.grant && !command.optIn)
+        .map((command) => command.name);
       if (added.length) {
         await this.storage.setValue('commands', [...chosen.filter((name) => COMMAND_NAMES.includes(name)), ...added]);
         this.logger.log(`NIKA: new commands she may ask VION, added to the choice: ${added.join(', ')}`);
@@ -387,7 +412,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
 
   private enabledCommands(): string[] {
     const chosen = this.storage.values.commands;
-    return Array.isArray(chosen) ? chosen.filter((name) => COMMAND_NAMES.includes(name)) : COMMAND_NAMES;
+    return Array.isArray(chosen) ? chosen.filter((name) => COMMAND_NAMES.includes(name)) : DEFAULT_COMMANDS;
   }
 
   private paired(): PairedNika[] {
@@ -437,6 +462,9 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
       .onEvent;
     this.careEvents = events?.subscribe?.((event) => {
       if (event?.type === 'careChanged' && event.data && typeof event.data === 'object') this.onCareChanged(event.data as Record<string, unknown>);
+      if (event?.type === 'homeLinkChanged' && (event.data as { connected?: boolean } | undefined)?.connected) {
+        for (const link of this.links.values()) if (link.nika.viaHome && !link.online) link.retryNow();
+      }
     });
     for (const nika of this.paired()) this.link(nika);
     this.expireTimer = setInterval(() => void this.grants.expire(), EXPIRE_EVERY_MS);
@@ -486,10 +514,30 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
 
   /** Where a paired NIKA is now: her address by hand, else what the network says, else where she was. */
   private async addressOf(nika: PairedNika): Promise<Address | undefined> {
+    if (nika.viaHome) {
+      const address = await this.throughHome();
+      if (!address) throw new Error('VION Home is not connected');
+      return address;
+    }
     if (nika.manual && nika.host && nika.port) return { host: nika.host, port: nika.port };
     const found = await this.discovery.lookup(nika.id);
     if (found) return { host: found.host, port: found.port };
     return nika.host && nika.port ? { host: nika.host, port: nika.port } : undefined;
+  }
+
+  /**
+   * Where NIKA answers through the VION Home bound to the server by a code (the server's link/home/plugin.ts). The port
+   * is another one after each start of the server, so it is asked for at each connection.
+   */
+  private async throughHome(): Promise<Address | undefined> {
+    const core = this.api.coreManager as unknown as { homeLink?: () => Promise<{ connected?: boolean; nika?: Address }> };
+    try {
+      const link = await core.homeLink?.();
+      return link?.connected ? link.nika : undefined;
+    } catch (error) {
+      this.logger.debug('NIKA: the connected VION Home was not asked for:', error);
+      return undefined;
+    }
   }
 
   /** The network heard a NIKA: one of ours that is not connected may be at a new address. */
@@ -502,7 +550,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
       this.logger.log(`NIKA: ${nikaLabel(nika)} heard on the network at ${where}${this.paired().some((one) => one.id === nika.id) ? '' : ' (not connected)'}`);
     }
     for (const link of this.links.values()) {
-      if (link.online) continue;
+      if (link.online || link.nika.viaHome) continue;
       const found = this.discovery.get(link.nika.id);
       if (found && (found.host !== link.nika.host || found.port !== link.nika.port)) link.retryNow();
     }
@@ -571,7 +619,11 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     if (!this.enabledCommands().includes(command.name)) return { ok: false, error: t.commandOff };
     const checked = checkArgs(command.name, call.args, lang);
     if ('error' in checked) return { ok: false, error: checked.error };
-    if (command.grant) return this.grants.request({ id: nika.id, name: nikaLabel(nika), lang }, command.name, checked.args, call.speaker);
+    if (command.grant) {
+      const ready = await beforeAsking(this.commandHost(), command.name, checked.args, lang);
+      if ('error' in ready) return { ok: false, code: ready.code, error: ready.error };
+      return this.grants.request({ id: nika.id, name: nikaLabel(nika), lang }, command.name, ready.args, call.speaker);
+    }
     return runCommand(this.commandHost(), command.name, checked.args, lang);
   }
 
@@ -585,6 +637,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     const paired = new Map(this.paired().map((nika) => [nika.id, nika]));
     // a NIKA connected now is not offered again; one that lost the link may be connected anew
     const offered = this.discovery.list().filter((nika) => !this.links.get(nika.id)?.online || !paired.has(nika.id));
+    const home = (await this.throughHome()) && ![...this.links.values()].some((link) => link.nika.viaHome && link.online);
     return {
       schema: [
         asField({
@@ -592,9 +645,13 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
           key: 'nika',
           title: 'NIKA',
           description: 'Found on the home network, or by her address when she is not in the list.',
-          enum: [...offered.map((nika) => nika.id), 'address'],
-          enumLabels: { address: 'By address', ...Object.fromEntries(offered.map((nika) => [nika.id, `${nikaLabel(nika)} (${nika.host})`])) },
-          defaultValue: offered[0]?.id ?? 'address',
+          enum: [...offered.map((nika) => nika.id), ...(home ? ['home'] : []), 'address'],
+          enumLabels: {
+            address: 'By address',
+            ...(home ? { home: 'Through VION Home' } : {}),
+            ...Object.fromEntries(offered.map((nika) => [nika.id, `${nikaLabel(nika)} (${nika.host})`])),
+          },
+          defaultValue: offered[0]?.id ?? (home ? 'home' : 'address'),
           required: true,
         }),
         asField({
@@ -611,12 +668,17 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
 
   private async startPairing(choice: string, addressText: string): Promise<FormSubmitResponse> {
     let address: Address;
-    let manual = false;
+    let way: typeof this.pairingWay = {};
     if (choice === 'address') {
       const parsed = parseAddress(addressText);
       if (!parsed) return { toast: { type: 'error', message: this.page().addressNeeded } };
       address = parsed;
-      manual = true;
+      way = { manual: true };
+    } else if (choice === 'home') {
+      const found = await this.throughHome();
+      if (!found) return { toast: { type: 'error', message: this.page().homeAway } };
+      address = found;
+      way = { viaHome: true };
     } else {
       const found = this.discovery.get(choice) ?? (await this.discovery.lookup(choice));
       if (!found) return { toast: { type: 'error', message: this.page().notHeard } };
@@ -629,7 +691,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
     } catch (error) {
       return { toast: { type: 'error', message: `NIKA: ${(error as Error).message}` } };
     }
-    this.pairingManual = manual;
+    this.pairingWay = way;
     return {
       toast: { type: 'info', message: this.page().sayingCode },
       schema: [
@@ -686,7 +748,7 @@ export default class NikaPlugin extends ServicePlugin<StorageValues> implements 
       token: answer.token,
       host: pairing.address.host,
       port: pairing.address.port,
-      ...(this.pairingManual ? { manual: true } : {}),
+      ...this.pairingWay,
       speaks: true,
       pairedAt: Date.now(),
       lang: hello.lang,

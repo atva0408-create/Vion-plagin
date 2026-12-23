@@ -1,3 +1,5 @@
+import type { HomeGrant } from './home.js';
+
 export const IMPORT_ORIGIN = 'homeassistant';
 
 export function importOptions(nativeId: string): { nativeId: string; origin: string } {
@@ -12,6 +14,8 @@ export interface StorageValues {
   token?: string;
   excludeEntities?: string;
   assistantDomains?: string;
+  /** what an admin has given the users who are not admins, by user id (home.ts) */
+  homeAccess?: Record<string, HomeGrant>;
 }
 
 export interface HaStateAttributes {
@@ -37,6 +41,16 @@ export interface HaRegistryEntry {
   area_id?: string | null;
   name?: string | null;
   original_name?: string | null;
+  hidden_by?: string | null;
+  disabled_by?: string | null;
+  entity_category?: string | null;
+}
+
+/** What Home Assistant says of itself; VION Home is known by its own component. */
+export interface HaConfig {
+  location_name?: string;
+  version?: string;
+  components?: string[];
 }
 
 export interface HaArea {
@@ -54,6 +68,8 @@ export interface HaDevice {
 export interface HaPanel {
   component_name: string;
   url_path: string;
+  title?: string | null;
+  require_admin?: boolean;
   config?: { _panel_custom?: { name?: string } } | null;
 }
 
@@ -74,5 +90,8 @@ export interface HaMessage {
   success?: boolean;
   result?: unknown;
   error?: { code: string; message: string };
-  event?: { event_type: 'state_changed'; data: HaStateEvent } | { event_type: 'entity_registry_updated'; data: HaRegistryEvent };
+  event?:
+    | { event_type: 'state_changed'; data: HaStateEvent }
+    | { event_type: 'entity_registry_updated'; data: HaRegistryEvent }
+    | { event_type: 'area_registry_updated' | 'device_registry_updated'; data: unknown };
 }

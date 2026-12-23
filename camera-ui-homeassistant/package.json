@@ -1,8 +1,8 @@
 {
-  "displayName": "Home Assistant",
+  "displayName": "VION Home",
   "name": "@vionvision/camera-ui-homeassistant",
-  "version": "1.1.4",
-  "description": "Импортирует датчики Home Assistant в VION: движение, присутствие, контакты, звонки, дым, протечки и другие становятся датчиками VION, которые могут запускать обнаружение на камерах.",
+  "version": "1.2.0",
+  "description": "Соединяет VION с умным домом VION Home или Home Assistant: экраны с камерами, комнатами, устройствами и сценариями в меню VION, датчики дома как датчики камер, уведомления через дом.",
   "author": "VION (https://vionvision.tech)",
   "main": "./bundle/dist/index.js",
   "type": "module",
@@ -16,7 +16,7 @@
     "prepublishOnly": "node -e \"if(!process.env.SAFE_PUBLISH){console.error('Error: Please use @camera.ui/cli to publish the plugin:\\n  npm run publish:alpha\\n  npm run publish:beta\\n  npm run publish:latest\\n');process.exit(1)}\"",
     "publish:alpha": "npm i --save --force && npm run bundle && cui publish --alpha",
     "publish:beta": "npm i --save --force && npm run bundle && cui publish --beta",
-    "test": "npx --yes tsx spec/assistant.spec.ts && npx --yes tsx spec/notifier.spec.ts && npx --yes tsx spec/controls.spec.ts",
+    "test": "npx --yes tsx spec/assistant.spec.ts && npx --yes tsx spec/notifier.spec.ts && npx --yes tsx spec/controls.spec.ts && npx --yes tsx spec/home.spec.ts",
     "publish:latest": "npm i --save --force && npm run bundle && cui publish --latest",
     "update": "updates -M npm,pypi,go,cargo,docker,make --update ./"
   },
@@ -53,6 +53,7 @@
   "keywords": [
     "vion-plugin",
     "home-assistant",
+    "vion-home",
     "sensors",
     "smart-home"
   ],

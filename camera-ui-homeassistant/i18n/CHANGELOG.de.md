@@ -1,3 +1,12 @@
+## [1.2.0]
+
+- Das Plugin heißt VION Home: Es verbindet VION mit VION Home oder jedem Home Assistant. Adresse, Token, Sensoren und Benachrichtigungen bleiben, wie sie eingestellt waren
+- Die Seite VION Home in VION (in Versionen mit dieser Seite): Seiten aus Kacheln mit den Räumen, Geräten und Szenen des Hauses neben Kameras, Ereignissen und Tür; der Zustand folgt dem Haus, ein Befehl wird mit dem Zustand danach beantwortet
+- Der Reiter Zugriff: Administratoren geben jedem Benutzer das ganze Haus, einzelne Räume oder Geräte frei, zum Ansehen oder zum Schalten; Schlösser, Tore, Sirenen und Alarmanlage werden eigens erlaubt. Ohne Freigabe sieht ein Benutzer kein Gerät
+- Ein abgelehntes Zugriffstoken wird im Protokoll und auf der Seite so genannt; zuvor sah es aus wie ein Haus, das nicht antwortet
+- VION Home selbst öffnet sich in einem Fenster von VION: für Administratoren und alle, denen sie es auf dem Reiter Zugriff erlauben (in VION-Versionen, die dieses Fenster haben)
+- Ein VION Home, das per Code mit VION verbunden ist, meldet sich selbst an: im selben Netz direkt, von einem anderen Ort über VION Cloud. Adresse und Token sind nicht einzugeben; eine in den Einstellungen eingetragene Adresse geht vor
+
 ## [1.1.4]
 
 - Ein Schloss, das der VION-Assistent auf «locked» stellen soll, wird verriegelt: jeder Wert außer der Zahl 0 entriegelte es, und der Assistent nennt die Zustände locked und unlocked. Schloss, Garagentor und Alarmanlage nehmen die Nummern ihrer Zustände und die Namen, die VION zeigt (locked, unlocked; open, closed; armed_home, armed_away, armed_night, disarmed); Schalter, Licht und Sirene nehmen on und off, und «off» schaltet sie nicht mehr ein. Jeder andere Wert wird abgelehnt

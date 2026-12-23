@@ -3,7 +3,7 @@ import { PluginInterface, PluginRole, SensorType } from '@camera.ui/sdk';
 import type { PluginContract } from '@camera.ui/sdk';
 
 export const contract: PluginContract = {
-  name: 'Home Assistant',
+  name: 'VION Home',
   role: PluginRole.SensorProvider,
   provides: [
     SensorType.Motion,

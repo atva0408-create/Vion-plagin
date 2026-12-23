@@ -7,12 +7,14 @@
  * Screen time is VOICE's: the commands call VOICE's own assistant tools, with the same checks as its page and chat.
  */
 import { CARE_COMMANDS, careArgs, careSummary, isCareCommand, runCare } from './care.js';
+import { RECORDER_COMMANDS, checkRecorder, isRecorderCommand, recorderArgs, recorderSummary, runRecorder } from './recorder.js';
 import { VISIT_COMMANDS, isVisitCommand, runVisits, visitArgs } from './visits.js';
 import { str } from './protocol.js';
 import { texts } from './texts.js';
 
 import type { AssistantToolContext, AssistantToolResult } from '@camera.ui/sdk';
 import type { CarePort } from './care.js';
+import type { RecorderPort } from './recorder.js';
 import type { VisitsPort } from './visits.js';
 import type { CallResult } from './link.js';
 import type { Lang } from './texts.js';
@@ -24,6 +26,10 @@ export interface CommandSpec {
   parameters: { type: 'object'; properties: Record<string, unknown>; required?: string[]; additionalProperties?: false };
   /** gives something (time): a parent allows it first unless the setting says otherwise */
   grant: boolean;
+  /** off until the administrator ticks it, in a new installation too: it changes something in the home */
+  optIn?: true;
+  /** a grant that is asked of a person even when the setting gives the others at once */
+  always?: true;
 }
 
 const CHILD = { type: 'string', description: 'The name of the child as VION knows it (screen_time_status lists them).' };
@@ -86,9 +92,13 @@ export const COMMANDS: CommandSpec[] = [
   },
   ...CARE_COMMANDS,
   ...VISIT_COMMANDS,
+  ...RECORDER_COMMANDS,
 ];
 
 export const COMMAND_NAMES = COMMANDS.map((command) => command.name);
+
+/** What NIKA may ask before anybody chose: all but what waits for the administrator's tick. */
+export const DEFAULT_COMMANDS = COMMANDS.filter((command) => !command.optIn).map((command) => command.name);
 
 export function commandOf(name: string): CommandSpec | undefined {
   return COMMANDS.find((command) => command.name === name);
@@ -105,6 +115,10 @@ export interface CommandHost {
   care?: CarePort;
   /** the intercom's visits (visits.ts); none on a host without them */
   visits?: () => Promise<VisitsPort | undefined>;
+  /** the recorder of VION (recorder.ts); none on a host without it */
+  recorder?: RecorderPort;
+  /** the home's time zone, as NIKA said it */
+  timezone?: string;
   now?: () => number;
 }
 
@@ -116,6 +130,7 @@ function text(value: unknown): string | undefined {
 export function checkArgs(name: string, args: Record<string, unknown>, lang: Lang): { args: Record<string, unknown> } | { error: string } {
   if (isCareCommand(name)) return careArgs(name, args, lang);
   if (isVisitCommand(name)) return visitArgs(name, args, lang);
+  if (isRecorderCommand(name)) return recorderArgs(name, args, lang);
   const t = texts(lang);
   const child = text(args.child);
   switch (name) {
@@ -151,6 +166,7 @@ export function checkArgs(name: string, args: Record<string, unknown>, lang: Lan
 /** What a granting command gives, in a few words, for NIKA to say and a parent to read. */
 export function summaryOf(name: string, args: Record<string, unknown>, lang: Lang): string {
   if (isCareCommand(name)) return careSummary(name, args, lang);
+  if (isRecorderCommand(name)) return recorderSummary(name, args, lang);
   const t = texts(lang);
   const child = str(args.child);
   if (name === 'screen_time_extend') {
@@ -180,10 +196,21 @@ async function voiceTool(host: CommandHost, tool: string, input: Record<string, 
   return voice.callAssistantTool(tool, input, CONTEXT(lang));
 }
 
+/** The arguments a person is asked to allow: what VION itself can tell to be impossible is refused before anybody is asked. */
+export async function beforeAsking(
+  host: CommandHost,
+  name: string,
+  args: Record<string, unknown>,
+  lang: Lang,
+): Promise<{ args: Record<string, unknown> } | { error: string; code: string }> {
+  return isRecorderCommand(name) ? checkRecorder(host.recorder, name, args, lang) : { args };
+}
+
 /** Runs a command whose arguments checkArgs passed. */
 export async function runCommand(host: CommandHost, name: string, args: Record<string, unknown>, lang: Lang): Promise<CallResult> {
   if (isCareCommand(name)) return runCare(host.care, name, args, lang);
   if (isVisitCommand(name)) return runVisits(await host.visits?.(), name, args, lang);
+  if (isRecorderCommand(name)) return runRecorder(host.recorder, name, args, lang, host.timezone);
   const t = texts(lang);
   const call = async (tool: string, input: Record<string, unknown>): Promise<AssistantToolResult | CallResult> => {
     const answer = await voiceTool(host, tool, input, lang);

@@ -5,6 +5,7 @@
 // arguments; VOICE missing), «until 23:00» in the home's time zone, a restart keeping it all, she forgetting this VION,
 // and disconnecting. Care: its commands answered by the core, the changing ones asked of a parent, a server from
 // before care, what a care task came to know sent on to her (and to one that just connected), an alarm not said twice.
+// Through the VION Home bound by a code: chosen, connected, found at a new port when the home is back.
 // Run: npx tsx spec/plugin.spec.ts
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -23,6 +24,7 @@ import type { AssistantToolResult, JsonSchema, Notification } from '@camera.ui/s
 import type { MdnsPacket, MulticastDns } from 'multicast-dns';
 import type { FakeNikaOptions } from './fake-nika.js';
 import type { CareAnswer, CareRequest } from '../src/care.js';
+import type { RecorderAnswer, RecorderRequest } from '../src/recorder.js';
 import { COMMAND_NAMES } from '../src/commands.js';
 import type { VoicePort } from '../src/commands.js';
 import type { Message } from '../src/protocol.js';
@@ -76,6 +78,24 @@ function fakeCare() {
   return { port, asked, listeners, task, emit: (data: Record<string, unknown>) => listeners.forEach((listener) => listener({ type: 'careChanged', data })) };
 }
 
+/** The recorder of the core (nika/recorder.ts of the server): keeps what was asked. */
+function fakeRecorder() {
+  const asked: RecorderRequest[] = [];
+  const port = async (request: RecorderRequest): Promise<RecorderAnswer> => {
+    if (request.check) {
+      const { automation, camera } = request.args ?? {};
+      if (automation === 'полёт') return { ok: false, code: 'not_found', message: 'Какая автоматизация «полёт», непонятно. Есть: Полив.' };
+      return { ok: true, data: { args: { ...request.args, ...(camera === 'дворе' ? { camera: 'Двор' } : {}) } } };
+    }
+    asked.push(request);
+    if (request.action === 'ask') return { ok: true, data: { answer: 'Никого.' }, text: 'Никого.' };
+    if (request.action === 'guard_off') return { ok: true, data: { mode: 'off' }, text: 'Охрана снята.' };
+    if (request.action === 'record') return { ok: false, code: 'not_found', message: 'Какая камера «гараж», непонятно. Есть: Двор.' };
+    return { ok: true, data: {}, text: 'Готово.' };
+  };
+  return { port, asked };
+}
+
 class TestPlugin extends NikaPlugin {
   voicePort?: VoicePort;
   protected createDiscovery(): Discovery {
@@ -108,12 +128,15 @@ function host(values: Record<string, unknown> = {}) {
   const published: Notification[] = [];
   const voice = fakeVoice();
   const care = fakeCare();
+  const recorder = fakeRecorder();
   const api = {
     on: () => api,
     notificationManager: { publish: async (n: Notification) => void published.push(n) },
     coreManager: {
       connectToPlugin: async () => undefined,
       care: care.port as typeof care.port | undefined,
+      homeLink: undefined as (() => Promise<Record<string, unknown>>) | undefined,
+      recorder: recorder.port as typeof recorder.port | undefined,
       onEvent: {
         subscribe(next: (event: { type?: string; data?: unknown }) => void) {
           care.listeners.add(next);
@@ -124,7 +147,7 @@ function host(values: Record<string, unknown> = {}) {
   };
   const plugin = new TestPlugin(logger as never, api as never, storage as never);
   plugin.voicePort = voice.port;
-  return { plugin, values, lines, published, voice, care, core: api.coreManager };
+  return { plugin, values, lines, published, voice, care, recorder, core: api.coreManager };
 }
 
 const field = (plugin: NikaPlugin, key: string) => plugin.storageSchema.find((schema) => schema.key === key) as JsonSchema & Record<string, any>;
@@ -221,6 +244,10 @@ assert.match(await field(plugin, 'status').onGet(), /ещё не подключ�
       ['door_visits', false],
       ['door_visit', false],
       ['door_clip', false],
+      // what changes something in the recorder is not offered until the administrator ticks it
+      ['recorder_ask', false],
+      ['recorder_guard', false],
+      ['recorder_automations', false],
     ],
   );
   assert.match(await field(plugin, 'status').onGet(), /Подключены:\n• Ника — Детская: на связи с/);
@@ -496,6 +523,9 @@ const deviceId = `nika:${nika.id}`;
     'door_visits',
     'door_visit',
     'door_clip',
+    'recorder_ask',
+    'recorder_guard',
+    'recorder_automations',
   ]);
   assert.ok(lines.some((line) => line.includes('new commands') && line.includes('door_visits')), 'said in the log');
   assert.deepEqual(values._commandsKnown, COMMAND_NAMES);
@@ -551,6 +581,90 @@ const deviceId = `nika:${nika.id}`;
   assert.ok(thirdLines.some((line) => /no longer knows this VION/.test(line)));
   third.stop();
   await forgetful.close();
+}
+
+// ---- the recorder: read at once; what changes something only when it is ticked, the guard off only by a person
+{
+  const token = 'd'.repeat(64);
+  const voiceOf = new FakeNika({ id: 'nika-rec', tokens: new Map([['v4', token]]) });
+  await voiceOf.listen();
+  const {
+    plugin: fifth,
+    values: values4,
+    published: told,
+    recorder,
+    core,
+  } = host({
+    _vionId: 'v4',
+    _paired: [{ id: 'nika-rec', name: 'Ника', room: 'Кухня', token, host: '127.0.0.1', port: voiceOf.port, manual: true, speaks: true, pairedAt: 1 }],
+  });
+  await fifth.start();
+  await until(() => voiceOf.online, 'the link');
+
+  const answer = await call(voiceOf, 'recorder_ask', { question: ' Кто приходил? ' });
+  assert.deepEqual([answer.ok, answer.text], [true, 'Никого.']);
+  assert.deepEqual(recorder.asked, [{ action: 'ask', args: { question: 'Кто приходил?' }, language: 'ru', timezone: 'Europe/Moscow' }]);
+  assert.equal((await call(voiceOf, 'recorder_ask', {})).error, 'Нужен вопрос.');
+
+  // not ticked: she cannot, not even with a parent's word
+  for (const name of ['recorder_guard_on', 'recorder_guard_off', 'recorder_record', 'recorder_quiet', 'recorder_run'])
+    assert.equal((await call(voiceOf, name, { camera: 'Двор', automation: 'Полив' })).error, 'Эта команда выключена для NIKA в VION.', name);
+  assert.equal(recorder.asked.length, 1);
+
+  values4.commands = ['recorder_guard_on', 'recorder_guard_off', 'recorder_record', 'recorder_quiet', 'recorder_run'];
+  assert.equal((await call(voiceOf, 'recorder_guard_on', { mode: 'night' })).ok, true);
+  const record = await call(voiceOf, 'recorder_record', { camera: 'гараж', minutes: 10 });
+  assert.deepEqual([record.ok, record.code, record.error], [false, 'not_found', 'Какая камера «гараж», непонятно. Есть: Двор.']);
+  assert.equal((await call(voiceOf, 'recorder_record', { camera: 'Двор', minutes: 999 })).error, 'Время от 1 до 120 минут.');
+  assert.deepEqual(recorder.asked.slice(1).map(({ action, args }) => [action, args]), [
+    ['guard_on', { mode: 'night' }],
+    ['record', { camera: 'гараж', minutes: 10 }],
+  ]);
+
+  // «direct» gives the others at once; the guard still goes off by a person only
+  values4.grants = 'direct';
+  const quiet = await call(voiceOf, 'recorder_quiet', { minutes: 30 });
+  assert.deepEqual([quiet.ok, quiet.pending], [true, undefined]);
+  const before = recorder.asked.length;
+  const off = await call(voiceOf, 'recorder_guard_off', {}, 'Незнакомец');
+  assert.deepEqual([off.ok, off.pending], [true, true]);
+  assert.equal(recorder.asked.length, before, 'the guard is still on');
+  assert.match(told.at(-1)?.body ?? '', /просит Незнакомец\): снять дом с охраны\. Ответьте в VION/);
+  await click(fifth, 'answer', { request: fifth.grantsOf.pending[0].id, decision: 'refuse' });
+  assert.equal(recorder.asked.length, before, 'refused: still on');
+  await call(voiceOf, 'recorder_guard_off', {});
+  await click(fifth, 'answer', { request: fifth.grantsOf.pending[0].id, decision: 'allow' });
+  assert.deepEqual(recorder.asked.slice(before).map(({ action }) => action), ['guard_off']);
+  await until(() => decided(voiceOf).length === 2, 'the decisions');
+  assert.deepEqual(decided(voiceOf).map(({ approved, text }) => [approved, text]), [
+    [false, 'Не разрешили: снять дом с охраны.'],
+    [true, 'Разрешили: снять дом с охраны.'],
+  ]);
+
+  // what a person reads before they allow it says it whole
+  values4.grants = 'confirm';
+  for (const [name, args, said] of [
+    ['recorder_quiet', { camera: 'дворе', minutes: 120 }, 'выключить уведомления камеры «Двор», время: 120 минут'],
+    ['recorder_quiet', { on: true }, 'включить уведомления всех камер'],
+    ['recorder_run', { automation: 'Полив' }, 'запустить автоматизацию «Полив»'],
+  ] as const) {
+    await call(voiceOf, name, args);
+    assert.ok(told.at(-1)?.body?.includes(said), `${told.at(-1)?.body} says ${said}`);
+  }
+  // nobody is asked to allow what VION does not have
+  const [asks, waiting] = [told.length, fifth.grantsOf.pending.length];
+  const none = await call(voiceOf, 'recorder_run', { automation: 'полёт' });
+  assert.deepEqual([none.ok, none.pending, none.code, none.error], [false, undefined, 'not_found', 'Какая автоматизация «полёт», непонятно. Есть: Полив.']);
+  assert.deepEqual([told.length, fifth.grantsOf.pending.length], [asks, waiting]);
+
+  // a server from before the recorder's commands
+  core.recorder = undefined;
+  assert.deepEqual([(await call(voiceOf, 'recorder_guard_off', {})).code, told.length], ['unavailable', asks]);
+  const old = await call(voiceOf, 'recorder_guard_on', {});
+  assert.deepEqual([old.ok, old.code], [false, 'unavailable']);
+  assert.match(String(old.error), /его нужно обновить/);
+  fifth.stop();
+  await voiceOf.close();
 }
 
 // ---- care: read and looked at once; made and deleted only with a parent; a server from before care; the events
@@ -642,6 +756,44 @@ const deviceId = `nika:${nika.id}`;
   fourth.stop();
   assert.equal(care.listeners.size, 0);
   await carer.close();
+}
+
+// ---- in the VION Home bound to the server by a code: another network, her address is a port on the server that changes
+{
+  const far = new FakeNika({ id: 'nika-far' });
+  await far.listen();
+  const { plugin: fifth, values: kept, core, care } = host();
+  const tellLink = (connected: boolean) => care.listeners.forEach((listener) => listener({ type: 'homeLinkChanged', data: { connected } }));
+  let link: Record<string, unknown> = { bound: false };
+  core.homeLink = async () => link;
+  await fifth.start();
+  assert.deepEqual((await click(fifth, 'connect'))?.schema?.[0]?.enum, ['address'], 'no home is bound');
+  link = { bound: true, connected: true };
+  assert.deepEqual((await click(fifth, 'connect'))?.schema?.[0]?.enum, ['address'], 'a home without NIKA');
+  link = { bound: true, connected: true, nika: { host: '127.0.0.1', port: far.port } };
+  const form = await click(fifth, 'connect');
+  assert.deepEqual([form?.schema?.[0]?.enum, form?.schema?.[0]?.defaultValue], [['home', 'address'], 'home']);
+  assert.equal((await click(fifth, 'connect', { nika: 'home' }))?.schema?.[0]?.key, 'code');
+  assert.equal((await click(fifth, 'connect', { code: far.code }))?.toast?.type, 'success');
+  await until(() => far.online, 'the link through the home');
+  assert.match(await field(fifth, 'status').onGet(), /через VION Home/);
+  assert.equal((kept._paired as { viaHome?: boolean }[])[0].viaHome, true);
+
+  // the home left and came back, the server gave it another port: she is found there at once
+  const { port } = far;
+  link = { ...link, connected: false };
+  await far.close();
+  await until(() => !far.online, 'the link gone');
+  assert.equal((await click(fifth, 'connect', { nika: 'home' }))?.toast?.type, 'error', 'said, not tried');
+  const moved = new FakeNika({ id: 'nika-far', tokens: far.tokens });
+  await moved.listen();
+  assert.notEqual(moved.port, port);
+  await sleep(200);
+  link = { bound: true, connected: true, nika: { host: '127.0.0.1', port: moved.port } };
+  tellLink(true);
+  await until(() => moved.online, 'her at the new port', 1_500);
+  fifth.stop();
+  await moved.close();
 }
 
 assert.ok(!lines.some((line) => line.includes(String(values._vionId)) && /[0-9a-f]{64}/.test(line)), 'no token in a log line');

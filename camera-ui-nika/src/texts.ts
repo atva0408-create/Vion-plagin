@@ -46,6 +46,16 @@ interface Texts {
   timeFormat: string;
   limitRange: string;
   variantChoice: string;
+  /** the recorder (recorder.ts) */
+  recorderOld: string;
+  questionRequired: string;
+  cameraRequired: string;
+  automationRequired: string;
+  upToMinutes(max: number): string;
+  guardOff: string;
+  runAutomation(name: string): string;
+  quiet(camera: string, minutes: number): string;
+  loud(camera: string): string;
   /** her model or her voice was asked while no NIKA that serves them is connected */
   modelOffline: string;
 }
@@ -95,6 +105,15 @@ const RU: Texts = {
   timeFormat: 'Время — в формате ISO 8601 со смещением, например 2026-12-05T15:00:00+03:00.',
   limitRange: 'Визитов — от 1 до 50.',
   variantChoice: 'Вариант файла — full или small.',
+  recorderOld: 'Этот сервер VION ещё не принимает команды регистратору: его нужно обновить.',
+  questionRequired: 'Нужен вопрос.',
+  cameraRequired: 'Нужна камера.',
+  automationRequired: 'Нужно название автоматизации.',
+  upToMinutes: (max) => `Время от 1 до ${ruMinutes(max)}.`,
+  guardOff: 'снять дом с охраны',
+  runAutomation: (name) => `запустить автоматизацию «${name}»`,
+  quiet: (camera, minutes) => `выключить уведомления ${camera ? `камеры «${camera}»` : 'всех камер'}, время: ${ruMinutes(minutes)}`,
+  loud: (camera) => `включить уведомления ${camera ? `камеры «${camera}»` : 'всех камер'}`,
   modelOffline: 'НИКА не подключена или не отдаёт свою модель и голос: VION говорит сам.',
 };
 
@@ -135,6 +154,15 @@ const EN: Texts = {
   timeFormat: 'A time as ISO 8601 with an offset, e.g. 2026-12-05T15:00:00+03:00.',
   limitRange: 'From 1 to 50 visits.',
   variantChoice: 'The file is full or small.',
+  recorderOld: 'This VION server does not take commands for the recorder yet: it has to be updated.',
+  questionRequired: 'A question is needed.',
+  cameraRequired: 'A camera is needed.',
+  automationRequired: 'The name of an automation is needed.',
+  upToMinutes: (max) => `The time is from 1 to ${max} minutes.`,
+  guardOff: 'take the home off guard',
+  runAutomation: (name) => `run the automation «${name}»`,
+  quiet: (camera, minutes) => `turn off the notifications of ${camera ? `the camera «${camera}»` : 'all cameras'} for ${minutes} minute${minutes === 1 ? '' : 's'}`,
+  loud: (camera) => `turn on the notifications of ${camera ? `the camera «${camera}»` : 'all cameras'}`,
   modelOffline: 'NIKA is not connected or gives no model and voice: VION speaks itself.',
 };
 
@@ -175,6 +203,16 @@ const DE: Texts = {
   timeFormat: 'Eine Zeit im Format ISO 8601 mit Versatz, z. B. 2026-12-05T15:00:00+03:00.',
   limitRange: 'Von 1 bis 50 Besuche.',
   variantChoice: 'Die Datei ist full oder small.',
+  recorderOld: 'Dieser VION-Server nimmt noch keine Befehle für den Rekorder an: Er muss aktualisiert werden.',
+  questionRequired: 'Eine Frage fehlt.',
+  cameraRequired: 'Eine Kamera fehlt.',
+  automationRequired: 'Der Name einer Automatisierung fehlt.',
+  upToMinutes: (max) => `Die Zeit reicht von 1 bis ${max} Minuten.`,
+  guardOff: 'die Überwachung des Hauses ausschalten',
+  runAutomation: (name) => `die Automatisierung «${name}» starten`,
+  quiet: (camera, minutes) =>
+    `die Benachrichtigungen ${camera ? `der Kamera «${camera}»` : 'aller Kameras'} für ${minutes} Minute${minutes === 1 ? '' : 'n'} ausschalten`,
+  loud: (camera) => `die Benachrichtigungen ${camera ? `der Kamera «${camera}»` : 'aller Kameras'} einschalten`,
   modelOffline: 'NIKA ist nicht verbunden oder gibt kein Modell und keine Stimme: VION spricht selbst.',
 };
 

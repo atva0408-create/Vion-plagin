@@ -41,6 +41,8 @@ export interface PairedNika {
   host?: string;
   port?: number;
   manual?: boolean;
+  /** reached through the VION Home bound to the server by a code, wherever that home is */
+  viaHome?: boolean;
   /** NIKA says the notifications of VION (Settings → Notifications switches it) */
   speaks: boolean;
   /** the name given in Settings → Notifications, over what she calls herself */

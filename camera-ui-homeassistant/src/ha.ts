@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 
 import type { LoggerService } from '@camera.ui/sdk';
-import type { HaArea, HaDevice, HaMessage, HaPanel, HaRegistryEntry, HaRegistryEvent, HaState } from './types.js';
+import type { HaArea, HaConfig, HaDevice, HaMessage, HaPanel, HaRegistryEntry, HaRegistryEvent, HaState } from './types.js';
 
 const PING_INTERVAL_MS = 30_000;
 const PONG_TIMEOUT_MS = 10_000;
@@ -17,12 +17,15 @@ export interface HaClientOptions {
 export interface HaConnectionTarget {
   apiUrl: string;
   wsUrl: string;
-  token: string;
+  /** a key kept in the settings, or one asked for each time (VION Home bound by a code gives short ones) */
+  token: string | (() => Promise<string>);
 }
 
 export interface HaClientEvents {
   onStateChanged: (entityId: string, state: HaState | null) => void;
   onRegistryUpdated: (event: HaRegistryEvent) => void;
+  /** a room was made, renamed or a device moved to another one */
+  onPlacesUpdated?: () => void;
   onConnected: () => void;
   onDisconnected: () => void;
 }
@@ -49,6 +52,11 @@ export function resolveTarget(options: HaClientOptions): HaConnectionTarget | un
   return undefined;
 }
 
+/** VION Home bound by a code: the server holds the connection and the key (its link/home). */
+export function linkTarget(url: string, token: () => Promise<string>): HaConnectionTarget {
+  return { apiUrl: `${url}/api`, wsUrl: `${url.replace(/^http/, 'ws')}/api/websocket`, token };
+}
+
 export class HaClient {
   private ws?: WebSocket;
   private authenticated = false;
@@ -60,6 +68,8 @@ export class HaClient {
   private messageId = 1;
   private stopped = false;
   private failureLogged = false;
+  /** why there is no connection: the page says it, a log line alone left the owner guessing */
+  problem?: 'token' | 'network';
 
   constructor(
     private readonly target: HaConnectionTarget,
@@ -88,6 +98,10 @@ export class HaClient {
     return this.command<HaDevice[]>('config/device_registry/list');
   }
 
+  public async fetchConfig(): Promise<HaConfig> {
+    return this.command<HaConfig>('get_config');
+  }
+
   public async fetchPanels(): Promise<Record<string, HaPanel>> {
     return this.command<Record<string, HaPanel>>('get_panels');
   }
@@ -107,6 +121,19 @@ export class HaClient {
   public connect(): void {
     this.stopped = false;
     this.openSocket();
+  }
+
+  /** The home is there again: try now instead of after the pause. */
+  public retryNow(): void {
+    if (this.stopped || !this.reconnectTimer) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    this.reconnectDelay = RECONNECT_MIN_MS;
+    this.openSocket();
+  }
+
+  private async key(): Promise<string> {
+    return typeof this.target.token === 'string' ? this.target.token : this.target.token();
   }
 
   public stop(): void {
@@ -161,10 +188,11 @@ export class HaClient {
   }
 
   private async request(path: string, body?: unknown): Promise<Response> {
+    const key = await this.key();
     const response = await fetch(`${this.target.apiUrl}${path}`, {
       method: body ? 'POST' : 'GET',
       headers: {
-        Authorization: `Bearer ${this.target.token}`,
+        Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -190,25 +218,43 @@ export class HaClient {
       }
 
       if (message.type === 'auth_required') {
-        ws.send(JSON.stringify({ type: 'auth', access_token: this.target.token }));
+        this.key().then(
+          (access_token) => {
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'auth', access_token }));
+          },
+          (error: Error) => {
+            this.logger.debug(`VION Home gave no key: ${error.message}`);
+            ws.close();
+          },
+        );
         return;
       }
       if (message.type === 'auth_invalid') {
+        if (typeof this.target.token !== 'string') {
+          // a key just given and not taken: the next one is asked for after the pause, nobody has to enter anything
+          this.logger.warn('VION Home did not take the key it gave');
+          ws.close();
+          return;
+        }
         if (this.target.apiUrl.startsWith('http://supervisor')) {
           this.logger.error('Home Assistant rejected the supervisor token. Update the VION add-on, older versions lack the Home Assistant API permission.');
         } else {
           this.logger.error('Home Assistant rejected the access token');
         }
         this.stop();
+        this.problem = 'token';
         return;
       }
       if (message.type === 'auth_ok') {
         this.authenticated = true;
+        this.problem = undefined;
         this.reconnectDelay = RECONNECT_MIN_MS;
         this.failureLogged = false;
         this.logger.log(`Connected to Home Assistant (${this.target.apiUrl.replace(/\/api$/, '')})`);
         ws.send(JSON.stringify({ id: this.messageId++, type: 'subscribe_events', event_type: 'state_changed' }));
-        ws.send(JSON.stringify({ id: this.messageId++, type: 'subscribe_events', event_type: 'entity_registry_updated' }));
+        for (const event_type of ['entity_registry_updated', 'area_registry_updated', 'device_registry_updated']) {
+          ws.send(JSON.stringify({ id: this.messageId++, type: 'subscribe_events', event_type }));
+        }
         this.startPing(ws);
         this.events.onConnected();
         return;
@@ -229,11 +275,14 @@ export class HaClient {
           this.events.onStateChanged(message.event.data.entity_id, message.event.data.new_state);
         } else if (message.event.event_type === 'entity_registry_updated') {
           this.events.onRegistryUpdated(message.event.data);
+        } else {
+          this.events.onPlacesUpdated?.();
         }
       }
     });
 
     ws.on('error', (error: Error) => {
+      this.problem = 'network';
       // one visible line per down-phase, the reconnect loop stays on debug
       if (!this.failureLogged) {
         this.failureLogged = true;
@@ -246,6 +295,7 @@ export class HaClient {
     ws.on('close', () => {
       const wasConnected = this.authenticated;
       this.authenticated = false;
+      if (!this.stopped) this.problem = 'network';
       this.clearTimers();
       this.rejectPending(new Error('Home Assistant websocket closed'));
       if (this.ws === ws) this.ws = undefined;

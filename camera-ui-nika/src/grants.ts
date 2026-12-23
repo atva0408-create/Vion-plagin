@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Severity } from '@camera.ui/sdk';
 
-import { summaryOf } from './commands.js';
+import { commandOf, summaryOf } from './commands.js';
 import { texts } from './texts.js';
 
 import type { Notification } from '@camera.ui/sdk';
@@ -86,7 +86,7 @@ export class Grants {
     const t = texts(nika.lang);
     const summary = summaryOf(command, args, nika.lang);
     const base = { nika: nika.name, summary, ...(speaker ? { speaker } : {}) };
-    if (this.host.mode() === 'direct') {
+    if (this.host.mode() === 'direct' && !commandOf(command)?.always) {
       const result = await this.host.run(command, args, nika.lang);
       await this.note({ ...base, outcome: result.ok ? 'done' : 'failed', ...(result.ok ? {} : { detail: result.error }) });
       if (result.ok) {

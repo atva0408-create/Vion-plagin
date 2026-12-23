@@ -1,3 +1,11 @@
+## [0.5.0]
+
+- NIKA can ask the recorder: what the cameras saw, who came and when, whether everything records («кто подходил к калитке после обеда?»). VION looks into its cameras and archive with its own assistant and answers in one to three sentences; it only reads. She also knows whether the guard is on and which automations there are
+- NIKA can turn the guard on, record a camera for some minutes, turn the notifications off for a time and run an automation. Each of these is off until the administrator ticks it in «What NIKA may ask VION»
+- The guard goes off only after an answer in VION, whatever «Permissions asked by voice» says. Quiet notifications and automations wait for it as more screen time does
+- NIKA is reached through the VION Home bound to VION by a code: «Connect NIKA → Through VION Home». She may then live in another place than VION, her address is not needed
+- Needs a VION server with the recorder's commands; an older one says that it has to be updated
+
 ## [0.4.2]
 
 - NIKA no longer says the intercom's ring notice («Звонок: Вызывная панель. Незнакомый посетитель») when she is connected: the door event `ring` reached her and she announces the ring herself, so two phrases sounded in a row. A NIKA that is not connected tells VION so, and VION sends the notice another way. The intercom's other notices (a panel offline, a call answered by the agent) she says as before

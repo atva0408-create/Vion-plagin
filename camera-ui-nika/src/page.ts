@@ -33,6 +33,9 @@ interface PageTexts {
   unpaired(name: string): string;
   addressNeeded: string;
   notHeard: string;
+  /** NIKA through the VION Home bound by a code: the home is away; and what stands for her address */
+  homeAway: string;
+  throughHome: string;
   sayingCode: string;
   pairingOver: string;
   noneConnected: string;
@@ -78,6 +81,8 @@ const RU: PageTexts = {
   unpaired: (name) => `${name} отключена.`,
   addressNeeded: 'Укажите адрес NIKA, например 192.168.1.50',
   notHeard: 'Эта NIKA больше не слышна в сети. Она включена?',
+  homeAway: 'VION Home сейчас не на связи: проверьте его в «Плагины → VION Home → Связь»',
+  throughHome: 'через VION Home',
   sayingCode: 'NIKA произносит код',
   pairingOver: 'Подключение закончилось: начните заново',
   noneConnected: 'Ни одна NIKA не подключена',
@@ -122,6 +127,8 @@ const EN: PageTexts = {
   unpaired: (name) => `${name} is disconnected.`,
   addressNeeded: 'Give the address of NIKA, for example 192.168.1.50',
   notHeard: 'This NIKA is no longer heard on the network. Is she on?',
+  homeAway: 'VION Home is not connected now: see Plugins → VION Home → Connection',
+  throughHome: 'through VION Home',
   sayingCode: 'NIKA is saying the code aloud',
   pairingOver: 'The connecting has ended: start it again',
   noneConnected: 'No NIKA is connected',
@@ -166,6 +173,8 @@ const DE: PageTexts = {
   unpaired: (name) => `${name} ist getrennt.`,
   addressNeeded: 'Geben Sie die Adresse von NIKA an, zum Beispiel 192.168.1.50',
   notHeard: 'Diese NIKA ist im Netz nicht mehr zu hören. Ist sie an?',
+  homeAway: 'VION Home ist gerade nicht verbunden: siehe Plugins → VION Home → Verbindung',
+  throughHome: 'über VION Home',
   sayingCode: 'NIKA sagt den Code',
   pairingOver: 'Das Verbinden ist beendet: neu starten',
   noneConnected: 'Keine NIKA ist verbunden',
@@ -204,7 +213,7 @@ export function statusText(lang: Lang, links: LinkView[], found: FoundNika[], ti
   if (links.length) {
     lines.push(t.paired);
     for (const link of links) {
-      const where = link.nika.host ? `${link.nika.host}:${link.nika.port}` : '';
+      const where = link.nika.viaHome ? t.throughHome : link.nika.host ? `${link.nika.host}:${link.nika.port}` : '';
       const state =
         link.state === 'online'
           ? t.online(clock(link.since ?? Date.now(), timeZone), where)

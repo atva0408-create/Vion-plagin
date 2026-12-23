@@ -1,3 +1,11 @@
+## [0.5.0]
+
+- NIKA beantwortet Fragen zu Kameras und Archiv: „Wer war heute Nachmittag am Gartentor?“ VION sieht selbst in den Aufnahmen nach und antwortet kurz. NIKA weiß auch, ob die Überwachung an ist und welche Automatisierungen es gibt.
+- NIKA kann die Überwachung einschalten, eine Kamera aufnehmen, Benachrichtigungen zeitweise ausschalten und eine Automatisierung starten. Jeder dieser Befehle ist aus, bis der Administrator ihn ankreuzt.
+- Die Überwachung geht nur nach einer Bestätigung in VION aus, bei jeder Einstellung. Benachrichtigungen und Automatisierungen werden wie Bildschirmzeit bestätigt.
+- NIKA ist über das per Code verbundene VION Home erreichbar: „NIKA verbinden → Über VION Home“. Ihre Adresse wird nicht gebraucht, und sie darf in einem anderen Netz als VION sein.
+- Dafür braucht es einen aktuellen VION-Server. Ein älterer sagt, dass er aktualisiert werden muss.
+
 ## [0.4.2]
 
 - NIKA kündigt jeden Türruf nur einmal an. Ist sie nicht verbunden, kommt die Meldung über einen anderen Kanal.

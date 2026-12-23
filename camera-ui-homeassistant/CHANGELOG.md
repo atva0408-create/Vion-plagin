@@ -1,3 +1,12 @@
+## [1.2.0]
+
+- The plugin is called VION Home: it connects VION with VION Home or any Home Assistant. Address, token, sensors and notifications stay as they were set
+- The page VION Home of VION (in versions that have it): screens of tiles with the rooms, devices and scenes of the home next to the cameras, the events and the door; the state follows the home, a command is answered with the state after it
+- The tab Access: administrators open to each user the whole home, some rooms or single devices, to look at or to switch; locks, gates, sirens and the alarm panel are allowed separately. Without a grant a user sees no device
+- A refused access token is named as such in the log and on the page; before, it read like a home that does not answer
+- VION Home itself opens in a window of VION, for administrators and for whom they allow it on the tab Access (in versions of VION that have the window)
+- A VION Home bound to VION by a code connects by itself, in the same network or through VION Cloud from another place: no address and no token to enter. An address entered in the settings still comes first
+
 ## [1.1.4]
 
 - A lock asked to be «locked» by the VION assistant is locked: any value but the number 0 unlocked it, and the assistant names the states locked and unlocked. A lock, a garage door and an alarm panel take the numbers of their states and the names VION shows (locked, unlocked; open, closed; armed_home, armed_away, armed_night, disarmed); a switch, a light and a siren take on and off, and «off» no longer turns them on. Any other value is refused
