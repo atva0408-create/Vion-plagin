@@ -3,6 +3,11 @@
   "Check the address, account, port and channel.": "Adresse, Zugangsdaten, Port und Kanal prüfen.",
   "A check is in progress. Try again shortly.": "Eine Prüfung läuft. Gleich erneut versuchen.",
   "Sign-in failed. Check the account and password in the vendor app.": "Anmeldung fehlgeschlagen. Zugangsdaten in der Hersteller-App prüfen.",
+  "Choose the country of the Hik-Connect account.": "Wählen Sie das Land des Hik-Connect-Kontos.",
+  "Sign-in failed. Check the country, account and password. The country is the one chosen when the account was registered.": "Anmeldung fehlgeschlagen. Prüfen Sie Land, Konto und Passwort. Maßgeblich ist das bei der Registrierung gewählte Land.",
+  "Hik-Connect asks for a picture code after failed sign-ins. Try again later or connect by IP.": "Nach fehlgeschlagenen Anmeldungen verlangt Hik-Connect einen Bildcode. Versuchen Sie es später erneut oder verbinden Sie per IP.",
+  "Hik-Connect asks to confirm a new device. Turn off terminal binding in the Hik-Connect app and try again.": "Hik-Connect verlangt die Bestätigung eines neuen Geräts. Schalten Sie die Terminalbindung in der Hik-Connect-App aus und versuchen Sie es erneut.",
+  "The device encrypts its video for Hik-Connect. Turn off video encryption for it in the Hik-Connect app or connect by IP.": "Das Gerät verschlüsselt sein Video für Hik-Connect. Schalten Sie die Videoverschlüsselung in der Hik-Connect-App aus oder verbinden Sie es per IP.",
   "Connection failed. Check the network, channel, P2P or RTSP settings and device access.": "Keine Verbindung. Netzwerk, Kanal, P2P- oder RTSP-Einstellungen und Zugriffsrechte prüfen.",
   "No usable H.264 or H.265 video track. Check the video profile.": "Kein nutzbares H.264- oder H.265-Video. Videoprofil prüfen.",
   "No video packets arrived. Check the selected channel and stream.": "Keine Videodaten empfangen. Kanal und Stream prüfen.",
@@ -39,7 +44,7 @@
   "The port and device account apply to all channels. Adding the same channel again updates its connection.": "Port und Konto gelten für alle Gerätekanäle. Erneutes Hinzufügen aktualisiert die Verbindung.",
   "Connect Hik-Connect": "Bei Hik-Connect anmelden",
   "Connect via Dahua P2P": "Über Dahua P2P verbinden",
-  "Find cameras and recorder channels in your Hik-Connect account. Direct P2P must be available.": "Kameras und Rekorderkanäle im Konto finden. Eine direkte P2P-Verbindung ist erforderlich.",
+  "Find cameras and recorder channels in your Hik-Connect account. Video comes directly from the device, or through the Hik-Connect servers if its network does not allow that.": "Kameras und Rekorderkanäle in Ihrem Konto finden. Das Video kommt direkt vom Gerät oder über die Server von Hik-Connect, wenn sein Netz das nicht zulässt.",
   "Enter the device serial number and its own credentials, not the DMSS account.": "Seriennummer und Zugangsdaten des Geräts verwenden. Das DMSS-Konto ist hier nicht geeignet.",
   "Connect by IP": "Per IP verbinden",
   "Use local RTSP on the same private network as the NVR.": "Lokales RTSP im privaten Netzwerk des NVR verwenden.",
@@ -57,5 +62,8 @@
   "Disconnect this channel? This stops live view and new recordings. The last channel also removes the device credentials.": "Kanal trennen? Livebild und neue Aufnahmen stoppen. Beim letzten Kanal werden die Gerätezugangsdaten entfernt.",
   "Select a channel to test.": "Kanal zum Prüfen wählen.",
   "Channel disconnected": "Kanal getrennt",
-  "A device is already linked to another Hik-Connect account. Disconnect its channels before switching accounts.": "Ein Gerät ist bereits mit einem anderen Hik-Connect-Konto verknüpft. Trennen Sie vor dem Kontowechsel die zugehörigen Kanäle."
+  "A device is already linked to another Hik-Connect account. Disconnect its channels before switching accounts.": "Ein Gerät ist bereits mit einem anderen Hik-Connect-Konto verknüpft. Trennen Sie vor dem Kontowechsel die zugehörigen Kanäle.",
+  "Account country": "Land des Kontos",
+  "The country chosen when the Hik-Connect account was registered.": "Das bei der Registrierung in Hik-Connect gewählte Land.",
+  "Choose a country": "Land wählen"
 }

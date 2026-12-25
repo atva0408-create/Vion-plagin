@@ -13,6 +13,10 @@ export interface Connection {
   username: string;
   password: string;
   port: number;
+  /** Where the vendor account was registered (ISO code). Absent in connections saved before 0.2.0. */
+  country?: string;
+  /** The vendor's server for that country. Derived at start, so an updated list also serves saved connections. */
+  server?: string;
 }
 
 export interface Found {
@@ -29,6 +33,8 @@ interface Reply {
   url?: string;
   codec?: string;
   error?: string;
+  /** The vendor's own number of a refusal: for the log, never shown as a text. */
+  code?: number;
   streams?: Found[];
 }
 
@@ -36,6 +42,11 @@ export const reasons = {
   input: 'Check the address, account, port and channel.',
   busy: 'A check is in progress. Try again shortly.',
   auth: 'Sign-in failed. Check the account and password in the vendor app.',
+  pick: 'Choose the country of the Hik-Connect account.',
+  country: 'Sign-in failed. Check the country, account and password. The country is the one chosen when the account was registered.',
+  captcha: 'Hik-Connect asks for a picture code after failed sign-ins. Try again later or connect by IP.',
+  terminal: 'Hik-Connect asks to confirm a new device. Turn off terminal binding in the Hik-Connect app and try again.',
+  encrypted: 'The device encrypts its video for Hik-Connect. Turn off video encryption for it in the Hik-Connect app or connect by IP.',
   connection: 'Connection failed. Check the network, channel, P2P or RTSP settings and device access.',
   codec: 'No usable H.264 or H.265 video track. Check the video profile.',
   video: 'No video packets arrived. Check the selected channel and stream.',
@@ -50,7 +61,10 @@ export const reasons = {
 };
 
 export class LinkError extends Error {
-  constructor(public readonly reason: keyof typeof reasons) {
+  constructor(
+    public readonly reason: keyof typeof reasons,
+    public readonly code?: number,
+  ) {
     super(reasons[reason]);
   }
 }
@@ -119,7 +133,9 @@ export class Bridge {
       this.waiting.set(id, { done, timer });
       if (command) this.child.stdin.write(JSON.stringify({ ...command, id }) + '\n');
     });
-    if (reply.error) throw new LinkError(Object.hasOwn(reasons, reply.error) ? (reply.error as keyof typeof reasons) : 'bridge');
+    if (reply.error) {
+      throw new LinkError(Object.hasOwn(reasons, reply.error) ? (reply.error as keyof typeof reasons) : 'bridge', Number.isInteger(reply.code) ? reply.code : undefined);
+    }
     return reply;
   }
 

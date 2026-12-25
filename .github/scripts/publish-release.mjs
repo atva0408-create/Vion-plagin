@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function releaseOrder(artifacts, plugin, version) {
-  if (!/^camera-ui-[a-z0-9][a-z0-9-]*$/.test(plugin) || !/^\d+\.\d+\.\d+(?:-(alpha|beta)(?:\.[0-9A-Za-z-]+)*)?$/.test(version))
+  if (!/^(?:camera-ui-[a-z0-9][a-z0-9-]*|vion-hikvision)$/.test(plugin) || !/^\d+\.\d+\.\d+(?:-(alpha|beta)(?:\.[0-9A-Za-z-]+)*)?$/.test(version))
     throw new Error('Invalid release coordinates');
   const mainName = '@vionvision/' + plugin;
   const byName = new Map(artifacts.map((item) => [item.meta.name, item]));

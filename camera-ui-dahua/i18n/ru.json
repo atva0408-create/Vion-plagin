@@ -3,6 +3,11 @@
   "Check the address, account, port and channel.": "Проверьте адрес, логин, порт и номер канала.",
   "A check is in progress. Try again shortly.": "Уже идёт проверка. Повторите чуть позже.",
   "Sign-in failed. Check the account and password in the vendor app.": "Не удалось войти. Проверьте логин и пароль в приложении производителя.",
+  "Choose the country of the Hik-Connect account.": "Выберите страну аккаунта Hik-Connect.",
+  "Sign-in failed. Check the country, account and password. The country is the one chosen when the account was registered.": "Не удалось войти. Проверьте страну, логин и пароль. Страна — та, что выбрана при регистрации аккаунта.",
+  "Hik-Connect asks for a picture code after failed sign-ins. Try again later or connect by IP.": "После неудачных входов Hik-Connect просит код с картинки. Повторите позже или подключите камеру по IP.",
+  "Hik-Connect asks to confirm a new device. Turn off terminal binding in the Hik-Connect app and try again.": "Hik-Connect просит подтвердить новое устройство. Отключите привязку терминалов в приложении Hik-Connect и повторите.",
+  "The device encrypts its video for Hik-Connect. Turn off video encryption for it in the Hik-Connect app or connect by IP.": "Устройство шифрует видео для Hik-Connect. Отключите шифрование видео для него в приложении Hik-Connect или подключите его по IP.",
   "Connection failed. Check the network, channel, P2P or RTSP settings and device access.": "Нет соединения. Проверьте сеть, канал, настройки P2P или RTSP и права на просмотр.",
   "No usable H.264 or H.265 video track. Check the video profile.": "Нет доступного видео H.264 или H.265. Проверьте профиль потока.",
   "No video packets arrived. Check the selected channel and stream.": "Видео не поступает. Проверьте канал и выбранный поток.",
@@ -39,7 +44,7 @@
   "The port and device account apply to all channels. Adding the same channel again updates its connection.": "Порт и логин общие для всех каналов устройства. Повторное добавление обновит подключение.",
   "Connect Hik-Connect": "Войти в Hik-Connect",
   "Connect via Dahua P2P": "Подключить через Dahua P2P",
-  "Find cameras and recorder channels in your Hik-Connect account. Direct P2P must be available.": "Найти камеры и каналы регистратора в вашем аккаунте. Требуется прямое соединение P2P.",
+  "Find cameras and recorder channels in your Hik-Connect account. Video comes directly from the device, or through the Hik-Connect servers if its network does not allow that.": "Найти камеры и каналы регистратора в вашем аккаунте. Видео идёт напрямую с устройства, а если его сеть этого не позволяет — через серверы Hik-Connect.",
   "Enter the device serial number and its own credentials, not the DMSS account.": "Нужны серийный номер, логин и пароль самого устройства. Логин DMSS здесь не подходит.",
   "Connect by IP": "Подключить по IP",
   "Use local RTSP on the same private network as the NVR.": "Для камер и регистраторов в локальной сети NVR с включённым RTSP.",
@@ -57,5 +62,8 @@
   "Disconnect this channel? This stops live view and new recordings. The last channel also removes the device credentials.": "Отключить канал? Эфир и новая запись остановятся. После отключения последнего канала данные входа устройства удалятся.",
   "Select a channel to test.": "Выберите канал для проверки.",
   "Channel disconnected": "Канал отключён",
-  "A device is already linked to another Hik-Connect account. Disconnect its channels before switching accounts.": "Одно из устройств уже привязано к другой учётной записи Hik-Connect. Чтобы сменить её, сначала отключите каналы этого устройства."
+  "A device is already linked to another Hik-Connect account. Disconnect its channels before switching accounts.": "Одно из устройств уже привязано к другой учётной записи Hik-Connect. Чтобы сменить её, сначала отключите каналы этого устройства.",
+  "Account country": "Страна аккаунта",
+  "The country chosen when the Hik-Connect account was registered.": "Страна, выбранная при регистрации в Hik-Connect.",
+  "Choose a country": "Выберите страну"
 }

@@ -34,7 +34,7 @@ const SKIP_FILE_MARK = 'i18n-skip-file';
 // scripts/sync.mjs), and neither is in the repository: both are read from where they come from.
 const BUILT_FROM: Record<string, string> = {
   'camera-ui-dahua': 'packages/camera-link',
-  'camera-ui-hikvision': 'packages/camera-link',
+  'vion-hikvision': 'packages/camera-link',
   'camera-ui-onnx-legacy': 'camera-ui-onnx',
   'camera-ui-openvino-legacy': 'camera-ui-openvino',
 };
@@ -217,9 +217,11 @@ export function pluginTexts(pluginDir: string): string[] {
   if (existsSync(messages)) {
     for (const text of JSON.parse(readFileSync(messages, 'utf8')) as string[]) texts.add(text);
   }
-  for (const file of sourceFiles(code)) {
+  // a plugin built from shared code may add texts of its own (the countries of Hikvision accounts)
+  const dirs = [...new Set([code, pluginDir])];
+  for (const [dir, file] of dirs.flatMap((dir) => sourceFiles(dir).map((file) => [dir, file]))) {
     // the build config and the contract describe the plugin to the build, not to people
-    if (['cameraui.config.ts', 'contract.ts', 'eslint.config.js'].includes(relative(code, file))) continue;
+    if (['cameraui.config.ts', 'contract.ts', 'eslint.config.js'].includes(relative(dir, file))) continue;
     const source = readFileSync(file, 'utf8');
     // a file whose `description`s are read by a model, not by people (tool and answer schemas), says so itself
     if (source.includes(SKIP_FILE_MARK)) continue;
@@ -351,7 +353,7 @@ export function conflicts(names: string[]): string[] {
 
 function plugins(): string[] {
   return readdirSync(ROOT)
-    .filter((name) => name.startsWith('camera-ui-') && statSync(join(ROOT, name)).isDirectory() && existsSync(join(ROOT, name, 'package.json')))
+    .filter((name) => (name.startsWith('camera-ui-') || name === 'vion-hikvision') && statSync(join(ROOT, name)).isDirectory() && existsSync(join(ROOT, name, 'package.json')))
     .sort();
 }
 

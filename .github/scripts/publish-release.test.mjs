@@ -35,3 +35,10 @@ test('supports explicit alpha and beta dist tags', () => {
     assert.deepEqual(releaseOrder([file], plugin, version + suffix), [file]);
   }
 });
+
+test('the Hikvision rename permits only the agreed VION package', () => {
+  const file = artifact({ name: '@vionvision/vion-hikvision' });
+  assert.deepEqual(releaseOrder([file], 'vion-hikvision', version), [file]);
+  assert.throws(() => releaseOrder([file], 'camera-ui-hikvision', version));
+  assert.throws(() => releaseOrder([artifact({ name: '@vionvision/vion-other' })], 'vion-other', version));
+});

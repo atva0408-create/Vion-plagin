@@ -39,7 +39,7 @@ const CATEGORY_OVERRIDES: Record<string, Category> = {
   'camera-ui-coreml': 'ai-model',
   'camera-ui-dahua': 'camera-source',
   'camera-ui-eufy': 'camera-source',
-  'camera-ui-hikvision': 'camera-source',
+  'vion-hikvision': 'camera-source',
   'camera-ui-homeassistant': 'automation',
   'camera-ui-homekit': 'automation',
   'camera-ui-ncnn': 'ai-model',
@@ -100,7 +100,7 @@ const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.sv
 
 function discoverPlugins(): string[] {
   return readdirSync(ROOT, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith('camera-ui-'))
+    .filter((entry) => entry.isDirectory() && (entry.name.startsWith('camera-ui-') || entry.name === 'vion-hikvision'))
     .map((entry) => entry.name)
     .filter((name) => existsSync(resolve(ROOT, name, 'package.json')) && !DRAFT_PLUGINS.has(name))
     .sort();
@@ -218,7 +218,7 @@ async function main(): Promise<void> {
 
   // These two release packages have native video helpers built outside this repository.
   // A full source checkout uses buildEntry above. The public catalog carries their signed-off release metadata.
-  for (const folder of ['camera-ui-dahua', 'camera-ui-hikvision']) {
+  for (const folder of ['camera-ui-dahua', 'vion-hikvision']) {
     const name = '@vionvision/' + folder;
     if (!catalog[name]) catalog[name] = JSON.parse(readFileSync(resolve(ROOT, folder, 'catalog-entry.json'), 'utf-8')) as CatalogEntry;
   }

@@ -48,6 +48,8 @@ jobs:
               - '.github/scripts/select-plugins.mjs'
               - '.github/scripts/plugins.mjs'
             camera-ui-apple-llm: ['camera-ui-apple-llm/**']
+            vion-hikvision: ['vion-hikvision/**', 'packages/camera-link/**']
+            camera-ui-dahua: ['camera-ui-dahua/**', 'packages/camera-link/**']
             camera-ui-homeassistant: ['camera-ui-homeassistant/**']
             camera-ui-homekit: ['camera-ui-homekit/**']
             camera-ui-nvr: ['camera-ui-nvr/**']

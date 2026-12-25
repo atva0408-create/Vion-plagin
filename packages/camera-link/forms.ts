@@ -10,9 +10,29 @@ import type { JsonSchemaWithoutCallbacks } from '@camera-link/sdk-types';
 export type Fields = Record<string, unknown>;
 export type Mode = 'cloud' | 'lan';
 
-export function form(brand: Brand, mode: Mode): JsonSchemaWithoutCallbacks[] {
+/** Countries a vendor registers accounts in, when each has a server of its own. */
+export interface Countries {
+  /** English names by ISO code. */
+  enumLabels: Record<string, string>;
+  server(code: string): string;
+}
+
+export function form(brand: Brand, mode: Mode, countries?: Countries, country = ''): JsonSchemaWithoutCallbacks[] {
   const account = brand === 'Hikvision' && mode === 'cloud';
   const fields: JsonSchemaWithoutCallbacks[] = [];
+  if (account && countries) {
+    fields.push({
+      type: 'string',
+      key: 'country',
+      title: 'Account country',
+      description: 'The country chosen when the Hik-Connect account was registered.',
+      placeholder: 'Choose a country',
+      enum: Object.keys(countries.enumLabels),
+      enumLabels: countries.enumLabels,
+      defaultValue: country,
+      required: true,
+    });
+  }
   if (!account) {
     fields.push(
       { type: 'string', key: 'name', title: 'Camera name', description: 'Use a distinct name for each channel.', required: true },
@@ -88,6 +108,15 @@ function number(value: unknown, max: number): number {
   return value;
 }
 
+// The form sends the code. The assistant may write the name, in any language of the interface.
+function countryCode(value: unknown, { enumLabels }: Countries): string {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  const names = ['en', 'ru', 'de'].map((language) => new Intl.DisplayNames([language], { type: 'region' }));
+  const code = Object.keys(enumLabels).find((id) => [id, enumLabels[id], ...names.map((name) => name.of(id))].some((name) => name?.toLowerCase() === text));
+  if (!code) throw new LinkError('pick');
+  return code;
+}
+
 function lanTarget(value: unknown): string {
   const ip = read(value, 15);
   if (!isIPv4(ip) || !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip)) throw new LinkError('input');
@@ -109,11 +138,12 @@ function profile(connection: Connection, channels: Channel[]): Profile {
   return { id, connection, channels };
 }
 
-export function parseInput(brand: Brand, mode: Mode, values: Fields): Profile {
+export function parseInput(brand: Brand, mode: Mode, values: Fields, countries?: Countries): Profile {
   const username = read(values.username, 254);
   const password = read(values.password, 512, false);
   if (brand === 'Hikvision' && mode === 'cloud') {
-    return profile({ brand, mode: 'discover', username, password, target: '', port: 554 }, []);
+    const country = countries && { country: countryCode(values.country, countries) };
+    return profile({ brand, mode: 'discover', username, password, target: '', port: 554, ...country }, []);
   }
   const target = mode === 'lan' ? lanTarget(values.address) : serial(values.deviceSerial).toUpperCase();
   const port = number(values.port ?? 554, 65535);

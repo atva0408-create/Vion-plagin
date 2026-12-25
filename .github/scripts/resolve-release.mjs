@@ -4,9 +4,9 @@ import { GO, NODE, PYTHON, PYTHON_VERSIONS, RUNNERS } from './plugins.mjs';
 
 const tag = process.env.GITHUB_REF_NAME || process.argv[2] || '';
 
-const match = tag.match(/^(camera-ui-.+)-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
+const match = tag.match(/^(camera-ui-.+|vion-hikvision)-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
 if (!match) {
-  console.error(`::error::Tag '${tag}' is not of the form camera-ui-<plugin>-v<version> (e.g. camera-ui-homekit-v0.0.50)`);
+  console.error(`::error::Tag '${tag}' is not of the form camera-ui-<plugin>-v<version> or vion-hikvision-v<version> (e.g. camera-ui-homekit-v0.0.50)`);
   process.exit(1);
 }
 

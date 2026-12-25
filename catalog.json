@@ -152,7 +152,7 @@
       "node": ">=24.5.0"
     }
   },
-  "@vionvision/camera-ui-hikvision": {
+  "@vionvision/vion-hikvision": {
     "displayName": "Hikvision",
     "category": "camera-source",
     "featured": false,
@@ -168,7 +168,7 @@
         "tagline": "Hikvision-Kameras und -Rekorder über Hik-Connect oder lokales RTSP."
       }
     },
-    "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/camera-ui-hikvision/logo.png",
+    "logo": "https://raw.githubusercontent.com/atva0408-create/Vion-plagin/main/vion-hikvision/logo.png",
     "screenshots": [],
     "protocolLevel": 2,
     "os": [
@@ -181,7 +181,7 @@
       "arm64"
     ],
     "engines": {
-      "camera.ui": ">=2.2.11",
+      "camera.ui": ">=2.6.63",
       "node": ">=22.0.0"
     }
   },

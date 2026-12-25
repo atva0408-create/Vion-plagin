@@ -143,7 +143,7 @@ async function confirm(question: string): Promise<boolean> {
 
 function discoverPlugins(): string[] {
   return readdirSync(ROOT, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith('camera-ui-'))
+    .filter((entry) => entry.isDirectory() && (entry.name.startsWith('camera-ui-') || entry.name === 'vion-hikvision'))
     .map((entry) => entry.name)
     .filter((name) => existsSync(resolve(ROOT, name, 'package.json')))
     .sort();
@@ -152,7 +152,7 @@ function discoverPlugins(): string[] {
 function planPlugin(name: string, spec: string): PluginPlan {
   const dir = resolve(ROOT, name);
   const pkgPath = resolve(dir, 'package.json');
-  if (!name.startsWith('camera-ui-') || !existsSync(pkgPath)) {
+  if ((!name.startsWith('camera-ui-') && name !== 'vion-hikvision') || !existsSync(pkgPath)) {
     fail(`Unknown plugin '${name}' (no ${name}/package.json found).`);
   }
 

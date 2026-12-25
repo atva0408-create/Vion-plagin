@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "camera-ui-*-v*"
+      - "vion-hikvision-v*"
 
 permissions:
   contents: read

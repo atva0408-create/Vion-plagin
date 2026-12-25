@@ -31,7 +31,7 @@ function venvPython(): string {
 function pluginRequirements(): string[] {
   const found: string[] = [];
   for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
-    if (!entry.name.startsWith('camera-ui-')) continue;
+    if (!(entry.name.startsWith('camera-ui-') || entry.name === 'vion-hikvision')) continue;
     const req = join(ROOT, entry.name, 'requirements.txt');
     if (existsSync(req)) found.push(req);
   }

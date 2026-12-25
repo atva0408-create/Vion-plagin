@@ -5,7 +5,7 @@ import { form, hikProfiles, mergeProfiles, nativeId, parseInput } from './forms.
 import { Connections } from './store.js';
 
 import type { Brand, Connection } from './bridge.js';
-import type { Fields, Mode } from './forms.js';
+import type { Countries, Fields, Mode } from './forms.js';
 import type { Channel, Profile } from './store.js';
 import type {
   API_EVENT,
@@ -24,7 +24,11 @@ import type {
 
 type Transport = Pick<Bridge, 'stream' | 'discover' | 'probe' | 'revoke' | 'stop' | 'closed'>;
 type Start = (connection: Connection, onClose: () => void) => Transport;
-interface Choice { device: Profile; item: Channel; id: string }
+interface Choice {
+  device: Profile;
+  item: Channel;
+  id: string;
+}
 
 const next = 'Open Cameras → Discovered and select the channels to add. Check live video and recording after adding.';
 const saved = 'Connection saved. Refresh the camera list if discovery is unavailable.';
@@ -46,7 +50,14 @@ class CameraStream implements StreamingInterface {
 
 // The entry point supplies the SDK from its own plugin package, the bundle uses
 // the host's runtime SDK. One implementation keeps discovery and renewal aligned.
-export function cameraPlugin(brand: Brand, Base: typeof BasePlugin, events: typeof API_EVENT, start: Start = (config, close) => new Bridge(config, close)) {
+export function cameraPlugin(
+  brand: Brand,
+  Base: typeof BasePlugin,
+  events: typeof API_EVENT,
+  open: Start = (config, close) => new Bridge(config, close),
+  countries?: Countries,
+) {
+  const start: Start = ({ country, ...connection }, close) => open(country && countries ? { ...connection, server: countries.server(country) } : connection, close);
   return class CameraLink extends Base implements DiscoveryProvider {
     private readonly store: Connections;
     private profiles: Profile[];
@@ -80,7 +91,7 @@ export function cameraPlugin(brand: Brand, Base: typeof BasePlugin, events: type
           key: 'cloud',
           title: hik ? 'Connect Hik-Connect' : 'Connect via Dahua P2P',
           description: hik
-            ? 'Find cameras and recorder channels in your Hik-Connect account. Direct P2P must be available.'
+            ? 'Find cameras and recorder channels in your Hik-Connect account. Video comes directly from the device, or through the Hik-Connect servers if its network does not allow that.'
             : 'Enter the device serial number and its own credentials, not the DMSS account.',
           onClick: (values: Fields) => this.connectForm('cloud', values),
         },
@@ -119,6 +130,10 @@ export function cameraPlugin(brand: Brand, Base: typeof BasePlugin, events: type
           onClick: (values: Fields) => this.manage(true, values),
         },
       ];
+    }
+
+    private lastCountry(): string | undefined {
+      return this.profiles.flatMap((p) => p.connection.country ?? []).at(-1);
     }
 
     private choices(): Choice[] {
@@ -183,7 +198,7 @@ export function cameraPlugin(brand: Brand, Base: typeof BasePlugin, events: type
         return result;
       } catch (error) {
         const safe = asLinkError(error);
-        this.logger.warn(brand, op, id, safe.reason);
+        this.logger.warn(brand, op, id, safe.reason, ...(safe.code === undefined ? [] : [safe.code]));
         throw safe;
       } finally {
         this.writing = false;
@@ -192,9 +207,9 @@ export function cameraPlugin(brand: Brand, Base: typeof BasePlugin, events: type
 
     private async connectForm(mode: Mode, values: Fields): Promise<FormSubmitResponse | void> {
       if (values.done !== undefined) return;
-      if (values.username === undefined && values.password === undefined) return { schema: form(brand, mode) };
+      if (values.username === undefined && values.password === undefined) return { schema: form(brand, mode, countries, this.lastCountry()) };
       return this.run(mode, async () => {
-        const profile = parseInput(brand, mode, values);
+        const profile = parseInput(brand, mode, values, countries);
         const account = profile.connection.mode === 'discover';
         let entries: Profile[];
         let baseline = this.profiles;
@@ -202,13 +217,17 @@ export function cameraPlugin(brand: Brand, Base: typeof BasePlugin, events: type
           const discovery = start(profile.connection, () => {});
           try {
             entries = hikProfiles(profile.connection, await discovery.discover());
+          } catch (error) {
+            // every server but the one of its country calls an account unknown
+            const refused = asLinkError(error);
+            throw countries && refused.reason === 'auth' ? new LinkError('country', refused.code) : error;
           } finally {
             discovery.stop();
           }
           if (!entries.length) return done('No cameras found', '', 'Check the account and its shared devices in Hik-Connect. Saved connections were not changed.');
           // Keep unrelated accounts and local connections. Do not retain obsolete
           // channels from the refreshed account and do not republish their IDs.
-          baseline = this.profiles.filter((p) => p.connection.mode !== 'cloud' || p.connection.username !== profile.connection.username);
+          baseline = this.profiles.filter((p) => !sameAccount(p.connection, profile.connection));
           if (baseline.some((existing) => entries.some((entry) => entry.id === existing.id))) throw new LinkError('account');
         } else {
           entries = [profile];
@@ -395,8 +414,14 @@ export function cameraPlugin(brand: Brand, Base: typeof BasePlugin, events: type
   };
 }
 
+// One address can be registered on several servers of the vendor: those are different accounts. A connection
+// saved before the country was asked for belongs to whoever signs in with its address.
+function sameAccount(saved: Connection, login: Connection): boolean {
+  return saved.mode === 'cloud' && saved.username === login.username && (!saved.country || saved.country === login.country);
+}
+
 function sameAccess(a: Profile, b: Profile): boolean {
   const x = a.connection;
   const y = b.connection;
-  return x.username === y.username && x.password === y.password && x.port === y.port;
+  return x.username === y.username && x.password === y.password && x.port === y.port && x.country === y.country;
 }
