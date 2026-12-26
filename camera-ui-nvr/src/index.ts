@@ -1637,7 +1637,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     // update of this event, must not push the first frames out of the ring.
     const arm = this.ready.then(() => {
       if (type === 'end') this.keepRecording(cameraId, Date.now(), { id: event.id, ended: true });
-      else this.keepRecording(cameraId, Date.now() + 30_000);
+      else this.keepRecording(cameraId, Date.now() + 30_000, undefined, type === 'start' ? event.startTime : undefined);
     });
     const previous = this.eventChains.get(event.id) ?? Promise.resolve();
     const next = Promise.all([arm, previous.catch(() => undefined)]).then(() => this.ingestNow(cameraId, type, event, attachments));
@@ -1704,11 +1704,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   /** A camera that records by events records until then and the post-buffer; «По запросу» only when started by hand. */
-  private keepRecording(cameraId: string, untilMs: number, renewal?: { id: string; ended: boolean }): void {
+  private keepRecording(cameraId: string, untilMs: number, renewal?: { id: string; ended: boolean }, startedMs?: number): void {
     const managed = this.cameras.get(cameraId);
     if (!managed || managed.device.recordingSettings?.mode === 'adhoc') return;
     const untilUs = (untilMs + this.setting.postBufferSeconds * 1000) * 1000;
-    for (const rec of managed.recorders.values()) rec.trigger(untilUs, renewal);
+    for (const rec of managed.recorders.values()) rec.trigger(untilUs, renewal, startedMs);
   }
 
   /** Episodes are a view over the events: a failure there must never lose or delay an event. */

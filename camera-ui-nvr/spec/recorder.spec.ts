@@ -509,6 +509,14 @@ const seconds = (count: number, from = 0) => Array.from({ length: count }, (_, n
   assert.deepEqual(set.slice(65), seconds(15, 65).map((us) => us + 3600 * US - 900_000), 'then the new time, to the frame that is least late');
 }
 
+{
+  const skip = (n: number) => (n < 5 ? 0 : 6 * 90_000);
+  const late = await timesOf('time-skip-late', 45, (n) => (n < 5 ? n : Math.max(40, n + 6)) * 1000, skip);
+  assert.deepEqual(late, [...seconds(5), ...seconds(40, 11)], 'a delayed forward skip preserves the source gap without adding the whole stall');
+  const burst = await timesOf('time-skip-burst', 10, (n) => (n < 5 ? n : n - 1) * 1000, skip);
+  assert.ok(burst[5] > 4_900_000 && burst[5] < 5 * US, 'the skip cannot rewind the index behind the previous picture');
+  assert.equal(burst[6] - burst[5], US, 'spacing resumes after the correction');
+}
 Date.now = realNow;
 
 // ------------------------------------------- 9. sound on: where the stream comes from
@@ -529,6 +537,8 @@ Date.now = realNow;
 
   const both = ffmpegArgs({ rtspUrl: 'rtsp://r', tsUrl: ts, audioUrl: 'rtsp://a?audio', audio: true }, true);
   assert.deepEqual(both.filter((_, i) => both[i - 1] === '-i'), [ts, 'rtsp://a?audio'], 'the video of the MPEG-TS, the sound of RTSP');
+  assert.deepEqual(both.filter((_, i) => both[i - 1] === '-analyzeduration'), ['500000', '500000']);
+  assert.equal(both[both.indexOf('-max_interleave_delta') + 1], '1000000');
   assert.ok(both.join(' ').includes('-map 0:v:0 -map 1:a:0? -c:v copy -c:a aac'), both.join(' '));
   const plain = ffmpegArgs({ rtspUrl: 'rtsp://r', audio: false }, false);
   assert.ok(plain.join(' ').includes('-i rtsp://r -map 0:v:0 -c copy -an'), plain.join(' '));
@@ -1001,6 +1011,20 @@ for (const codec of ['h264', 'h265'] as const) {
   const [row] = store.segments('short-backlog', 'high', 0, Number.MAX_SAFE_INTEGER);
   assert.deepEqual(parseKeyframes(row.keyframes).map((k) => (k.tsUs - start * 1000) / US), [3, 4, 5, 6]);
   assert.equal(row.end_us, start * 1000 + 6900000, 'a stop before another packet preserves the latest buffered frame time');
+  store.close();
+}
+{
+  const { rec, store, feed } = recorder('delayed-event', { mode: 'event' });
+  const start = clock;
+  for (let n = 0; n < 7; n++) {
+    clock = start + n * 1000;
+    feed(stream('h264', { gops: 1, firstGop: n }));
+  }
+  clock = start + 6800;
+  rec.trigger((clock + 2000) * 1000, undefined, start + 3900);
+  await rec.stop();
+  const [row] = store.segments('delayed-event', 'high', 0, Number.MAX_SAFE_INTEGER);
+  assert.equal(row.start_us, (start + 3000) * 1000, 'use the buffered GOP containing the actual event start');
   store.close();
 }
 {

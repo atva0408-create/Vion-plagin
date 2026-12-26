@@ -1,3 +1,8 @@
+## [0.25.34]
+
+- Bei verspäteten Meldungen sucht der Rekorder den Ereignisbeginn bis zu vier Sekunden zurück im vorhandenen Puffer. Nach kurzen Bildausfällen bei verzögerter Übertragung bleibt die Zeitachse der Kamera erhalten.
+- Bei getrennten Ton- und Bildquellen wartet der Rekorder beim Start und bei Tonausfällen kürzer.
+
 ## [0.25.33]
 
 - Mit Server 2.6.70 läuft die Aufnahme auch in Erkennungspausen weiter, solange der Detektor das Ereignis verfolgt. Sobald es endet, gibt der Rekorder nur dessen Verlängerung frei.

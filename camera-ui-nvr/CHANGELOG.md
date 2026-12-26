@@ -1,3 +1,8 @@
+## [0.25.34]
+
+- When event delivery is delayed, recording uses up to four seconds of available buffer to find the start. The recorder keeps the stream clock across short forward gaps during a stall.
+- Cameras with separate audio and video inputs spend less time probing the streams and waiting for audio.
+
 ## [0.25.33]
 
 - With server 2.6.70, event recording continues through quiet intervals while the detector is still monitoring the event. When it ends, the recorder releases the extra time without interrupting other recordings.

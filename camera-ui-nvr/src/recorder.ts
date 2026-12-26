@@ -97,8 +97,10 @@ const VIDEO_STALL_MS = 5000;
 /** A frame waits for its picture NAL no longer than this many TS packets (~750 KiB, far more than any parameter sets and SEI). */
 const HELD_MAX_PACKETS = 4096;
 const EMPTY = Buffer.alloc(0);
-/** Two frames in a row further apart than this by the stream's own clock (PTS, 90 kHz): the clock was restarted. */
+/** Large backwards jumps reset PTS. Forward jumps can also be dropped pictures. */
 const PTS_JUMP_TICKS = 5 * 90_000;
+/** Extra history for delayed event notifications, independent of the configured pre-buffer. */
+const EVENT_HEADROOM_US = 4_000_000;
 /** How far the recorded time may be from the wall clock before it is brought back. */
 const DRIFT_MAX_US = 5_000_000;
 /** A lag is drift, and corrected, only once every frame has had it for this long. */
@@ -263,10 +265,15 @@ export class Recorder {
   }
 
   /** Event mode: keep recording until `untilUs` (extended by each detection update). */
-  public trigger(untilUs: number, renewal?: { id: string; ended: boolean }): void {
-    if (!this.segment && !this.triggeredAtUs) this.triggeredAtUs = Date.now() * 1000;
+  public trigger(untilUs: number, renewal?: { id: string; ended: boolean }, startedMs?: number): void {
+    const nowUs = Date.now() * 1000;
+    if (!this.segment && this.recordingUntilUs <= nowUs) this.triggeredAtUs = 0;
+    if (!this.segment && !this.triggeredAtUs && untilUs > nowUs) {
+      // A detection can arrive after the next keyframe. Use only the extra history already in the ring.
+      const startUs = startedMs !== undefined && Number.isFinite(startedMs) && startedMs > 0 ? Math.round(startedMs * 1000) : nowUs;
+      this.triggeredAtUs = Math.max(nowUs - EVENT_HEADROOM_US, Math.min(startUs, nowUs));
+    }
     if (renewal && !renewal.ended) {
-      const nowUs = Date.now() * 1000;
       for (const [id, until] of this.renewals) if (until <= nowUs) this.renewals.delete(id);
       this.renewals.set(renewal.id, Math.max(untilUs, this.renewals.get(renewal.id) ?? 0));
     } else {
@@ -284,7 +291,9 @@ export class Recorder {
 
   /** Records until `untilUs` whatever the detections say; 0 ends the manual recording (detections keep theirs). */
   public setManual(untilUs: number): void {
-    if (untilUs > 0 && !this.segment && !this.triggeredAtUs) this.triggeredAtUs = Date.now() * 1000;
+    const nowUs = Date.now() * 1000;
+    if (!this.segment && this.recordingUntilUs <= nowUs) this.triggeredAtUs = 0;
+    if (untilUs > nowUs && !this.segment && !this.triggeredAtUs) this.triggeredAtUs = nowUs;
     this.manualUntilUs = untilUs;
     if (untilUs > 0 && !this.segment) this.tryBufferedStart();
   }
@@ -548,7 +557,10 @@ export class Recorder {
    */
   private frameTime(pts: number): number {
     const now = Date.now() * 1000;
-    if (this.lastPts !== undefined && Math.abs(ptsDelta(this.lastPts, pts)) > PTS_JUMP_TICKS) this.anchor = undefined;
+    const step = this.lastPts === undefined ? 0 : ptsDelta(this.lastPts, pts);
+    // Missing pictures during a stall can leave a forward step. Keep the stream clock across
+    // these gaps unless the step would put the next frame in the future or break the segment.
+    if (step < -PTS_JUMP_TICKS || step > (FRAME_GAP_US / 1000) * 90) this.anchor = undefined;
     this.lastPts = pts;
     if (!this.anchor) {
       this.anchor = { pts, us: now };
@@ -563,9 +575,14 @@ export class Recorder {
     const tsUs = this.anchor.us + Math.round((delta / 90) * 1000);
     const lagUs = now - tsUs;
     if (lagUs < -DRIFT_MAX_US) {
-      this.anchor = { pts, us: now };
+      // A burst can already have put the previous picture slightly ahead of the wall clock.
+      // Re-anchoring a forward skip to its arrival then makes the keyframe index run backwards.
+      const previousUs = tsUs - Math.round((step / 90) * 1000);
+      const keepOrder = step > PTS_JUMP_TICKS && previousUs >= now && previousUs - now < DRIFT_MAX_US;
+      const adjustedUs = keepOrder ? previousUs + 1 : now;
+      this.anchor = { pts, us: adjustedUs };
       this.late = undefined;
-      return now;
+      return adjustedUs;
     }
     if (lagUs <= DRIFT_MAX_US) {
       this.late = undefined;
@@ -641,7 +658,7 @@ export class Recorder {
     this.keyframeMs = Date.now();
     if (this.gop) {
       this.ring.push(this.gop);
-      const keepUs = Math.max(this.opts.preBufferSec, 1) * 1_000_000 + 4_000_000;
+      const keepUs = Math.max(this.opts.preBufferSec, 1) * 1_000_000 + EVENT_HEADROOM_US;
       while (this.ring.length > 1 && tsUs - this.ring[1].tsUs > keepUs) this.ring.shift();
       // bound memory: never keep more than ~64 MiB of pre-buffer
       let total = this.ring.reduce((n, g) => n + g.bytes, 0);
@@ -879,16 +896,28 @@ function readPts(b: Buffer, i: number): number {
 export function ffmpegArgs(opts: Pick<RecorderOptions, 'rtspUrl' | 'tsUrl' | 'audioUrl' | 'audio'>, separateAudio: boolean): string[] {
   const output = ['-f', 'mpegts', '-mpegts_flags', '+resend_headers', '-muxdelay', '0', 'pipe:1'];
   if (separateAudio && opts.tsUrl && opts.audioUrl) {
+    // Both live inputs are probed in sequence. Limit discovery on each and bound the mux
+    // queue so a silent microphone cannot hold up an entire short video event.
     return [
       '-hide_banner',
       '-loglevel',
       'error',
+      '-analyzeduration',
+      '500000',
+      '-probesize',
+      '2097152',
+      '-fpsprobesize',
+      '4',
       '-i',
       opts.tsUrl,
       '-rtsp_transport',
       'tcp',
       '-timeout',
       '15000000',
+      '-analyzeduration',
+      '500000',
+      '-probesize',
+      '262144',
       '-i',
       opts.audioUrl,
       '-map',
@@ -901,6 +930,8 @@ export function ffmpegArgs(opts: Pick<RecorderOptions, 'rtspUrl' | 'tsUrl' | 'au
       'aac',
       '-b:a',
       '64k',
+      '-max_interleave_delta',
+      '1000000',
       ...output,
     ];
   }
