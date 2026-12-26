@@ -38,14 +38,17 @@ const made = spawnSync(
 assert.equal(made.status, 0, `ffmpeg could not make a stream: ${made.stderr}`);
 const stream = readFileSync(file);
 // where each frame of it lies and its time, to give it to the recorder as a camera would, frame after frame
-const probed = spawnSync(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,pts_time', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+// FFprobe 5 writes extra blank CSV lines for the MPEG-TS side data. An undefined
+// offset would feed the entire remainder of the file to the recorder for each frame.
+const probed = spawnSync(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,pts_time', '-of', 'json', file], { encoding: 'utf8' });
 assert.equal(probed.status, 0, probed.stderr);
-const packets = probed.stdout
-  .trim()
-  .split(/\r?\n/)
-  .map((line) => line.split(',').map(Number) as [number, number])
-  .map(([ptsTime, pos]) => ({ ptsTime, pos }))
-  .sort((a, b) => a.pos - b.pos);
+const { packets: video } = JSON.parse(probed.stdout) as { packets: { pts_time: string; pos: string }[] };
+const packets = video.map((packet) => ({ ptsTime: Number(packet.pts_time), pos: Number(packet.pos) })).sort((a, b) => a.pos - b.pos);
+assert.equal(packets.length, 1500, '150 seconds at ten frames per second');
+for (const [i, { ptsTime, pos }] of packets.entries()) {
+  assert.ok(Number.isFinite(ptsTime) && Number.isSafeInteger(pos) && pos >= 0 && pos < stream.length, `valid packet ${i}`);
+  if (i) assert.ok(pos > packets[i - 1].pos, `packet ${i} follows its predecessor`);
+}
 
 const storagePath = join(dir, 'storage');
 const api = {
