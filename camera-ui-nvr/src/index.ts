@@ -1624,9 +1624,21 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   public ingestDetectionEvent(cameraId: string, type: DetectionEventType, event: RecordedEvent, attachments?: EventAttachments): Promise<void> {
+    if (type === 'update' && attachments?.recordingOnly === true) {
+      return this.ready.then(() => {
+        const now = Date.now();
+        if (event.state !== 'active' || event.cameraId !== cameraId || !Number.isFinite(event.lastUpdate) || event.lastUpdate <= now - 30_000) return;
+        const row = this.store.event(event.id);
+        if (row && (row.camera_id !== cameraId || (row.end_ms !== null && row.end_ms >= event.lastUpdate))) return;
+        this.keepRecording(cameraId, Math.min(event.lastUpdate, now) + 30_000, { id: event.id, ended: false });
+      });
+    }
     // Arm the pre-buffer as soon as the recorder is ready. A slow picture write, even on a previous
     // update of this event, must not push the first frames out of the ring.
-    const arm = this.ready.then(() => this.keepRecording(cameraId, Date.now() + (type === 'end' ? 0 : 30_000)));
+    const arm = this.ready.then(() => {
+      if (type === 'end') this.keepRecording(cameraId, Date.now(), { id: event.id, ended: true });
+      else this.keepRecording(cameraId, Date.now() + 30_000);
+    });
     const previous = this.eventChains.get(event.id) ?? Promise.resolve();
     const next = Promise.all([arm, previous.catch(() => undefined)]).then(() => this.ingestNow(cameraId, type, event, attachments));
     this.eventChains.set(event.id, next);
@@ -1692,11 +1704,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   /** A camera that records by events records until then and the post-buffer; «По запросу» only when started by hand. */
-  private keepRecording(cameraId: string, untilMs: number): void {
+  private keepRecording(cameraId: string, untilMs: number, renewal?: { id: string; ended: boolean }): void {
     const managed = this.cameras.get(cameraId);
     if (!managed || managed.device.recordingSettings?.mode === 'adhoc') return;
     const untilUs = (untilMs + this.setting.postBufferSeconds * 1000) * 1000;
-    for (const rec of managed.recorders.values()) rec.trigger(untilUs);
+    for (const rec of managed.recorders.values()) rec.trigger(untilUs, renewal);
   }
 
   /** Episodes are a view over the events: a failure there must never lose or delay an event. */

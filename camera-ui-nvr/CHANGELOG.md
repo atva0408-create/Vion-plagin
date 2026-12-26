@@ -1,3 +1,7 @@
+## [0.25.33]
+
+- With server 2.6.70, event recording continues through quiet intervals while the detector is still monitoring the event. When it ends, the recorder releases the extra time without interrupting other recordings.
+
 ## [0.25.32]
 
 - An event cut by a restart gets its AI description after the next start, and so do events that were waiting for the model at that moment. They used to stay without one for good. What ended more than 15 minutes ago is described without a notification.

@@ -42,6 +42,8 @@ export interface RecordedEvent extends Omit<DetectionEvent, 'segments'> {
 }
 
 export interface EventAttachments {
+  /** A worker keeping an open event's recorder armed while the detectors have nothing new to report. */
+  recordingOnly?: boolean;
   scene?: Uint8Array;
   strip?: Uint8Array;
   card?: Uint8Array;

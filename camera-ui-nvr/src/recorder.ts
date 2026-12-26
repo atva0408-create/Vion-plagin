@@ -194,6 +194,8 @@ export class Recorder {
   private ring: Gop[] = [];
   private segment: OpenSegment | undefined;
   private recordUntilUs = 0;
+  /** Extra time ONLY while the worker is waiting to close an event. Its end releases just that event. */
+  private readonly renewals = new Map<string, number>();
   /** Recording started by hand; kept apart from `recordUntilUs` so stopping it never cuts a detection's recording. */
   private manualUntilUs = 0;
   private triggeredAtUs = 0;
@@ -261,10 +263,23 @@ export class Recorder {
   }
 
   /** Event mode: keep recording until `untilUs` (extended by each detection update). */
-  public trigger(untilUs: number): void {
+  public trigger(untilUs: number, renewal?: { id: string; ended: boolean }): void {
     if (!this.segment && !this.triggeredAtUs) this.triggeredAtUs = Date.now() * 1000;
-    this.recordUntilUs = Math.max(this.recordUntilUs, untilUs);
+    if (renewal && !renewal.ended) {
+      const nowUs = Date.now() * 1000;
+      for (const [id, until] of this.renewals) if (until <= nowUs) this.renewals.delete(id);
+      this.renewals.set(renewal.id, Math.max(untilUs, this.renewals.get(renewal.id) ?? 0));
+    } else {
+      if (renewal) this.renewals.delete(renewal.id);
+      this.recordUntilUs = Math.max(this.recordUntilUs, untilUs);
+    }
     if (!this.segment) this.tryBufferedStart();
+  }
+
+  private get recordingUntilUs(): number {
+    let until = Math.max(this.recordUntilUs, this.manualUntilUs);
+    for (const expiry of this.renewals.values()) until = Math.max(until, expiry);
+    return until;
   }
 
   /** Records until `untilUs` whatever the detections say; 0 ends the manual recording (detections keep theirs). */
@@ -457,7 +472,7 @@ export class Recorder {
     // Reconnecting the audio input also tears down the video. Preserve a
     // requested recording (including the wait for its first keyframe) and
     // retry when it ends only if sound has still not returned.
-    if (now * 1000 < Math.max(this.recordUntilUs, this.manualUntilUs) || (this.opts.mode === 'event' && this.segment)) {
+    if (now * 1000 < this.recordingUntilUs || (this.opts.mode === 'event' && this.segment)) {
       if (!this.soundDeferred) this.opts.log('warn', `${this.label} sound interrupted during recording, keeping video until the event ends`);
       this.soundDeferred = true;
       return;
@@ -634,7 +649,7 @@ export class Recorder {
     }
     this.gop = { tsUs, lastUs: tsUs, packets: [], bytes: 0 };
 
-    const wantRecord = this.opts.mode === 'continuous' || tsUs < this.recordUntilUs || tsUs < this.manualUntilUs;
+    const wantRecord = this.opts.mode === 'continuous' || tsUs < this.recordingUntilUs;
     if (this.segment) {
       const age = tsUs - this.segment.startUs;
       if (!wantRecord) {
@@ -657,7 +672,7 @@ export class Recorder {
     const current = this.gop;
     if (this.stopped || this.segment || this.opts.mode !== 'event' || !this.codec || !current?.packets.length) return;
     const now = Date.now();
-    if (now * 1000 >= Math.max(this.recordUntilUs, this.manualUntilUs) || current.tsUs <= this.lastWrittenGopUs) return;
+    if (now * 1000 >= this.recordingUntilUs || current.tsUs <= this.lastWrittenGopUs) return;
     if (this.videoMs === undefined || now - this.videoMs > VIDEO_STALL_MS) return;
     this.startFromBuffer(now * 1000, true);
   }

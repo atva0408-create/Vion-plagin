@@ -1,3 +1,7 @@
+## [0.25.33]
+
+- Mit Server 2.6.70 läuft die Aufnahme auch in Erkennungspausen weiter, solange der Detektor das Ereignis verfolgt. Sobald es endet, gibt der Rekorder nur dessen Verlängerung frei.
+
 ## [0.25.32]
 
 - Ein Ereignis, das ein Neustart abgeschnitten hat, erhält seine KI-Beschreibung nach dem nächsten Start, ebenso die Ereignisse, die in diesem Moment auf das Modell warteten. Bisher blieben sie für immer ohne Beschreibung. Was vor mehr als 15 Minuten endete, wird ohne Benachrichtigung beschrieben.

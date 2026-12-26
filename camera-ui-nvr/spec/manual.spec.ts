@@ -68,6 +68,25 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
 const far = () => (Date.now() + 3600_000) * 1000;
 
 {
+  // Two overlapping renewals belong to their events. Neither the first end nor a manual stop closes the other.
+  const states: boolean[] = [];
+  const { rec, store, feed } = recorder('cam-renew', states);
+  rec.trigger(far(), { id: 'one', ended: false });
+  rec.trigger(far(), { id: 'two', ended: false });
+  feed(parts[0]);
+  rec.trigger(0, { id: 'one', ended: true });
+  rec.setManual(0);
+  feed(parts[1]);
+  assert.ok(rec.liveSegmentId, 'the second event is still recording');
+  rec.trigger(0, { id: 'two', ended: true });
+  feed(parts[2]);
+  assert.equal(rec.liveSegmentId, undefined, 'no extra 30 seconds from a renewal after the last end');
+  await rec.stop();
+  assert.equal(store.segments('cam-renew', 'high', 0, Number.MAX_SAFE_INTEGER).length, 1);
+  store.close();
+}
+
+{
   const states: boolean[] = [];
   const { rec, store, feed } = recorder('cam-a', states);
   feed(parts[0]);
@@ -265,6 +284,25 @@ assert.equal(recs.adhoc.triggers.length, 0, 'a detection must not start an «П�
   assert.equal((await nvr.getEvent('slow'))?.state, 'ended');
   assert.equal(recs.event.triggers.length, 3, 'no second trigger after the write');
   plugin.saveAttachments = save;
+}
+
+{
+  const messages: string[] = [];
+  const off = await nvr.onDetectionEvent((msg) => messages.push(msg.type));
+  const ping = { recordingOnly: true };
+  const before = await nvr.getEvent('d-ev');
+  const count = recs.event.triggers.length;
+  await nvr.ingestDetectionEvent('ev', 'update', event('d-ev', 'ev'), ping);
+  assert.equal(recs.event.triggers.length, count + 1);
+  await nvr.ingestDetectionEvent('ad', 'update', event('d-ad', 'ad'), ping);
+  assert.equal(recs.adhoc.triggers.length, 0);
+  await nvr.ingestDetectionEvent('ev', 'update', { ...event('d-ev', 'ev'), lastUpdate: Date.now() - 31_000 }, ping);
+  await nvr.ingestDetectionEvent('ev', 'update', event('d-ev', 'ad'), ping);
+  await nvr.ingestDetectionEvent('ev', 'update', { ...event('slow', 'ev'), lastUpdate: (await nvr.getEvent('slow'))!.endTime! }, ping);
+  assert.equal(recs.event.triggers.length, count + 1, 'stale, wrong-camera and pre-end renewals stay ignored');
+  assert.deepEqual(await nvr.getEvent('d-ev'), before, 'a renewal must not rewrite the event');
+  assert.deepEqual(messages, [], 'no extra detection or notification');
+  off();
 }
 
 console.log('manual.spec: recorder window, stop keeps detections, start/extend/clamp/stop/time-up, refusals, «По запросу» vs detections — ok');
