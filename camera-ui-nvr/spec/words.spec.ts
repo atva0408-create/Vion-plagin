@@ -82,6 +82,23 @@ assert.deepEqual(new Set(shown('человек')), new Set(['tube', 'lift', 'car
 assert.equal(answered(askedOf('женщина'), 'Человек у двери\nмужчина: чёрная куртка'), 0);
 assert.equal(answered(askedOf('женщина'), 'Человек у двери'), 0.5, 'not told who: perhaps');
 
+// ---- a home where nobody is called a courier: «курьер» showed everybody in it (500 events), «собака» every cat not named
+for (const [query, text] of [['курьер', 'Человек у двери'], ['courier', 'A person at the door'], ['собака', 'Животное на кровати'], ['кот', 'Животное на кровати'], ['Hund', 'Ein Tier im Garten']]) {
+  const score = answered(askedOf(query), text);
+  assert.ok(score > 0 && score < 0.5, `${query}: ${score}, under the page's threshold, still known to a search without one`);
+}
+assert.ok(answered(askedOf('курьер с коробкой'), 'Человек с коробкой у двери') >= 0.5, 'the other words speak for it');
+assert.equal(answered(askedOf('животное'), 'Кошка лежит на кровати'), 1);
+assert.equal(answered(askedOf('собака'), 'Кошка на кровати, животное чёрное'), 0, 'the animal is told: a cat');
+assert.ok(answered(askedOf('кот'), 'Мужчина и животное у двери') > 0, 'who the person is tells nothing of the animal');
+
+// ---- the words of a room: the model writes «ноутбук» and «лежит» where a person asks for a computer and for sleep
+assert.equal(answered(askedOf('ребёнок за компьютером'), 'Ребёнок сидит за ноутбуком'), 1);
+assert.ok(answered(askedOf('ребёнок спит'), 'Ребёнок лежит на кровати') >= 0.6);
+assert.ok(answered(askedOf('ребёнок спит'), 'Рюкзак лежит на полу') < 0.5);
+assert.ok(answered(askedOf('беспорядок'), 'На полу разбросаны игрушки') >= 0.5);
+assert.equal(answered(askedOf('child asleep'), 'A child sleeping in bed'), 1);
+
 // ---- the cameras and the time of the page, before the best are taken
 assert.deepEqual(describer.search('мужчина', 10, { cameraIds: new Set(['yard']) }).map((r) => r.eventId), ['car']);
 assert.deepEqual(describer.search('мужчина', 10, { cameraIds: new Set() }), []);

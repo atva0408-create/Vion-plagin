@@ -47,6 +47,11 @@ const unindexed = plan(semantic.unindexedSql, MODEL, 21);
 assert.match(unindexed, /SCAN events USING COVERING INDEX events_state_time|SEARCH events USING COVERING INDEX events_state_time/, unindexed);
 assert.match(unindexed, /USING COVERING INDEX clip_vectors_event_model \(event_id=\? AND model=\?\)/, unindexed);
 assert.doesNotMatch(unindexed, /TEMP B-TREE/, unindexed);
+// the same of the events the VION Video service has not seen: asked in every pass over the archive
+const unseen = plan(semantic.unseenSql, Date.now(), MODEL, 21);
+assert.match(unseen, /SEARCH events USING COVERING INDEX events_state_time/, unseen);
+assert.match(unseen, /SEARCH a USING PRIMARY KEY \(event_id=\?\)/, unseen);
+assert.doesNotMatch(unseen, /TEMP B-TREE/, unseen);
 const has = plan(semantic.hasVectorsSql, 'e1', MODEL);
 assert.match(has, /USING COVERING INDEX clip_vectors_event_model \(event_id=\? AND model=\?\)/, has);
 store.close();

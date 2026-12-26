@@ -1,3 +1,7 @@
+## [0.5.6]
+
+- Jede Anfrage an das Modell nennt ihre Kamera. Der Server entscheidet nach der Einstellung „Privatsphäre“ dieser Kamera, ob das Modell das Bild der Person an der Tür sehen darf, und zeigt die Anfrage unter „Einstellungen → Assistent → Anfragen an das Modell“ bei dieser Kamera.
+
 ## [0.5.5]
 
 - VOICE stürzt nach 37 Stunden ununterbrochenen Lauschens auf «ВиОН» nicht mehr ab: die Sprachaktivitätserkennung von sherpa-onnx zählte die Samples in einer Zahl, die bei 2^31 überläuft (37 h 17 min bei 16 kHz). Jetzt wird sie etwa alle 18 Stunden zwischen zwei Sätzen zurückgesetzt

@@ -1,3 +1,7 @@
+## [0.5.6]
+
+- Every request to the model names its camera. The server decides by the camera's privacy setting whether the model may see the snapshot of who is at the door, and the request is shown for that camera under Settings → Assistant → Requests to the model.
+
 ## [0.5.5]
 
 - VOICE no longer crashes after 37 hours of listening for «ВиОН» without a break: the voice activity of sherpa-onnx counted the samples in a number that overflows at 2^31 (37 h 17 min at 16 kHz). It is now reset between two phrases about every 18 hours

@@ -1148,17 +1148,19 @@ export class Store {
   /**
    * Events still "active" that no update reached since `before` (a frame worker that crashed, an "end" the server
    * lost): ended at their last update. Without `before`, every active event: at the start of the plugin none is live.
+   * Which ones they were, the newest last.
    */
-  public closeStaleActive(before?: number): number {
-    const res = this.db
+  public closeStaleActive(before?: number): string[] {
+    const rows = this.db
       .prepare(
         `UPDATE events SET state = 'ended',
            end_ms = COALESCE(json_extract(data, '$.lastUpdate'), start_ms),
            data = json_set(data, '$.state', 'ended', '$.endTime', COALESCE(json_extract(data, '$.lastUpdate'), start_ms))
-         WHERE state = 'active'${before === undefined ? '' : " AND COALESCE(json_extract(data, '$.lastUpdate'), start_ms) < ?"}`,
+         WHERE state = 'active'${before === undefined ? '' : " AND COALESCE(json_extract(data, '$.lastUpdate'), start_ms) < ?"}
+         RETURNING id, end_ms`,
       )
-      .run(...(before === undefined ? [] : [before]));
-    return Number(res.changes);
+      .all(...(before === undefined ? [] : [before])) as { id: string; end_ms: number }[];
+    return rows.sort((a, b) => a.end_ms - b.end_ms).map((row) => row.id);
   }
 
   public activeEvents(cameraId: string): EventRow[] {

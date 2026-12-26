@@ -85,6 +85,8 @@ export interface ThingAnswer {
   gap?: boolean;
   /** the camera turned then: looked for until that moment only */
   turnedMs?: number;
+  /** who was beside the thing as it went (came), those who did not stay there first: a lead, no proof */
+  near?: NearThing[];
   /** where it went, when asked */
   carried?: Carried;
   /** the pictures (whole frames, JPEG) the one who asked looks at: marked, the two moments, the last one followed */
@@ -94,6 +96,16 @@ export interface ThingAnswer {
   /** the time or the pictures of a question ran out: what was found by then is the answer */
   cut?: boolean;
   problem?: string;
+}
+
+export interface NearThing {
+  eventId: string;
+  trackId: number;
+  /** when they were beside it, of the looks about the moment it went */
+  atMs: number;
+  times: number;
+  /** not beside it both before and after: they came to it, or went away as it did */
+  passing: boolean;
 }
 
 export interface Carried {
@@ -124,6 +136,20 @@ const SAME_SIZE = 2.5;
  * brightness: a red cup 30 % darker at dusk is the same cup; compared as RGB it was 0.13 away and taken for gone).
  */
 export const SAME_COLOUR = 0.08;
+/**
+ * A thing at its place has the shape it had: its outline and the marked one share this much (intersection over union of
+ * the masks). Measured on recordings of a waiting room and a car park: 0.92-0.98 with the thing there, 0.84 at most
+ * without it (a piece of the bench outlined instead). The pattern alone called a black bag gone on every picture with
+ * it (0.48-0.68 against SAME_LOOK): in the dark it is the noise of the camera.
+ */
+export const SAME_SHAPE = 0.9;
+/** …its pattern then only has to be no other thing's (a poster leaves a spot of its shape): unrelated ones are at 0.8-1.1. */
+const SHAPE_LOOK = 0.75;
+/** A thing thinner than this, in pixels, has edges and a pattern of its compression: 0.87-0.92 and 0.7-0.93 there. */
+const SMALL_PX = 32;
+const SMALL_SHAPE = 0.85;
+/** The pattern of a small thing, or of a dark one (DARK), is mostly noise: only a wholly other one tells against it. */
+const NOISY_LOOK = 0.95;
 /** Darker than this (the sum of the mean R, G, B) a thing has no hue to tell: its pattern alone is compared. */
 const DARK = 90;
 /**
@@ -131,6 +157,20 @@ const DARK = 90;
  * someone stood in front at the first; with a person over its place then, the next (people stand by a table a while).
  */
 export const CONFIRM_MS = [5_000, 15_000, 45_000];
+/**
+ * A person hides the thing when their box takes this much more of its outline than anyone's did while it was seen: a
+ * box touching it was enough before, and beside someone who sat there all the time nothing could ever be told gone.
+ */
+const HIDES_MORE = 0.2;
+/** At the end of the time asked it may have gone a moment ago: the first look before the end is this near it. */
+const END_CONFIRM_MS = [2_000, ...CONFIRM_MS];
+/** Who is beside the thing: with its box this much of a person's own box away, looked at this long before and after. */
+const NEAR_REACH = 0.25;
+const NEAR_AROUND_MS = 1_000;
+/** One beside it this long before and after sat there all the time. */
+const NEAR_STAYS_MS = 6_000;
+const NEAR_LOOKS = 40;
+const NEAR_MOST = 3;
 /** The thing in hands looks turned and smaller or larger: its size within this factor, its look a little looser. */
 const CARRIED_SIZE = 3;
 const CARRIED_LOOK = SAME_LOOK * 1.4;
@@ -158,6 +198,42 @@ export function overlap(a: Place, b: Place): number {
   const inter = w * h;
   const union = a.width * a.height + b.width * b.height - inter;
   return union > 0 ? inter / union : 0;
+}
+
+/** The part of a box another one takes. */
+function sharedPart(of: Place, by: Place): number {
+  const w = Math.max(0, Math.min(of.x + of.width, by.x + by.width) - Math.max(of.x, by.x));
+  const h = Math.max(0, Math.min(of.y + of.height, by.y + by.height) - Math.max(of.y, by.y));
+  return of.width * of.height > 0 ? (w * h) / (of.width * of.height) : 0;
+}
+
+/** Whether an outline covers a point of the picture. */
+function covers(outline: Outline, x: number, y: number): boolean {
+  const u = (x - outline.box.x) / outline.box.width;
+  const v = (y - outline.box.y) / outline.box.height;
+  return u >= 0 && v >= 0 && u < 1 && v < 1 && outline.data[Math.floor(v * outline.height) * outline.width + Math.floor(u * outline.width)] > 127;
+}
+
+/** The overlap of two outlines themselves, not of their boxes: 1 the same shape at the same place. */
+export function sameShape(a: Outline, b: Outline): number {
+  const steps = 96;
+  const x = Math.min(a.box.x, b.box.x);
+  const y = Math.min(a.box.y, b.box.y);
+  const w = Math.max(a.box.x + a.box.width, b.box.x + b.box.width) - x;
+  const h = Math.max(a.box.y + a.box.height, b.box.y + b.box.height) - y;
+  let both = 0;
+  let either = 0;
+  for (let j = 0; j < steps; j++) {
+    for (let i = 0; i < steps; i++) {
+      const px = x + ((i + 0.5) * w) / steps;
+      const py = y + ((j + 0.5) * h) / steps;
+      const inA = covers(a, px, py);
+      const inB = covers(b, px, py);
+      if (inA && inB) both++;
+      if (inA || inB) either++;
+    }
+  }
+  return either ? both / either : 0;
 }
 
 /**
@@ -211,6 +287,15 @@ export function sameThing(marked: ThingLook, look: ThingLook, looseness = 1): bo
   if (marked.night || look.night) return true;
   const hue = colourDistance(marked.colour, look.colour);
   return hue === undefined || hue < SAME_COLOUR * looseness;
+}
+
+/** Whether what is outlined at the place of the marked thing is that thing: by its look, or by its shape and no other look. */
+export function sameInPlace(marked: { outline: Outline; look: ThingLook }, seen: { outline: Outline; look: ThingLook }): boolean {
+  if (sameThing(marked.look, seen.look)) return true;
+  const small = Math.min(marked.outline.width, marked.outline.height) < SMALL_PX;
+  if (sameShape(marked.outline, seen.outline) < (small ? SMALL_SHAPE : SAME_SHAPE)) return false;
+  const dark = marked.look.colour[0] + marked.look.colour[1] + marked.look.colour[2] < DARK;
+  return sameThing(marked.look, seen.look, (small || dark ? NOISY_LOOK : SHAPE_LOOK) / SAME_LOOK);
 }
 
 const centre = (box: Place) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
@@ -344,11 +429,36 @@ export async function followThing(sources: ThingSources, asked: Search): Promise
   if (result.lastThereMs !== undefined) result.lastThereMs = flip(result.lastThereMs);
   if (result.goneMs !== undefined) result.goneMs = flip(result.goneMs);
   if (result.turnedMs !== undefined) result.turnedMs = flip(result.turnedMs);
+  result.near = result.near?.map((p) => ({ ...p, atMs: flip(p.atMs) }));
   if (result.carried) {
     result.carried.track = result.carried.track.reverse().map((p) => ({ ...p, atMs: flip(p.atMs) }));
     if (result.carried.lastSeenMs !== undefined) result.carried.lastSeenMs = flip(result.carried.lastSeenMs);
   }
   return result;
+}
+
+/** Who was beside the thing about the moment it went, those who did not stay first, then by how long they were there. */
+async function besides(sources: ThingSources, box: Place, markMs: number, from: number, to: number): Promise<NearThing[]> {
+  const beside = async (t: number) => (await sources.people(t)).filter((p) => sharedPart(box, widened(p.box, NEAR_REACH)) > 0);
+  const id = (p: PersonThere) => JSON.stringify([p.eventId, p.trackId]);
+  // a person at rest is told of rarely: three looks for one moment
+  const about = async (t: number) => new Set((await Promise.all([-NEAR_AROUND_MS, 0, NEAR_AROUND_MS].map((d) => beside(t + d)))).flat().map(id));
+  const [atMark, before, after] = await Promise.all([about(markMs), about(from - NEAR_STAYS_MS), about(to + NEAR_STAYS_MS)]);
+  const found = new Map<string, NearThing>();
+  const start = Math.max(markMs, from - NEAR_AROUND_MS);
+  const step = Math.max(FOLLOW_STEP_MS, (to + NEAR_AROUND_MS - start) / NEAR_LOOKS);
+  for (let t = start; t <= to + NEAR_AROUND_MS; t += step) {
+    // one person in several of a camera's events at once is counted once a look for each
+    for (const p of await beside(Math.round(t))) {
+      const known = found.get(id(p));
+      if (known) known.times++;
+      else {
+        const stays = (atMark.has(id(p)) || before.has(id(p))) && after.has(id(p));
+        found.set(id(p), { eventId: p.eventId, trackId: p.trackId, atMs: p.tickMs ?? Math.round(t), times: 1, passing: !stays });
+      }
+    }
+  }
+  return [...found.values()].sort((a, b) => Number(b.passing) - Number(a.passing) || b.times - a.times).slice(0, NEAR_MOST);
 }
 
 async function followOutwards(sources: ThingSources, query: Search): Promise<ThingAnswer> {
@@ -397,7 +507,7 @@ async function followOutwards(sources: ThingSources, query: Search): Promise<Thi
   const mask = boxed && byBox.score >= MARK_SCORE ? boxed : pointed && byPoint.score >= MARK_SCORE && within(pointed.box) ? pointed : undefined;
   const look = mask ? await sources.lookOf(marked, mask) : undefined;
   if (!mask || !look) return { ...answer, state: 'not-outlined', pictures: { marked } };
-  const thing = { box: mask.box, area: mask.area, look };
+  const thing = { box: mask.box, area: mask.area, look, outline: mask };
   answer.outline = mask.box;
   answer.pictures.marked = marked;
 
@@ -423,7 +533,7 @@ async function followOutwards(sources: ThingSources, query: Search): Promise<Thi
         unreadable = true;
         continue;
       }
-      if (!sameThing(thing.look, seen, carried ? CARRIED_LOOK / SAME_LOOK : 1)) continue;
+      if (!(carried ? sameThing(thing.look, seen, CARRIED_LOOK / SAME_LOOK) : sameInPlace(thing, { outline: mask, look: seen }))) continue;
       const diff = patchDiff(thing.look.patch, seen.patch);
       possible.push({ outline: mask, diff });
     }
@@ -455,27 +565,38 @@ async function followOutwards(sources: ThingSources, query: Search): Promise<Thi
     const picture = await frame(t);
     if (!picture) return undefined;
     const outline = await found(picture, atPlace(), false);
-    if (outline) confirmed = Math.max(confirmed, t);
+    if (outline) {
+      confirmed = Math.max(confirmed, t);
+      beside = Math.max(beside, await hidden(t));
+    }
     return outline === undefined ? undefined : outline !== null;
   };
-  /** someone the camera tracked over its place at a time */
-  const covered = async (t: number) => (await sources.people(t)).some((p) => overlap(p.box, widened(thing.box, 0.3)) > 0);
+  /** the most of the thing's outline a box of one person takes at a time */
+  const hidden = async (t: number) => Math.max(0, ...(await sources.people(t)).map((p) => sharedPart(thing.box, p.box)));
+  /** the same while the thing was seen: who sits beside it all the time hides nothing */
+  let beside = await hidden(atMs);
+  /** someone the camera tracked in front of its place at a time */
+  const covered = async (t: number) => (await hidden(t)) > Math.min(beside + HIDES_MORE, 0.95);
   /**
    * Whether the thing is gone from its place at a time: not there then, and not there a few seconds later (earlier,
-   * `back`, at the end of the time asked) with nobody over the place; there then, someone stood in front of it.
+   * `back`, at the end of the time asked), with nobody in front of the place at one of the two; there then, someone
+   * stood in front of it. `unseen`: at none of the looks, but someone in front of its place at all of them, or no time
+   * left for a second one.
    */
-  const absent = async (t: number, back = false): Promise<boolean | undefined> => {
+  const absent = async (t: number, back = false): Promise<boolean | 'unseen' | undefined> => {
     const now = await there(t);
     if (now !== false) return now === undefined ? undefined : false;
-    for (const shift of CONFIRM_MS) {
+    let open = !(await covered(t));
+    for (const shift of back ? END_CONFIRM_MS : CONFIRM_MS) {
       const again = back ? t - shift : t + shift;
       if (again <= atMs || again > toMs) break;
       const seen = await there(again);
       if (seen === undefined) return undefined;
       if (seen) return false;
-      if (!(await covered(again))) return true;
+      open ||= !(await covered(again));
+      if (open) return true;
     }
-    return undefined;
+    return 'unseen';
   };
 
   // the moments its place changed after the mark, from the cheap keyframe looks; the outline says at which the thing went
@@ -489,6 +610,8 @@ async function followOutwards(sources: ThingSources, query: Search): Promise<Thi
   for (const change of place.changes.filter((c) => c.afterMs <= toMs)) {
     const gone = await absent(change.afterMs);
     if (gone === undefined) break;
+    // people in front of it for a minute: a later change, or the end, tells
+    if (gone === 'unseen') continue;
     if (!gone) {
       lastThere = confirmed;
       continue;
@@ -503,13 +626,14 @@ async function followOutwards(sources: ThingSources, query: Search): Promise<Thi
     if (goneAtEnd === undefined && problem) return { ...answer, state: 'no-outliner', problem };
     // the time ran out before the end was looked at: neither there nor gone can be said
     if (goneAtEnd === undefined && answer.cut) return { ...answer, state: 'cut', lastThereMs: lastThere };
-    if (goneAtEnd === undefined) return { ...answer, state: 'uncertain', lastThereMs: confirmed };
+    if (goneAtEnd === undefined || goneAtEnd === 'unseen') return { ...answer, state: 'uncertain', lastThereMs: confirmed };
     if (!goneAtEnd) return { ...answer, state: 'still-there', lastThereMs: confirmed };
     firstGone = toMs;
   }
   // narrowed to a second between a picture with it and one without (looks that cannot be told end the narrowing)
   while (firstGone - lastThere > GONE_EXACT_MS && !answer.cut) {
     const middle = Math.round((lastThere + firstGone) / 2);
+    // gone later for certain and not seen from here on: it went by now, whoever stood in front then
     const gone = await absent(middle);
     if (gone === undefined) break;
     if (gone) firstGone = middle;
@@ -522,6 +646,7 @@ async function followOutwards(sources: ThingSources, query: Search): Promise<Thi
   answer.gap = recorded.some((s, i) => i > 0 && s.startMs > lastThere && recorded[i - 1].endMs < firstGone);
   answer.pictures.before = await frame(lastThere);
   answer.pictures.after = await frame(firstGone);
+  if (!answer.gap) answer.near = await besides(sources, thing.box, atMs, lastThere, firstGone);
   if (!query.carried) return { ...answer, problem };
 
   // where it went: from the last picture with it, near where it was and in the hands of the people there

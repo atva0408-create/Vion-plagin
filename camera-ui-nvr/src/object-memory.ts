@@ -1,10 +1,11 @@
 // Only explicit observations. Keep the pointer, never another copy of a person's picture beyond archive retention.
 import { randomUUID } from 'node:crypto';
-import type { AssistantToolContext, AssistantToolImage, AssistantToolResult } from '@camera.ui/sdk';
+import type { AssistantToolContext, AssistantToolResult } from '@camera.ui/sdk';
 import type { AssistantHost } from './assistant.js';
 import type { Place } from './gone.js';
 import { SAME_LOOK, patchDiff } from './gone.js';
 import { patchOfPicture } from './frames.js';
+import { jpeg } from './tool-picture.js';
 import { locate, readOverview } from './visual-match.js';
 import type { Candidate } from './visual-match.js';
 
@@ -41,10 +42,6 @@ function region(value: unknown): Place | undefined {
   const { x, y, width, height } = value as Place;
   if ([x, y, width, height].every(Number.isFinite) && x >= 0 && y >= 0 && width >= 0.01 && height >= 0.01 && x + width <= 1 && y + height <= 1)
     return { x, y, width, height };
-}
-
-function picture(data: Uint8Array | undefined, caption: string): AssistantToolImage[] {
-  return data?.length ? [{ data: Buffer.from(data).toString('base64'), mimeType: 'image/jpeg', caption }] : [];
 }
 
 const memoryKey = (userId: string) => 'object-memory.v1.' + JSON.stringify(userId);
@@ -122,7 +119,7 @@ export async function objectMemory(
     if (frames === 'busy') return { error: 'Archive inspection is busy. Try again shortly.' };
     const frame = frames.get(at);
     if (!frame?.length) return { error: 'No readable recording for that time. Nothing saved.' };
-    if (preview) return { content: { preview: { action, object: name, ...describe(item) } }, images: picture(frame, name) };
+    if (preview) return { content: { preview: { action, object: name, ...describe(item) } }, images: jpeg(frame, name, id) };
     // Read again after the asynchronous decode so simultaneous edits to other objects are retained.
     const all = read();
     const other = all.filter((o) => !same(o));
@@ -189,7 +186,7 @@ export async function objectMemory(
   if (!current()) return changed;
   if (frames === 'busy') return { content: { ...content, frameStatus: 'Archive inspection busy. No visual verification.' } };
   const original = frames.get(last.at);
-  const images = picture(original, new Date(last.at).toISOString());
+  const images = jpeg(original, new Date(last.at).toISOString(), last.cameraId);
   content.sourceFrameAvailable = !!original?.length;
   if (!original?.length) {
     delete content.unconfirmedMatches;
@@ -198,7 +195,7 @@ export async function objectMemory(
   if (check) {
     const now = frames.get(check);
     content.checkedAt = new Date(check).toISOString();
-    images.push(...picture(now, new Date(check).toISOString()));
+    images.push(...jpeg(now, new Date(check).toISOString(), last.cameraId));
     content.comparison = now?.length && original?.length ? 'Compare both frames visually.' : 'Recording unavailable for one or both times.';
     if (original?.length && now?.length && last.area) {
       const patch = (data: Uint8Array) => patchOfPicture(store.ffmpegPath, data, last.area!).catch(() => undefined);

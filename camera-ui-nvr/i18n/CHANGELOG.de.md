@@ -1,3 +1,32 @@
+## [0.25.32]
+
+- Ein Ereignis, das ein Neustart abgeschnitten hat, erhält seine KI-Beschreibung nach dem nächsten Start, ebenso die Ereignisse, die in diesem Moment auf das Modell warteten. Bisher blieben sie für immer ohne Beschreibung. Was vor mehr als 15 Minuten endete, wird ohne Benachrichtigung beschrieben.
+- Die Suche in den Beschreibungen kennt mehr Alltagswörter: „Kind am Computer“ findet „ein Junge am Monitor“, „schläft“ findet „liegt im Bett“. „Kurier“ findet nicht mehr jeden, den die Kamera gesehen hat.
+
+## [0.25.31]
+
+- Suche nach Handlungen: Die „KI-Suche“ findet mit einem beliebigen Satz, was in den Aufzeichnungen geschieht: „eine Person ist gestürzt“, „Leute prügeln sich“, „jemand klettert über den Zaun“. Kurze Abschnitte der Ereignisse sieht sich der Dienst VION Video auf Ihrem Rechner mit NVIDIA-Karte an. Auch das ganze Archiv wird angesehen, die neuesten Ereignisse zuerst.
+- Ein Ereignis, das über seine Handlung gefunden wurde, öffnet sich an diesem Moment.
+- Genauso sucht der Assistent: „Wann ist im Hof jemand gestürzt?“.
+- Die „Privatsphäre“ einer Kamera gilt auch hier: Eine für alle Modelle gesperrte Kamera wird dem Dienst nie gesendet, eine nur für Heimmodelle nur, solange der Dienst im Heimnetz steht. Eine Adresse außerhalb des Hauses braucht https.
+- Der Zustand des Modells in den Einstellungen erscheint in der Sprache der Oberfläche.
+
+## [0.25.30]
+
+- Auch ähnliche Fahrzeuge, Tiere und Gegenstände lassen sich im Archiv finden, nicht nur Personen: ausgehend von einem Ereignis oder von dem, was im Bild markiert ist. Verglichen wird das Aussehen, nicht das Kennzeichen: ein Auto derselben Marke und Farbe sieht gleich aus. Gemessen an 60 Straßenkameras: ein anderes Bild desselben Autos ist in etwa 6 von 10 Suchen unter den ersten fünf. Die Kamera braucht die Suche nach Beschreibung (CLIP oder SigLIP).
+- Das kann auch der Assistent: „War dieses Auto schon einmal hier?“.
+- „Privatsphäre“ einer Kamera: Darf ihr Bild das Haus nicht verlassen, beschreibt kein Cloud-Modell ihre Ereignisse, und die Bilder werden dafür nicht vorbereitet. Das Protokoll nennt es einmal je Kamera.
+- Jedes Bild, das der Assistent vom Rekorder bekommt, nennt seine Kamera: der Kern kann es zurückhalten und führt es unter „Anfragen an das Modell“.
+
+## [0.25.29]
+
+- Eine markierte Person wird im Archiv viel besser gefunden. Genommen wird, wen die Kamera an der Markierung verfolgt hat, mit allen Aufnahmen; gesucht wird auf allen Kameras und im ganzen Archiv, und die sichersten Treffer helfen, die übrigen zu finden. Gemessen an 48 Personen und 11 Kameras: 53 % der Auftritte auf anderen Kameras statt 8 %, bei 5 von 1000 fremden Personen.
+- Die Seite zeigt, wer an der Markierung erkannt wurde, und „Route“ geht auch für eine markierte Person.
+- „Wohin ist es verschwunden?“ und „Wer hat es gebracht?“ für einen markierten Gegenstand: Er wird an seiner Form am Platz erkannt, nicht nur am Muster. Eine schwarze Tasche galt sonst als verschwunden, und neben sitzenden Menschen gab es gar keine Antwort. Die Antwort nennt auch, wer in diesen Sekunden daneben war.
+- KI-Beschreibungen erzählen, was geschah: wer handelte, was getan wurde und wie es endete. Jede Person wird einzeln und nah angesehen, Kleidung und Taschen werden nicht vertauscht. Modelle im Haus antworten um ein Mehrfaches schneller, und eine misslungene Antwort kostet nicht mehr die ganze Beschreibung.
+- Die Daten der Personensuche bleiben standardmäßig 30 Tage (bisher 7). Eine von Ihnen gespeicherte Zahl bleibt.
+- Eine Benachrichtigung mit KI-Beschreibung nennt die Art des Ereignisses, die Liste zeigt dessen Farbe.
+
 ## [0.25.28]
 
 - Mehrere ausgewählte Ereignisse lassen sich auf einmal herunterladen: ein ZIP-Archiv mit nummerierten MP4-Dateien, eine pro Ereignis. Auch eine Episode aus mehreren Kameras kann jetzt Sekunden davor und danach und das Datum im Bild haben.

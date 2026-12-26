@@ -49,8 +49,8 @@ const none = { startTime: T, segments: [] };
   assert.ok(plan.whole.includes(plan.close[0].atMs), 'taken from a picture read anyway');
   assert.deepEqual(plan.facts, [
     'людей в кадре одновременно: 2',
-    'человек 1: это Артём, в кадре 20 с, сначала слева, в конце справа, приблизился к камере',
-    'человек 2: в кадре 4 с, слева, почти на месте',
+    'человек 1: это Артём, сначала слева, в конце справа, приблизился к камере',
+    'человек 2: слева, почти на месте, потом его не видно',
   ]);
 }
 {
@@ -60,6 +60,46 @@ const none = { startTime: T, segments: [] };
   assert.deepEqual(parked.close.map((c) => c.who), ['транспорт 1']);
   assert.equal(planScene(none, []), undefined);
   assert.equal(planScene(none, [{ tMs: 'x' }, { tMs: T, world: 'broken' }, tick(1, [person(1, [0, 0, 0, 0])])] as never), undefined);
+}
+{
+  // a waiting room: three large ones sit by the camera, one of them hides the legs behind a bench at times; a small one
+  // walks in, takes a bag and leaves by the side. The largest were shown, and the one who did it to nobody
+  const sitting = (s: number) => [
+    person(1, [0.05, 0.3, 0.25, 0.6]),
+    person(2, [0.35, 0.3, 0.25, s % 4 < 2 ? 0.6 : 0.35]),
+    person(3, [0.65 + (s % 2) * 0.01, 0.3, 0.25, 0.6]),
+  ];
+  const ticks = Array.from({ length: 21 }, (_, s) =>
+    tick(s, [...sitting(s), ...(s >= 4 && s <= 14 ? [person(4, [Math.min(0.94, 0.4 + (s - 4) * 0.06), 0.1, 0.06, 0.22])] : [])]),
+  );
+  const plan = planScene(none, ticks as never)!;
+  assert.equal(plan.close.length, 3);
+  assert.ok(plan.close[0].box.width < 0.07, 'the one who walked comes first');
+  assert.ok(plan.whole.every((at) => at >= T + 4_000 && at <= T + 14_000), `the whole pictures are of the time of the deed: ${plan.whole.map((at) => at - T)}`);
+  assert.deepEqual(plan.facts, [
+    'людей в кадре одновременно: 4',
+    // four at once: the tracking renumbers people too often to say that somebody left
+    'человек 1: сначала посередине, в конце справа',
+    ...['слева', 'посередине', 'справа'].map((at, i) => `человек ${i + 2}: ${at}, почти на месте`),
+  ]);
+}
+{
+  // one walks to a parked car and gets in; the car across the yard is a part of the place
+  const near = { id: 8, label: 'vehicle', state: 'stationary', box: [0.6, 0.4, 0.25, 0.3] };
+  const across = { id: 9, label: 'vehicle', state: 'stationary', box: [0.02, 0.1, 0.2, 0.2] };
+  const walks = (until: number) => Array.from({ length: 21 }, (_, s) => tick(s, [near, across, ...(s <= until ? [person(1, [0.1 + s * 0.055, 0.42, 0.06, 0.26])] : [])]));
+  const got = planScene(none, walks(10) as never)!;
+  assert.deepEqual(got.close.map((c) => [c.who, c.label]), [['человек', 'person'], ['транспорт 1', 'vehicle']]);
+  assert.deepEqual(got.facts, ['человек: сначала слева, в конце справа, потом его не видно, последний раз у машины', 'транспорт 1: справа, почти на месте']);
+  // stopped on the way: no car has anything to do with it
+  const passing = planScene(none, walks(5) as never)!;
+  assert.deepEqual(passing.close.map((c) => c.who), ['человек']);
+  assert.equal(passing.facts.length, 1);
+  // out by the side of the picture
+  const left = planScene(none, Array.from({ length: 21 }, (_, s) => tick(s, s <= 10 ? [person(1, [Math.max(0, 0.5 - s * 0.05), 0.4, 0.06, 0.26])] : [across])) as never)!;
+  assert.deepEqual(left.facts, ['человек: сначала посередине, в конце слева, потом его в кадре нет, последний раз у края слева']);
+  // a small model read «в кадре 13 с» as thirteen people: no number but of people
+  for (const facts of [got.facts, passing.facts, left.facts]) for (const fact of facts) assert.doesNotMatch(fact, /\d+ с\b/);
 }
 {
   // no trace: the moment and the boxes its segments kept, and nothing on who went where
@@ -151,7 +191,7 @@ function walk(id: string, cameraId: string, traced = true) {
   assert.equal(Math.max(looks[3].width, looks[3].height), 448, 'a small person is brought closer');
   assert.ok(looks[3].red > 0.35, `they fill the close-up: ${looks[3].red}`);
   assert.ok(looks.slice(0, 3).every((l) => l.red > 0.005 && l.red < 0.05), `and are in every whole one: ${looks.map((l) => l.red)}`);
-  assert.deepEqual(facts, ['человек: в кадре 17 с, сначала слева, в конце справа']);
+  assert.deepEqual(facts, ['человек: сначала слева, в конце справа']);
   assert.equal(night, undefined);
   assert.equal(card?.[2], 7, 'the notification keeps the card');
 }
@@ -164,7 +204,7 @@ function walk(id: string, cameraId: string, traced = true) {
   // nothing recorded (a camera not recorded): the card as before, with what the tracking tells
   const lost = await internals.describePictures(walk('lost', 'unrecorded'));
   assert.deepEqual([lost.pictures.length, lost.pictures[0].data[2], lost.pictures[0].shows], [1, 7, undefined]);
-  assert.deepEqual(lost.facts, ['человек: в кадре 17 с, сначала слева, в конце справа']);
+  assert.deepEqual(lost.facts, ['человек: сначала слева, в конце справа']);
   // no trace, no boxes: the card alone
   const bare = await internals.describePictures(walk('bare', 'hall', false));
   assert.deepEqual([bare.pictures.length, bare.facts], [1, undefined]);

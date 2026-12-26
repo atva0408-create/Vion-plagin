@@ -55,6 +55,15 @@ interface Row {
   vec: Uint8Array;
 }
 
+/**
+ * The finds sure enough to be the person asked for, and how many of them are asked with as well (searchLike). One picture
+ * is one side of a person in one light: measured on 27 people of 10 cameras (MEVID, 2026-12-23), of the moments of the
+ * same person on another camera one picture alone reached 32 % at a likeness of 0.4, with the sure finds 52 %, and 0.2 %
+ * and 0.5 % of the other people came with them.
+ */
+const SURE = 0.45;
+const SURE_MOST = 10;
+
 /** The vectors a search scores exactly for each query vector, at least: every one of its window up to this many. */
 const CANDIDATES = 2000;
 
@@ -200,6 +209,34 @@ export class PersonIndex {
       }
     }
     return [...best.values()].sort((a, b) => b.score - a.score || b.ts - a.ts).slice(0, Math.max(0, o.limit));
+  }
+
+  /**
+   * The moments of the people who look like the asked ones, each asked for with what is surely them already: the finds
+   * most alike anywhere in the time (whatever cameras are listed) show them from other sides and in other light.
+   */
+  public async searchLike(queries: { model: string; vec: Float32Array; trackId?: number }[], o: PersonSearch): Promise<PersonHit[]> {
+    // several people of one moment are asked for each by themselves: their mean looks like nobody
+    const people = new Map<string, { model: string; vecs: Float32Array[] }>();
+    for (const q of queries) {
+      const key = `${q.model}/${q.trackId ?? ''}/${q.vec.length}`;
+      const one = people.get(key) ?? { model: q.model, vecs: [] };
+      one.vecs.push(normalize(q.vec));
+      people.set(key, one);
+    }
+    const asked: { model: string; vec: Float32Array }[] = [];
+    for (const { model, vecs } of people.values()) {
+      const sum = new Float32Array(vecs[0].length);
+      const add = (vec: Float32Array, weight: number) => vec.forEach((value, i) => (sum[i] += value * weight));
+      for (const vec of vecs) add(vec, 1);
+      const own = { model, vec: normalize(Float32Array.from(sum)) };
+      for (const hit of await this.search([own], { ...o, cameraIds: undefined, minScore: SURE, limit: SURE_MOST })) {
+        const [found] = this.vectors(hit.eventId, hit.seg, hit.trackId);
+        if (found?.model === model && found.vec.length === sum.length) add(normalize(found.vec), hit.score);
+      }
+      asked.push({ model, vec: normalize(sum) });
+    }
+    return this.search(asked, o);
   }
 
   /**

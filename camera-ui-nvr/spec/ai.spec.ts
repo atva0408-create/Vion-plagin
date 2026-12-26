@@ -333,13 +333,15 @@ assert.equal(asked.length, 1);
 assert.equal(asked[0]!.images, 1, 'the segment card goes to the model');
 assert.match(asked[0]!.prompt, /Камера: Подъезд/);
 assert.match(asked[0]!.prompt, /человек/);
-assert.match(asked[0]!.system, /на русском/);
+assert.match(asked[0]!.system, /по-русски/);
 const described = (await nvr.getEvents({ limit: 50 } as never)).events.find((e) => e.id === 'ev-courier')!;
 assert.equal(described.ai?.title, 'Курьер оставил посылку');
 assert.equal(described.ai?.model, 'qwen2.5-vl');
 assert.equal(published.length, 1);
 assert.equal(published[0]!.title, 'Подъезд: Курьер оставил посылку');
 assert.equal(published[0]!.deepLink, '/cameras/%D0%9F%D0%BE%D0%B4%D1%8A%D0%B5%D0%B7%D0%B4?startTs=7000');
+assert.equal((published[0]!.data as { level?: string }).level, 'green', 'the notice tells what kind of event it is of');
+assert.equal((published[0] as { severity?: string }).severity, undefined, 'and stays as quiet as a description is');
 
 // Russian search finds it by the description (different word forms), with no picture vector at all
 const byText = await nvr.searchEventsByText('курьера с посылкой', 10, 0.5);

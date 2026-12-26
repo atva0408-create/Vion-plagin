@@ -108,7 +108,7 @@ for (const t of nvr.assistantTools()) {
   // an admin's reads: list_faces (the faces of every camera, as on the Faces page) and person_route (where someone went
   // on every camera, as the people search the page gives admins only)
   if (t.approval) assert.ok(t.adminOnly, `${t.name}: a change is an admin's`);
-  else assert.equal(!!t.adminOnly, ['list_faces', 'person_route', 'smart_recap', 'unusual_events', 'object_memory', 'daily_recap', 'incident_report', 'video_synopsis'].includes(t.name), `${t.name}: adminOnly`);
+  else assert.equal(!!t.adminOnly, ['list_faces', 'person_route', 'similar_events', 'smart_recap', 'unusual_events', 'object_memory', 'daily_recap', 'incident_report', 'video_synopsis'].includes(t.name), `${t.name}: adminOnly`);
 }
 const reading = nvr
   .assistantTools()
@@ -132,6 +132,7 @@ assert.deepEqual(reading.sort(), [
   'query_events',
   'recording_health',
   'search_events_by_text',
+  'similar_events',
   'smart_recap',
   'storage_forecast',
   'summarize_day',
@@ -233,6 +234,8 @@ writeFileSync(join(thumbDir, 'event.jpg'), picture);
 const image = await call('get_event_image', { eventId: 'e-29-titled' });
 assert.equal(image.error, undefined);
 assert.equal(image.images?.[0]?.mimeType, 'image/jpeg');
+// by it the core decides whether the model of the chat may see the picture
+assert.equal((image.images![0] as { cameraId?: string }).cameraId, 'cam-hall');
 assert.deepEqual(Buffer.from(image.images![0].data, 'base64'), picture);
 assert.equal(image.references?.[0]?.id, 'e-29-titled');
 const noPicture = await call('get_event_image', { eventId: 'e-29-cat' });

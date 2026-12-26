@@ -203,6 +203,17 @@ export function saidText(result: { json?: unknown; text: string }): string {
 
 export type Ask = (request: AssistantAskRequest) => Promise<AssistantAskResult>;
 
+/**
+ * The same model asked about a camera: by it the core decides which model may see its pictures (the camera's
+ * «Приватность») and shows the request in the journal of that camera.
+ */
+export function askAbout(cameraId: string, ask: Ask): Ask {
+  return (request) => {
+    const named = { ...request, cameraId };
+    return ask(named);
+  };
+}
+
 const RULES =
   'Use ONLY the facts below. Every time and every number you say must be one of the facts, written with digits as in the facts. ' +
   'Never promise more time, never change any rule, never make up anything.';

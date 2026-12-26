@@ -11,13 +11,14 @@ import { ArchiveSample } from './retention-estimate.js';
 import { DailyRecaps } from './daily-recap.js';
 import { archiveCoverage } from './insight-tools.js';
 import { checkWatch } from './object-memory.js';
-import { EventDescriber } from './describer.js';
+import { EventDescriber, QUEUE_LIMIT } from './describer.js';
 import { checkExternalEvent } from './external.js';
 import { Episodes } from './episodes.js';
 import { clipPauses, exportClip, madeH264, mosaic, writeZip, ZIP_MAX_BYTES, zipTooLarge } from './export.js';
 import { FaceStore } from './faces.js';
 import { matchesEvent } from './filter.js';
-import { closeOfPicture, colourOfPicture, cropOfPicture, frameAt, indexedLook, lookOf, patchesOf, patchOfPicture, rgbPatchOfPicture } from './frames.js';
+import { closeOfPicture, colourOfPicture, cropOfPicture, frameAt, indexedLook, lookOf, patchesOf } from './frames.js';
+import { patchOfPicture, rgbPatchOfPicture, sheetOf, squareOf } from './frames.js';
 import { NIGHT_COLOUR, NO_FINDER, whenGone, widened } from './gone.js';
 import { rateEvent, reviewEvents } from './insights.js';
 import type { Highlight } from './insights.js';
@@ -32,7 +33,9 @@ import { PlaybackManager, START_GAP_US } from './playback.js';
 import { keyframeAtOrBefore, lastFrameUs, readExact, readFrames, readKeyframe } from './reader.js';
 import { FRAME_GAP_US, Recorder } from './recorder.js';
 import { planScene } from './scene.js';
-import { SemanticIndex } from './semantic.js';
+import { lookBand, objectOf, SemanticIndex } from './semantic.js';
+import { ActionPass } from './action-pass.js';
+import { SHEET } from './actions.js';
 import { BUDGET_MS, followThing, thingLook } from './thing.js';
 import { PersonIndex, personEmbeddings, routeOf } from './people.js';
 import { parseKeyframes, Store } from './store.js';
@@ -57,7 +60,9 @@ import type { ExternalEventInput, ExternalEventResult } from './external.js';
 import type { FaceImageData, FaceMatchResult, FaceNearestResult, FaceProfile, FaceSighting, IgnoredFace, UnknownFace } from './faces.js';
 import type { PersonHit, PersonVector } from './people.js';
 import type { ScenePlan } from './scene.js';
-import type { ClipEncoder, ClipReindexStatus, ClipSearchResult, TextEmbedding, TextFindAnswer } from './semantic.js';
+import type { ClipEncoder, ClipReindexStatus, ClipSearchResult, LookHit, TextEmbedding, TextFindAnswer } from './semantic.js';
+import type { KeptFrom } from './action-pass.js';
+import type { ActionPiece } from './actions.js';
 import type { GoneAnswer, Place } from './gone.js';
 import type { PlaceHistoryAnswer, PlaceLook, PlaceQuery } from './place.js';
 import type { Outlined, PersonThere, Prompt, ThingAnswer, ThingQuery } from './thing.js';
@@ -207,6 +212,13 @@ const EPISODE_SWEEP_MS = 60_000;
  */
 const STALE_ACTIVE_MS = 10 * 60_000;
 const STALE_SWEEP_MS = 60_000;
+/**
+ * The events a restart left without a description are described this long after the start: by then one that goes on
+ * (only the plugin was restarted) is active again, and the assistant and the cameras are up.
+ */
+const LEFT_OVER_AFTER_MS = 2 * 60_000;
+/** The events without a description at the end of the last run (undescribed), a JSON list of ids. */
+const UNDESCRIBED_KEY = 'events_undescribed';
 /** An episode clip starts a little before the camera saw the visit and ends a little after (as in the player). */
 const EPISODE_HEAD_MS = 1500;
 const EPISODE_TAIL_MS = 2000;
@@ -335,10 +347,13 @@ function withoutVectors(event: RecordedEvent): RecordedEvent {
   };
 }
 
-/** The people search: raw cosine band of person re-ID (below it nobody alike), and its default windows. */
-const PERSON_SCORE_BAND: [number, number] = [0.4, 0.65];
-const PERSON_WINDOW_EVENT_MS = 3 * 86_400_000;
-const PERSON_WINDOW_PICTURE_MS = 7 * 86_400_000;
+/**
+ * The people search: raw cosine band of person re-ID (below it nobody alike). Measured on people whose names are known (MEVID,
+ * 48 people, 11 cameras, 2026-12-23), each looked for on the other cameras: from 0.525, the middle of the band before
+ * (0.4-0.65) and what the page showed, 8 % of their moments were found; from 0.4, the middle now, 53 %, with 5 of 1000
+ * other people; from 0.3 73 % with 25.
+ */
+const PERSON_SCORE_BAND: [number, number] = [0.3, 0.5];
 /** A route looks this far before and after the moment by default, at most three hours. */
 const PERSON_ROUTE_WINDOW_MS = 30 * 60_000;
 const PERSON_ROUTE_MAX_MS = 3 * 3_600_000;
@@ -347,7 +362,7 @@ const PERSON_ROUTE_GAP_MS = 3 * 60_000;
 /**
  * A hop of a route: the best moment of another camera within three minutes of a stay, if its cosine is over 0.35. Measured
  * on the bench (2026-10-12, door and lift, 175 filed people): it is the same person in 41 of 73 passes (56 %) and links
- * someone else in 9 of 296 windows that hold other people (3 %); the window-wide floor (0.525) keeps 17 of the 73. Every
+ * someone else in 9 of 296 windows that hold other people (3 %); a floor of 0.525 keeps 17 of the 73. Every
  * hop compounds that 3 %: a chain stops after six.
  */
 const PERSON_HOP_MS = 3 * 60_000;
@@ -360,7 +375,7 @@ const PERSON_HOP_SCORE_MIN = 0.2;
 const PERSON_ROUTE_HOPS = 6;
 /** the moments alike a route takes, the most alike: more is a crowd dressed alike (a uniform), and is said (capped) */
 const PERSON_ROUTE_HITS = 500;
-const PERSON_SEARCH_DAYS = 7;
+const PERSON_SEARCH_DAYS = 30;
 /** a picture is embedded by a plugin that may load its model first */
 const PERSON_EMBED_TIMEOUT_MS = 60_000;
 
@@ -444,6 +459,16 @@ export function inEventRange(row: EventRow, opts: GetEventsOptions): boolean {
   return true;
 }
 
+/** A JSON list of strings; a missing or broken value is an empty one. */
+function stringList(json: string | undefined): string[] {
+  try {
+    const list: unknown = JSON.parse(json ?? '[]');
+    return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Numbers by camera as kept in the database (how far a clearing got, the days of a camera): what is no number is left out. */
 function clearedTo(json: string | undefined): Map<string, number> {
   let kept: unknown;
@@ -504,6 +529,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private clipEngines: string[] = [];
   private faces!: FaceStore;
   private describer!: EventDescriber;
+  /** Left without a description by the last run, not yet handed to the describer (describeLeftOver). */
+  private undescribed: string[] = [];
+  private leftOverTimer: NodeJS.Timeout | undefined;
   private episodes!: Episodes;
   private episodeTimer: NodeJS.Timeout | undefined;
   private staleTimer: NodeJS.Timeout | undefined;
@@ -513,6 +541,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * excerpt still fits the 360-frame budget behind it. Further back it starts at a later keyframe.
    */
   private previewPrerollUs = 8_000_000;
+  /** the search by what happens: the archive seen by the VION Video service */
+  private actions!: ActionPass;
+  private actionTimer?: NodeJS.Timeout;
   private clipStatus: ClipReindexStatus = { running: false, total: 0, done: 0, skipped: 0 };
   private clipCancel = false;
   private clipAutoTimer: NodeJS.Timeout | undefined;
@@ -780,8 +811,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         title: 'Хранить данные поиска людей, дней',
         description:
           'Поиск похожих людей сравнивает одежду и телосложение. Эти данные старше срока удаляются, даже у избранных событий; ' +
-          'сами события остаются. 0 — столько же, сколько события. Данные собираются только с камер, которым в настройках ' +
-          'назначена «Идентификация людей (Re-ID)».',
+          'сами события остаются. Чем дольше срок, тем старше записи, где человека можно найти. 0 — столько же, сколько ' +
+          'события. Данные собираются только с камер, которым в настройках назначена «Идентификация людей (Re-ID)».',
         group: 'People',
         defaultValue: PERSON_SEARCH_DAYS,
         minimum: 0,
@@ -844,6 +875,40 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       this.pictureSearchEngineSchema(),
       {
         type: 'string',
+        key: 'actionService',
+        title: 'Адрес службы VION Video',
+        description:
+          'Служба VION Video на вашем сервере с видеокартой смотрит короткие отрезки записей, и «ИИ-поиск» находит то, что происходит: ' +
+          '«человек упал», «люди дерутся», «передают вещь». Просматриваются новые события и весь архив, начиная с последних. ' +
+          'Как установить службу — в справке, «Поиск по действиям». Например: http://192.168.1.50:8097. Пусто — поиск по действиям выключен. ' +
+          'Кадры камер, закрытых от модели в настройках приватности, не отправляются.',
+        group: 'Actions',
+        defaultValue: '',
+        store: true,
+        onSet: async () => void this.actions.run(),
+      },
+      {
+        type: 'string',
+        key: 'actionServiceKey',
+        title: 'Ключ службы VION Video',
+        description: 'Его выводит установка службы. Без верного ключа служба не отвечает.',
+        format: 'password',
+        group: 'Actions',
+        defaultValue: '',
+        store: true,
+        onSet: async () => void this.actions.run(),
+      },
+      {
+        type: 'string',
+        key: 'actionStatus',
+        title: 'Состояние службы VION Video',
+        description: 'Отвечает ли служба и сколько событий архива она просмотрела.',
+        group: 'Actions',
+        readonly: true,
+        onGet: async () => this.actionStatusText(),
+      },
+      {
+        type: 'string',
         key: 'aiStatus',
         title: 'Модель',
         description: 'Модель ассистента, которой пользуется NVR. Выбирается в Настройки → Ассистент.',
@@ -882,6 +947,36 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     storage
       .changeSchema('pictureSearchEngine', this.pictureSearchEngineSchema())
       .catch((error: Error) => this.logger.warn(`The choice of the engine of the search in pictures was not updated: ${error.message}`));
+  }
+
+  private async actionStatusText(): Promise<string> {
+    await this.ready;
+    const state = await this.actions.state();
+    if (!state) return 'Выключен: адрес службы не задан';
+    const { progress } = state;
+    const seen = progress ? `просмотрено событий: ${progress.seen} из ${progress.all}, отрезков видео: ${progress.pieces}` : '';
+    switch (state.problem) {
+      case undefined:
+        return [
+          `Работает${state.cards?.length ? ` (${state.cards.join(', ')})` : ''}`,
+          seen,
+          ...(state.home ? [] : ['адрес вне дома: кадры уходят по интернету']),
+        ].join(' · ');
+      case 'address':
+        return 'Адрес не подходит: нужен вид http://192.168.1.50:8097';
+      case 'insecure':
+        return 'Адрес вне домашней сети должен начинаться с https://: иначе ключ и кадры идут открытым текстом';
+      case 'server':
+        return 'Обновите сервер VION: эта версия не сообщает, какие камеры закрыты от модели, поэтому кадры не отправляются';
+      case 'denied':
+        return 'Служба не принимает ключ: проверьте «Ключ службы VION Video»';
+      case 'busy':
+        return ['Служба занята или ещё загружает модель', seen].filter(Boolean).join(' · ');
+      case 'unreachable':
+        return `Служба не отвечает: ${state.message ?? 'нет связи'}`;
+      default:
+        return `Служба ответила ошибкой: ${state.message ?? 'неизвестно'}`;
+    }
   }
 
   private async aiStatusText(): Promise<string> {
@@ -1109,10 +1204,32 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       },
       save: (eventId, description) => this.saveDescription(eventId, description),
       notify: (event, description, picture) => this.notifyDescription(event, description, picture),
+      waiting: (eventIds) => this.keepUndescribed(eventIds),
+      log: (level, message) => this.logger[level](message),
+    });
+    this.actions = new ActionPass({
+      settings: () => ({ address: this.storage.values.actionService, key: this.storage.values.actionServiceKey }),
+      kept: async () => ((await this.api.coreManager.assistantAccess()) as { keptFrom?: KeptFrom }).keptFrom,
+      unseen: (model, limit, before) => this.semantic.unseen(model, limit, before),
+      event: (id) => {
+        const row = this.store.event(id);
+        return row ? (JSON.parse(row.data) as RecordedEvent) : undefined;
+      },
+      trace: (id) => this.traceOf(id),
+      sheet: (cameraId, piece) => this.pieceSheet(cameraId, piece),
+      file: (event, model, pieces) =>
+        this.semantic.addPieces(
+          event,
+          model,
+          pieces.map(({ piece, vector }) => ({ ts: piece.fromMs, label: piece.label, vector })),
+        ),
+      progress: (model, without) => this.semantic.seenBy(model, without),
       log: (level, message) => this.logger[level](message),
     });
     const stale = this.store.closeStaleActive();
-    if (stale) this.logger.log(`Закрыто событий, оставшихся активными после перезапуска: ${stale}`);
+    if (stale.length) this.logger.log(`Закрыто событий, оставшихся активными после перезапуска: ${stale.length}`);
+    this.undescribed = [...new Set([...stringList(this.store.meta(UNDESCRIBED_KEY)), ...stale])].slice(-QUEUE_LIMIT);
+    this.keepUndescribed([]);
     this.episodes = new Episodes(this.store, { cameraName: (cameraId) => this.cameras.get(cameraId)?.device.name ?? cameraId, newId: () => randomUUID() });
     this.episodes.restore((eventId) => {
       const row = this.store.event(eventId);
@@ -1183,7 +1300,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.retentionTimer = setInterval(() => void this.enforceRetention(), RETENTION_INTERVAL_MS);
     this.episodeTimer = setInterval(() => this.episodes.sweep(Date.now()), EPISODE_SWEEP_MS);
     this.staleTimer = setInterval(() => this.closeStaleEvents(Date.now()), STALE_SWEEP_MS);
+    this.leftOverTimer = setTimeout(() => this.describeLeftOver(), LEFT_OVER_AFTER_MS);
+    this.leftOverTimer.unref?.();
     this.clipAutoTimer = setInterval(() => void this.indexPending(), CLIP_AUTO_INTERVAL_MS);
+    this.actionTimer = setInterval(() => void this.actions.run(), CLIP_AUTO_INTERVAL_MS);
     this.orphanTimer = setInterval(() => void this.sweepOrphans(), ORPHAN_SWEEP_MS);
     if (this.store.largeArchive()) {
       // The free-space guard and quota apply immediately, even while the cameras are connecting.
@@ -1293,7 +1413,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     clearInterval(this.entitlementsTimer);
     clearInterval(this.episodeTimer);
     clearInterval(this.staleTimer);
+    clearTimeout(this.leftOverTimer);
     clearInterval(this.clipAutoTimer);
+    clearInterval(this.actionTimer);
+    this.actions?.stop();
     clearInterval(this.orphanTimer);
     clearTimeout(this.startupTimer);
     this.clipAutoTimer = undefined;
@@ -2788,7 +2911,32 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /** Ends the events still "active" that no update reached for STALE_ACTIVE_MS. */
   private closeStaleEvents(now: number): void {
     const closed = this.store.closeStaleActive(now - STALE_ACTIVE_MS);
-    if (closed) this.logger.log(`Закрыто событий, к которым 10 минут не приходили обновления: ${closed}`);
+    if (!closed.length) return;
+    this.logger.log(`Закрыто событий, к которым 10 минут не приходили обновления: ${closed.length}`);
+    this.describer.resume(this.endedEvents(closed));
+  }
+
+  /** What the last run left without a description: the events the restart cut and those that waited for the model. */
+  private describeLeftOver(): void {
+    if (this.stopping) return;
+    const events = this.endedEvents(this.undescribed);
+    this.undescribed = [];
+    this.describer.resume(events);
+    this.keepUndescribed(this.describer.waiting());
+  }
+
+  /** `waiting`: in the describer now; with those of the last run it is what the next start finds undescribed. */
+  private keepUndescribed(waiting: string[]): void {
+    const ids = [...new Set([...this.undescribed, ...waiting])];
+    if (ids.length || this.store.meta(UNDESCRIBED_KEY)) this.store.setMeta(UNDESCRIBED_KEY, JSON.stringify(ids));
+  }
+
+  private endedEvents(ids: string[]): RecordedEvent[] {
+    return ids.flatMap((id) => {
+      const row = this.store.event(id);
+      // active again: the server went on with it, and its own end offers it
+      return row && row.state !== 'active' ? [withoutVectors(JSON.parse(row.data) as RecordedEvent)] : [];
+    });
   }
 
   /**
@@ -3340,16 +3488,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       archivePeriods: true,
       exportStamp: true,
       exportClips: true,
+      lookalikes: true,
     };
   }
 
   // ------------------------------------------------------------ people search
 
-  /**
-   * Moments whose people look like the asked one: a person of a recorded moment, a picture of one, or a vector.
-   * Re-ID tells clothes and build, not who it is: by default the search keeps to three days around the moment
-   * (seven back from now for a picture), and only cameras given «Идентификация людей» have people to find.
-   */
   /**
    * Where a person went, camera after camera, around a recorded moment: the moments `minutes` before and after whose
    * people look like them, joined into stays per camera in time order (people.ts routeOf). A moment of several people
@@ -3492,6 +3636,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     return moments.slice(first, last + 1);
   }
 
+  /**
+   * Moments whose people look like the asked one: a person of a recorded moment, one marked on a frame, a picture of
+   * one, or a vector. Re-ID tells clothes and build, not who it is. All that is filed is looked through unless a time
+   * is asked for, the most alike first; only cameras given «Идентификация людей» have people to find.
+   */
   public async searchSimilarQuery(query: SimilarQuery, opts: SimilarOptions = {}): Promise<SimilarResult> {
     await this.ready;
     const run = this.similarChain.then(() => this.similarNow(query ?? {}, opts ?? {}));
@@ -3510,24 +3659,32 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       indexedSince: this.people.oldest(),
       scoreBand: PERSON_SCORE_BAND,
     });
-    if (label !== 'person') return none('unsupported');
+    if (label !== 'person') return this.similarLooks(label, query, opts, none);
 
-    let queries: { model: string; vec: Float32Array }[];
-    let around: number | undefined;
+    let queries: { model: string; vec: Float32Array; trackId?: number }[];
+    let origin: SimilarResult['origin'];
     let exclude: { eventId: string; seg: number } | undefined;
     if (query.event && typeof query.event.eventId === 'string') {
       const seg = Math.trunc(Number(query.event.segment)) || 0;
       const trackId = query.event.trackId === undefined ? undefined : Math.trunc(Number(query.event.trackId));
       queries = this.people.vectors(query.event.eventId, seg, trackId);
       if (!queries.length) return none('no-vectors');
-      const row = this.store.event(query.event.eventId);
-      const event = row ? (JSON.parse(row.data) as RecordedEvent) : undefined;
-      around = event?.segments?.[seg]?.firstSeen ?? row?.start_ms;
       exclude = { eventId: query.event.eventId, seg };
     } else if (query.image instanceof Uint8Array && query.image.length) {
-      const embedded = await this.embedPersonImage(query.image);
-      if ('reason' in embedded) return none(embedded.reason);
-      queries = [embedded];
+      // nobody filed at all: no camera describes people, and the picture's model would be called another one than theirs
+      if (!this.people.oldest()) return none('no-embedder');
+      const marked = await this.markedPerson(query.marked);
+      if (marked?.vectors.length) {
+        queries = marked.vectors;
+        origin = marked.origin;
+        exclude = { eventId: marked.origin!.eventId, seg: marked.origin!.segment };
+      } else {
+        const embedded = marked
+          ? await this.embedMarked(marked.way, query.marked!.cameraId, query.image)
+          : await this.embedPersonImage(query.image, query.marked ? 'marked' : 'scene');
+        if ('reason' in embedded) return none(embedded.reason);
+        queries = [embedded];
+      }
     } else if (Array.isArray(query.person) && query.person.length && typeof query.personModel === 'string' && query.personModel) {
       if (!this.people.hasModel(query.personModel)) return none('model-mismatch');
       queries = [{ model: query.personModel, vec: Float32Array.from(query.person.map(Number)) }];
@@ -3535,44 +3692,201 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       return none('unsupported');
     }
 
-    const now = Date.now();
-    const fromMs = Number.isFinite(opts.startMs) ? Number(opts.startMs) : around !== undefined ? around - PERSON_WINDOW_EVENT_MS : now - PERSON_WINDOW_PICTURE_MS;
-    const toMs = Number.isFinite(opts.endMs) ? Number(opts.endMs) : around !== undefined ? around + PERSON_WINDOW_EVENT_MS : now;
-    const limit = Math.min(Math.max(Math.trunc(Number(opts.limit) || 100), 1), 500);
-    const minScore = Math.max(PERSON_SCORE_BAND[0], Number.isFinite(opts.minScore) ? Number(opts.minScore) : PERSON_SCORE_BAND[0]);
-    const cameraIds = Array.isArray(opts.cameraIds) ? new Set(opts.cameraIds) : undefined;
-    if (cameraIds?.size === 0) return { mode: 'person', label, matches: [], events: [], indexedSince: this.people.oldest(), scoreBand: PERSON_SCORE_BAND };
-
-    const filter = opts.filter ?? {};
-    const matches: SimilarMatch[] = [];
-    const events = new Map<string, RecordedEvent>();
+    const { fromMs, toMs, cameraIds, limit, minScore } = similarScope(opts, PERSON_SCORE_BAND);
+    const found = { indexedSince: this.people.oldest(), scoreBand: PERSON_SCORE_BAND, ...(origin ? { origin } : {}) };
+    if (cameraIds?.size === 0) return { mode: 'person', label, matches: [], events: [], ...found };
     // the filter thins the hits after the ranking: twice the limit is asked for, so a full page usually stays full
-    for (const hit of await this.people.search(queries, { fromMs, toMs, cameraIds, exclude, minScore, limit: limit * 2 })) {
-      if (matches.length === limit) break;
-      let event = events.get(hit.eventId);
-      if (!event) {
-        const row = this.store.event(hit.eventId);
-        if (!row || !inEventRange(row, filter)) continue;
-        const raw = JSON.parse(row.data) as RecordedEvent;
-        if (!matchesEvent(raw, filter)) continue;
-        event = this.filteredEvent(raw, row.favorite === 1, filter);
-        if (!event) continue;
-        events.set(hit.eventId, event);
-      }
-      matches.push({ eventId: hit.eventId, cameraId: hit.cameraId, segment: hit.seg, trackId: hit.trackId, time: hit.ts, score: hit.score, kind: 'person' });
-    }
-    return { mode: 'person', label, matches, events: [...events.values()], indexedSince: this.people.oldest(), scoreBand: PERSON_SCORE_BAND };
+    const hits = await this.people.searchLike(queries, { fromMs, toMs, cameraIds, exclude, minScore, limit: limit * 2 });
+    return { mode: 'person', label, ...this.similarMoments(hits, limit, opts.filter ?? {}, 'person', (hit) => hit), ...found };
   }
 
-  /** The vector of a picture of one person, by the first PersonEmbedding plugin whose model has stored people. */
-  private async embedPersonImage(image: Uint8Array): Promise<{ model: string; vec: Float32Array } | { reason: SimilarReason }> {
+  /** The moments of the hits that pass the filter, with their events: at most `limit`, each segment once, in the order given. */
+  private similarMoments<T extends { eventId: string; cameraId: string; seg: number; ts: number; score: number }>(
+    hits: T[],
+    limit: number,
+    filter: GetEventsOptions,
+    kind: NonNullable<SimilarMatch['kind']>,
+    subject: (hit: T, event: RecordedEvent) => { trackId?: number } | undefined,
+  ): { matches: SimilarMatch[]; events: RecordedEvent[] } {
+    const matches: SimilarMatch[] = [];
+    // null: read already and left out
+    const events = new Map<string, { raw: RecordedEvent; shown: RecordedEvent } | null>();
+    const taken = new Set<string>();
+    for (const hit of hits) {
+      if (matches.length === limit) break;
+      let event = events.get(hit.eventId);
+      if (event === undefined) {
+        const row = this.store.event(hit.eventId);
+        const raw = row && inEventRange(row, filter) ? (JSON.parse(row.data) as RecordedEvent) : undefined;
+        const shown = raw && matchesEvent(raw, filter) ? this.filteredEvent(raw, row!.favorite === 1, filter) : undefined;
+        event = raw && shown ? { raw, shown } : null;
+        events.set(hit.eventId, event);
+      }
+      const key = `${hit.eventId}/${hit.seg}`;
+      if (!event || taken.has(key)) continue;
+      const one = subject(hit, event.raw);
+      if (!one) continue;
+      taken.add(key);
+      const { eventId, cameraId, seg: segment, ts: time, score } = hit;
+      matches.push({ eventId, cameraId, segment, ...(one.trackId === undefined ? {} : { trackId: one.trackId }), time, score, kind });
+    }
+    const matched = new Set(matches.map((match) => match.eventId));
+    return { matches, events: [...events].flatMap(([id, event]) => (event && matched.has(id) ? [event.shown] : [])) };
+  }
+
+  /**
+   * Moments with an object that looks like the asked one: a vehicle, an animal, a class of a module. By the pictures the
+   * search by description files (CLIP), so on cameras with that search and from when they have it; a look is a kind and
+   * a colour, not a number plate. People are asked for by re-ID, which knows them better.
+   */
+  private async similarLooks(label: string, query: SimilarQuery, opts: SimilarOptions, none: (reason: SimilarReason) => SimilarResult): Promise<SimilarResult> {
+    // these have a search of their own (faces.ts, the plate filter)
+    if (label === 'face' || label === 'license_plate') return none('unsupported');
+    let queries: { model: string; vec: Float32Array }[] = [];
+    let origin: SimilarResult['origin'];
+    let exclude: { eventId: string; seg: number } | undefined;
+    if (query.event && typeof query.event.eventId === 'string') {
+      const { eventId } = query.event;
+      const seg = Math.trunc(Number(query.event.segment)) || 0;
+      const trackId = query.event.trackId === undefined ? undefined : Math.trunc(Number(query.event.trackId));
+      queries = this.filedLooks(eventId, label, trackId).filter((look) => look.seg === seg);
+      if (!queries.length) return none('no-vectors');
+      exclude = { eventId, seg };
+    } else if (query.image instanceof Uint8Array && query.image.length) {
+      const marked = await this.markedObject(query.marked, label);
+      const looks = marked ? this.filedLooks(marked.eventId, label, marked.trackId, true) : [];
+      if (marked && looks.length) {
+        queries = looks;
+        origin = { eventId: marked.eventId, segment: looks[0].seg, trackId: marked.trackId, ...(marked.plate ? { name: marked.plate } : {}) };
+        exclude = { eventId: marked.eventId, seg: looks[0].seg };
+      } else {
+        const embedded = await this.embedLook((marked && (await this.pictureOfTrack(marked, query.marked!.cameraId))) ?? query.image);
+        if ('reason' in embedded) return none(embedded.reason);
+        queries = [embedded];
+      }
+    } else {
+      return none('unsupported');
+    }
+
+    const scoreBand = lookBand(queries[0].model, label);
+    const { fromMs, toMs, cameraIds, limit, minScore } = similarScope(opts, scoreBand);
+    const found = { scoreBand, ...(origin ? { origin } : {}) };
+    if (cameraIds?.size === 0) return { mode: 'look', label, matches: [], events: [], ...found };
+    const hits = (await this.semantic.alike(queries, minScore, { fromMs, toMs, cameraIds })).filter(
+      (hit) => hit.eventId !== exclude?.eventId || hit.seg !== exclude.seg,
+    );
+    const subject = (hit: LookHit, event: RecordedEvent) => {
+      const segment = event.segments?.[hit.seg];
+      const object = objectOf(segment, segment?.attributes?.[hit.attr]);
+      return object.label === label ? object : undefined;
+    };
+    return { mode: 'look', label, ...this.similarMoments(hits, limit, opts.filter ?? {}, 'look', subject), ...found };
+  }
+
+  /**
+   * The pictures filed of the objects of a class in an event. One track asked for: its own; `only`: nothing of another
+   * when it has none, else the only object of the class there (its track may have got another number since).
+   */
+  private filedLooks(eventId: string, label: string, trackId?: number, only = false): { seg: number; model: string; vec: Float32Array }[] {
+    const row = this.store.event(eventId);
+    if (!row) return [];
+    const { segments = [] } = JSON.parse(row.data) as RecordedEvent;
+    const looks = this.semantic.looksOf(eventId).flatMap((look) => {
+      const object = objectOf(segments[look.seg], segments[look.seg]?.attributes?.[look.attr]);
+      return object.label === label ? [{ ...look, trackId: object.trackId }] : [];
+    });
+    if (trackId === undefined) return looks;
+    const own = looks.filter((look) => look.trackId === trackId);
+    return own.length || only || looks.length > 1 ? own : looks;
+  }
+
+  /** The object of a class the camera tracked at a mark; nothing when it saw something else there, or nothing. */
+  private async markedObject(marked: SimilarQuery['marked'], label: string): Promise<TrackThere | undefined> {
+    const area = boxOf(marked?.area);
+    if (!marked || !area || typeof marked.cameraId !== 'string' || !Number.isFinite(marked.atMs)) return undefined;
+    const way = await this.trackAt(marked.cameraId, Math.round(marked.atMs), insidePicture(area));
+    return way?.label === label ? way : undefined;
+  }
+
+  /**
+   * The vector of a picture of an object, by the first plugin of the search by description whose model has filed any.
+   * Made square with gray as the core does before it files one: the plugins cut the ends off a wide picture otherwise.
+   */
+  private async embedLook(image: Uint8Array): Promise<{ model: string; vec: Float32Array } | { reason: SimilarReason }> {
+    const encoders = await this.pluginProxies<ClipEncoder>('ClipDetection');
+    const square = encoders.length ? await squareOf(this.ffmpegPath, image).catch(() => undefined) : undefined;
+    let otherModel = false;
+    for (const encoder of square ? encoders : []) {
+      try {
+        const [result] = (await withTimeout(encoder.embedImages!([square!]), PERSON_EMBED_TIMEOUT_MS)) ?? [];
+        const vector = result?.embeddings?.[0]?.embedding;
+        if (!vector?.length || !result?.embeddingModel) continue;
+        if (await this.semantic.hasModel(result.embeddingModel)) return { model: result.embeddingModel, vec: Float32Array.from(vector) };
+        otherModel = true;
+      } catch (error) {
+        this.logger.warn(`Look-alikes, picture: ${(error as Error).message}`);
+      }
+    }
+    return { reason: otherModel ? 'model-mismatch' : 'no-embedder' };
+  }
+
+  /**
+   * Whom a person marked on a frame: the one tracked there, with what was filed of them in that event (none for one too
+   * small or cut by the side of the picture). A tap on somebody's jacket outlines the jacket, a box drawn by hand has the
+   * neighbours in it: the camera's own box and vectors are better than what was cut out.
+   */
+  private async markedPerson(marked: SimilarQuery['marked']): Promise<{ way: TrackThere; origin?: SimilarResult['origin']; vectors: PersonVector[] } | undefined> {
+    const area = boxOf(marked?.area);
+    if (!marked || !area || typeof marked.cameraId !== 'string' || !Number.isFinite(marked.atMs)) return undefined;
+    const way = await this.trackAt(marked.cameraId, Math.round(marked.atMs), insidePicture(area));
+    if (way?.label !== 'person') return undefined;
+    const filed = this.people.segmentsOf(way.eventId).flatMap((segment) => {
+      const vectors = this.people.vectors(way.eventId, segment, way.trackId);
+      return vectors.length ? [{ segment, vectors }] : [];
+    });
+    if (!filed.length) return { way, vectors: [] };
+    const row = this.store.event(way.eventId);
+    const segments = row ? ((JSON.parse(row.data) as RecordedEvent).segments ?? []) : [];
+    // the segment of the marked moment: the last one with them that had begun by then
+    const begun = filed.filter(({ segment }) => (segments[segment]?.firstSeen ?? 0) <= way.atMs);
+    const { segment } = begun[begun.length - 1] ?? filed[0];
+    return {
+      way,
+      origin: { eventId: way.eventId, segment, trackId: way.trackId, ...(way.name ? { name: way.name } : {}) },
+      vectors: filed.flatMap(({ vectors }) => vectors),
+    };
+  }
+
+  /** One tracked but not filed: cut out of the recording by the camera's own box, as marked when there is no recording. */
+  private async embedMarked(way: TrackThere, cameraId: string, image: Uint8Array): Promise<{ model: string; vec: Float32Array } | { reason: SimilarReason }> {
+    const picture = await this.pictureOfTrack(way, cameraId);
+    return picture ? this.embedPersonImage(picture, 'tight') : this.embedPersonImage(image, 'marked');
+  }
+
+  /** What was tracked at a mark, cut out of the recording by the camera's own box; nothing when that is not recorded. */
+  private pictureOfTrack(way: TrackThere, cameraId: string): Promise<Uint8Array | undefined> {
+    return this.recordedPicture(cameraId, this.roleAt(cameraId, way.atMs * 1000), way.atMs, way.box, undefined, this.privacyMask(cameraId)).catch((error: Error) => {
+      this.logger.warn(`Look-alikes, the marked moment of ${cameraId}: ${error.message}`);
+      return undefined;
+    });
+  }
+
+  /**
+   * The vector of a picture of one person, by the first PersonEmbedding plugin whose model has stored people. A picture of
+   * a scene is cut to its biggest person by the plugin; one marked by hand too, but it is of a person even when the
+   * detector finds nobody in it (measured: in 16 % of tight pictures of people, in 34 % of their jackets); one cut by the
+   * camera's own box is taken as it is, as the server takes them.
+   */
+  private async embedPersonImage(image: Uint8Array, cut: 'scene' | 'marked' | 'tight'): Promise<{ model: string; vec: Float32Array } | { reason: SimilarReason }> {
     const embedders = await this.pluginProxies<PersonEmbedder>('PersonEmbedding');
     let answered = false;
     let otherModel = false;
     for (const embedder of embedders) {
       try {
-        // the first call may download the model; a picture of a scene is cut to its biggest person by the plugin
-        const [result] = await withTimeout(embedder.embedPersonImages([image], { find: 'person' }), PERSON_EMBED_TIMEOUT_MS);
+        // the first call may download the model
+        const embed = async (config?: Record<string, unknown>) => (await withTimeout(embedder.embedPersonImages([image], config), PERSON_EMBED_TIMEOUT_MS))[0];
+        let result = cut === 'tight' ? undefined : await embed({ find: 'person' });
+        if (cut === 'tight' || (cut === 'marked' && result && !result.embedding?.length)) result = await embed();
         if (!result) continue;
         answered = true;
         if (!Array.isArray(result.embedding) || !result.embedding.length || !result.embeddingModel) continue;
@@ -3916,6 +4230,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /** The query's vectors from each CLIP plugin; `language` is the platform's, the query may be in it. */
   private async textEmbeddings(text: string, language?: string): Promise<TextEmbedding[]> {
     const out: TextEmbedding[] = [];
+    // asked beside the plugins: what happens in the recording (actions.ts), with the pictures' models or without any
+    const happening = this.actions.phrase(text, language);
     for (const encoder of await this.pluginProxies<ClipEncoder>('ClipDetection')) {
       try {
         const many = await withTimeout(encoder.getTextEmbeddings!(text, ...(language ? [{ language }] : [])));
@@ -3933,7 +4249,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         this.logger.warn(`CLIP text embedding failed: ${(error as Error).message}`);
       }
     }
-    return out;
+    const phrase = await happening;
+    return phrase ? [...out, phrase] : out;
   }
 
   /** Relabels one face attribute of a stored event and tells the UI. */
@@ -4093,6 +4410,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       events: (cameraIds, opts, limit) => this.queryEvents(cameraIds, opts, limit, STATS_SCAN_ROWS),
       scan: (cameraIds, opts, visit, maxRows) => this.scanEvents(cameraIds, opts, visit, maxRows),
       personRoute: (query, opts) => this.personRoute(query, opts),
+      similar: (query, opts) => this.searchSimilarQuery(query, opts),
       objectGone: (query) => this.objectGone(query),
       markedThing: (query) => this.markedThing(query),
       placeHistory: (query) => this.placeHistory(query),
@@ -4954,6 +5272,24 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     });
   }
 
+  /**
+   * The sheet of frames of a piece of an event. Of the files that have the piece, the lightest whose cut is no smaller
+   * than a frame of the sheet: four seconds of a 4K stream cost seconds of a processor and give the same few pixels.
+   */
+  private async pieceSheet(cameraId: string, piece: ActionPiece): Promise<Uint8Array | undefined> {
+    const [fromUs, toUs] = [piece.fromMs * 1000, piece.toMs * 1000];
+    const files = STREAMS.flatMap((role) => this.store.segments(cameraId, role, fromUs, toUs)).map((segment) => ({
+      segment,
+      has: Math.min(toUs, segment.end_us) - Math.max(fromUs, segment.start_us),
+      cut: Math.max(piece.box.width * segment.width, piece.box.height * segment.height),
+    }));
+    const most = Math.max(0, ...files.map(({ has }) => has));
+    const whole = files.filter(({ has }) => has >= most * 0.9).sort((a, b) => a.segment.width - b.segment.width);
+    const best = whole.find(({ cut }) => cut >= SHEET.frame) ?? whole[whole.length - 1];
+    if (!best) return undefined;
+    return sheetOf(this.ffmpegPath, this.store.located(best.segment), fromUs, toUs, piece.box, SHEET, this.privacyMask(cameraId));
+  }
+
   /** The pictures of a plan out of the recording; undefined when it has none of the whole ones. */
   private async scenePictures(cameraId: string, plan: ScenePlan): Promise<Pick<EventPictures, 'pictures' | 'night'> | undefined> {
     const ffmpeg = this.ffmpegPath;
@@ -4978,10 +5314,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       pictures.push({ data, shows: `весь кадр, ${clock(atMs)}` });
     }
     if (!pictures.length) return undefined;
-    for (const { atMs, box, who } of plan.close) {
+    for (const { atMs, box, who, label } of plan.close) {
       const picture = await frame(atMs);
       const data = picture && (await closeOfPicture(ffmpeg, picture, widened(box, SCENE_MARGIN), SCENE_CLOSE));
-      if (data) pictures.push({ data, shows: `${who} крупно, ${clock(atMs)}` });
+      if (data) pictures.push({ data, shows: `${who} крупно, ${clock(atMs)}`, one: { who, label } });
     }
     // by the people too: a gray hall with one in red in it is as little coloured as a night picture
     let night = true;
@@ -5026,13 +5362,17 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   private async notifyDescription(event: RecordedEvent, description: EventDescription, picture: Uint8Array | undefined): Promise<void> {
     const camera = this.cameras.get(event.cameraId)?.device.name ?? event.cameraId;
+    // as it is by now: a rule may have raised the event while the model looked at it
+    const kept = this.store.event(event.id);
+    const level = (kept && (JSON.parse(kept.data) as RecordedEvent).level) ?? event.level ?? 'green';
     await this.api.notificationManager.publish({
       title: `${camera}: ${description.title}`,
       body: description.description,
       thumbnail: picture,
       tag: `ai:${event.id}`,
       deepLink: `/cameras/${encodeURIComponent(camera)}?startTs=${event.startTime}`,
-      data: { cameraId: event.cameraId, eventId: event.id },
+      // the list of notifications shows the colour of the event; the notice stays as quiet as it was
+      data: { cameraId: event.cameraId, eventId: event.id, level },
     });
   }
 
@@ -5689,6 +6029,18 @@ function keepLevel(prev: RecordedEvent, merged: RecordedEvent): RecordedEvent {
 function keepPeople(prev: RecordedSegment | undefined, next: RecordedSegment): RecordedSegment {
   if (next.personVectors !== undefined || personEmbeddings(next).length || !prev?.personVectors) return next;
   return { ...next, personVectors: prev.personVectors };
+}
+
+/** What a search for look-alikes is held to; the least score never falls below the bottom of the band. */
+function similarScope(opts: SimilarOptions, band: [number, number]) {
+  const precise = Number.isFinite(opts.precision) ? band[0] + Math.min(1, Math.max(0, Number(opts.precision))) * (band[1] - band[0]) : band[0];
+  return {
+    fromMs: Number.isFinite(opts.startMs) ? Number(opts.startMs) : 0,
+    toMs: Number.isFinite(opts.endMs) ? Number(opts.endMs) : Number.MAX_SAFE_INTEGER,
+    cameraIds: Array.isArray(opts.cameraIds) ? new Set(opts.cameraIds) : undefined,
+    limit: Math.min(Math.max(Math.trunc(Number(opts.limit) || 100), 1), 500),
+    minScore: Math.max(band[0], Number.isFinite(opts.minScore) ? Number(opts.minScore) : precise),
+  };
 }
 
 /** Page size of an event query: the client's `limit`, within 1…500. */

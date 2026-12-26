@@ -23,7 +23,7 @@ function look(a: number, b: number, share: number): number[] {
 }
 const RED = look(0, 1, 1);
 const RED_TOO = look(0, 1, 0.9); // cosine 0.9 with RED
-const RED_ISH = look(0, 1, 0.5); // 0.5: under the middle of the band (0.525)
+const RED_ISH = look(0, 1, 0.35); // 0.35: under the middle of the band (0.4)
 const BLUE = look(2, 3, 1); // 0
 
 const noop = () => undefined;
@@ -109,7 +109,7 @@ const stays = (route: Awaited<ReturnType<typeof nvr.personRoute>>) =>
   assert.equal(route.mode, 'person');
   assert.deepEqual(stays(route), ['door 0-1.5 ev-door-1 *', 'lift 3-5 ev-lift-2', 'yard 25-25 ev-two']);
   assert.equal(route.windowMs, 30 * MIN);
-  assert.equal(route.minScore, 0.525);
+  assert.equal(route.minScore, 0.4);
   assert.deepEqual(route.origin, { eventId: 'ev-door-1', segment: 0, cameraId: 'door', time: at(0), people: 1 });
   // the events of the stays for their cards, each once, with their recording said
   assert.deepEqual(route.events.map((ev) => [ev.id, typeof ev.hasRecording]), [['ev-door-1', 'boolean'], ['ev-lift-2', 'boolean'], ['ev-two', 'boolean']]);
@@ -119,7 +119,7 @@ const stays = (route: Awaited<ReturnType<typeof nvr.personRoute>>) =>
 // ---- from the lift: where they came from
 {
   const route = await nvr.personRoute({ eventId: 'ev-lift-1' });
-  // the lift's person is a little less red: the one alike in the yard is close enough to them (cosine 0.83)
+  // the lift's person is a little less red: the one alike in the yard is close enough to them (cosine 0.72)
   assert.deepEqual(stays(route), ['door 0-1.5 ev-door-1', 'lift 3-5 ev-lift-1 *', 'yard 10-10 ev-yard', 'yard 25-25 ev-two'], 'the stay of the moment asked shows that moment');
 }
 
@@ -180,15 +180,15 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
   const GREEN = look(0, 1, 1);
   // the same person at the end of their stay at the door, turned away: 0.6 with GREEN
   const DOOR2 = look(0, 7, 0.6);
-  // someone else at the door a minute later: 0.5 with DOOR2, 0.4 with GREEN; a hop never stays on the camera
-  const DOOR3 = [0.4, 0, 0, 0, 0, Math.sqrt(1 - 0.16 - 0.325 ** 2), 0, 0.325];
+  // someone else at the door a minute later: 0.39 with DOOR2, 0.38 with GREEN; a hop never stays on the camera
+  const DOOR3 = [0.38, 0, 0, 0, 0, Math.sqrt(1 - 0.38 ** 2 - 0.2025 ** 2), 0, 0.2025];
   // the lift: 0.45 with DOOR2, 0.3 with GREEN; reached from the vectors seen at the end of the stay
   const FAR = [0.3, Math.sqrt(1 - 0.09 - 0.3375 ** 2), 0, 0, 0, 0, 0, 0.3375];
   // 0.5 with FAR, 0 with GREEN: reached through the lift only, as sure as the weaker link (0.45)
   const YARD = look(1, 2, 0.5 / FAR[1]);
   const OTHER = look(0, 3, 0.2); // someone else: 0.2
   const BACK = look(0, 4, 0.36); // where they came from
-  const LATE = look(0, 3, 0.4); // 0.4 with GREEN, nine minutes after the last stay
+  const LATE = look(0, 3, 0.38); // 0.38 with GREEN, nine minutes after the last stay
   // alike to the yard (0.41) and to the garage (0.47), but four minutes from them: a hop is three
   const SLOW = look(2, 5, 0.5);
   const EARLY = look(4, 6, 0.5);
@@ -206,7 +206,7 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
   const route = await nvr.personRoute({ eventId: 'hop-door-1' });
   assert.deepEqual(hopStays(route, B), ['garage -2--2 hop-back hop 0.36', 'door 0-2 hop-door-1 *', 'lift 4-4 hop-lift hop 0.45', 'yard 6-6 hop-yard hop 0.45']);
   assert.equal(route.hopScore, 0.35);
-  assert.equal(route.minScore, 0.525, 'the window keeps its floor');
+  assert.equal(route.minScore, 0.4, 'the window keeps its floor');
   // the strangers at the door and in the garage between the stays, and the ones four and nine minutes later, stay out
   assert.deepEqual(route.events.map((ev) => ev.id).sort(), ['hop-back', 'hop-door-1', 'hop-lift', 'hop-yard']);
   // the assistant says which stays are hops, and how sure a hop is
@@ -217,9 +217,10 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
   // from the lift: the door is where they came from (its stay as the door saw them), the yard where they went
   assert.deepEqual(hopStays(await nvr.personRoute({ eventId: 'hop-lift' }), B), [
     'garage -2--2 hop-back hop 0.36',
-    'door 0-2 hop-door-1 hop 0.45',
+    // 0.45 and 0.5 with the lift: alike enough by themselves, the door's stay goes on by a hop to its beginning
+    'door 0-2 hop-door-2',
     'lift 4-4 hop-lift *',
-    'yard 6-6 hop-yard hop 0.5',
+    'yard 6-6 hop-yard',
   ]);
   // never out of the window asked
   assert.deepEqual(
@@ -229,18 +230,18 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
   assert.deepEqual(hopStays(await nvr.personRoute({ eventId: 'hop-door-1' }, { minutes: 1 }), B), ['door 0-0 hop-door-1 *']);
 
   // «точнее» on the page made only the stays stricter: the hops stayed at 0.35. They move with it as much as the
-  // window's floor: at the top of the band (0.65) a hop needs 0.475, the lift (0.45) and the garage (0.36) are left
+  // window's floor: with 0.65 for the window a hop needs 0.6, the lift (0.45) and the garage (0.36) are left
   const strict = await nvr.personRoute({ eventId: 'hop-door-1' }, { minScore: 0.65 });
   assert.deepEqual(hopStays(strict, B), ['door 0-0 hop-door-1 *']);
-  assert.equal(strict.hopScore, 0.475);
-  // broader: 0.45 for the window, 0.275 for a hop
-  assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { minScore: 0.45 })).hopScore, 0.275);
+  assert.equal(strict.hopScore, 0.6);
+  // broader: 0.32 for the window, 0.27 for a hop
+  assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { minScore: 0.32 })).hopScore, 0.27);
   // the precision as the page's slider gives it (0 broader … 1 more precise), for the assistant
-  assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 1 })).hopScore, 0.475);
-  assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 0.5 })).minScore, 0.525);
+  assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 1 })).hopScore, 0.45);
+  assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 0.5 })).minScore, 0.4);
   const precise = await nvr.callAssistantTool('person_route', { event: 'hop-door-1', precision: 1 }, { userId: 'u1', role: 'admin', language: 'ru', timezone: 'Europe/Moscow' });
-  assert.deepEqual((precise.content as { route: { event: string }[] }).route.map((stay) => stay.event), ['hop-door-1']);
-  assert.match((precise.content as { note: string }).note, /from 0\.475/);
+  assert.deepEqual((precise.content as { route: { event: string }[] }).route.map((stay) => stay.event), ['hop-door-1', 'hop-lift', 'hop-yard'], 'the garage (0.36) is left out');
+  assert.match((precise.content as { note: string }).note, /from 0\.45/);
 
   // the hops are set in the NVR's settings (People): how sure, how many minutes apart, how many in a row
   const schema = nvr.storageSchema.filter((field) => ['routeHopScore', 'routeHopMinutes', 'routeHops'].includes(field.key ?? ''));
@@ -262,10 +263,10 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
     // camera a minute later is anyone (on the bench 75 % of the same minutes of other days passed, 42 % at 0.2)
     values.routeHopScore = 0.2;
     assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 0 })).hopScore, 0.2);
-    assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { minScore: 0.45 })).hopScore, 0.2);
-    assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 1 })).hopScore, 0.325, 'above the least it moves as before');
+    assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { minScore: 0.32 })).hopScore, 0.2);
+    assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 1 })).hopScore, 0.3, 'above the least it moves as before');
     values.routeHopScore = 0.1;
-    assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 1 })).hopScore, 0.325, 'a stored setting under the least is the least');
+    assert.equal((await nvr.personRoute({ eventId: 'hop-door-1' }, { precision: 1 })).hopScore, 0.3, 'a stored setting under the least is the least');
     delete values.routeHopScore;
     values.routeHopMinutes = 1;
     assert.deepEqual(hopStays(await nvr.personRoute({ eventId: 'hop-door-1' }), B), ['door 0-2 hop-door-1 *'], 'the lift is two minutes after the stay');
@@ -297,14 +298,14 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
 {
   const D = -800;
   const through = (embedding: number[]) => [{ trackId: 1, embedding, embeddingModel: 'reid-through' }];
-  const YARD = [0.6, 0.3, Math.sqrt(1 - 0.36 - 0.09), 0, 0, 0, 0, 0]; // 0.6 with the door, 0.538 with the lift
+  const YARD = [0.6, 0.3, Math.sqrt(1 - 0.36 - 0.09), 0, 0, 0, 0, 0]; // 0.6 with the door, 0.505 with the lift
   await moment('through-door', 'door', D, through(look(0, 1, 1)));
-  await moment('through-lift', 'lift', D + 2, through(look(0, 1, 0.45)));
+  await moment('through-lift', 'lift', D + 2, through(look(0, 1, 0.38)));
   await moment('through-yard', 'yard', D + 4, through(YARD));
   await moment('through-attic', 'attic', D + 6, through(look(2, 3, 0.5 / YARD[2]))); // 0.5 with the yard, 0 with the rest
   assert.deepEqual(hopStays(await nvr.personRoute({ eventId: 'through-door' }), D), [
     'door 0-0 through-door *',
-    'lift 2-2 through-lift hop 0.45',
+    'lift 2-2 through-lift hop 0.38',
     'yard 4-4 through-yard',
     'attic 6-6 through-attic hop 0.5',
   ]);
@@ -314,25 +315,25 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
 {
   const E = -900;
   const two = (embedding: number[], trackId = 1) => ({ trackId, embedding, embeddingModel: 'reid-two' });
-  await moment('two-attic', 'attic', E - 2, [two(look(1, 4, 0.42))]); // the second one's (0.42), nothing like the first
-  await moment('two-garage', 'garage', E - 1, [two(look(0, 3, 0.45))]); // the first one's (0.45), nothing like the second
+  await moment('two-attic', 'attic', E - 2, [two(look(1, 4, 0.37))]); // the second one's (0.37), nothing like the first
+  await moment('two-garage', 'garage', E - 1, [two(look(0, 3, 0.38))]); // the first one's (0.38), nothing like the second
   await moment('two-0', 'door', E, [two(look(0, 1, 1), 1), two(look(1, 0, 1), 2)]);
-  await moment('two-lift', 'lift', E + 1, [two([0.4, 0.5, Math.sqrt(1 - 0.16 - 0.25), 0, 0, 0, 0, 0])]); // 0.4 with the first, 0.5 with the second
+  await moment('two-lift', 'lift', E + 1, [two([0.36, 0.39, Math.sqrt(1 - 0.36 ** 2 - 0.39 ** 2), 0, 0, 0, 0, 0])]); // 0.36 with the first, 0.39 with the second
   assert.deepEqual(hopStays(await nvr.personRoute({ eventId: 'two-0' }), E), [
-    'attic -2--2 two-attic hop 0.42',
-    'garage -1--1 two-garage hop 0.45',
+    'attic -2--2 two-attic hop 0.37',
+    'garage -1--1 two-garage hop 0.38',
     'door 0-0 two-0 *',
-    'lift 1-1 two-lift hop 0.5',
+    'lift 1-1 two-lift hop 0.39',
   ]);
 }
 
-// ---- a chain stops after six hops: each look like the one before (0.48), nothing like the ones further
+// ---- a chain stops after six hops: each look like the one before (0.37), nothing like the ones further
 {
   const C = -600;
   const chained = (k: number) => {
     const v = Array.from({ length: 12 }, () => 0);
-    v[k] = 0.6;
-    v[k + 1] = 0.8;
+    v[k] = 0.4;
+    v[k + 1] = Math.sqrt(0.84);
     return [{ trackId: 1, embedding: v, embeddingModel: 'reid-chain' }];
   };
   for (let k = 0; k <= 8; k++) await moment(`chain-${k}`, k % 2 ? 'lift' : 'door', C + 2 * k, chained(k));
@@ -341,7 +342,7 @@ const hopStays = (route: Awaited<ReturnType<typeof nvr.personRoute>>, base: numb
     route.visits.map((v) => v.eventId),
     ['chain-0', 'chain-1', 'chain-2', 'chain-3', 'chain-4', 'chain-5', 'chain-6'],
   );
-  assert.ok(route.visits.slice(1).every((v) => v.hop && v.score === 0.48), JSON.stringify(route.visits));
+  assert.ok(route.visits.slice(1).every((v) => v.hop && v.score === 0.367), JSON.stringify(route.visits));
   // backwards the same
   assert.deepEqual(
     (await nvr.personRoute({ eventId: 'chain-8' })).visits.map((v) => v.eventId),

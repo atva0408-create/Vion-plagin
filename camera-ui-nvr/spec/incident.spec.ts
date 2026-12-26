@@ -32,7 +32,7 @@ const result = await ask({ also: ['lift', 'hall'] });
 assert.equal(result.error, undefined);
 assert.equal(result.references?.length, 2);
 assert.ok(result.images?.length && result.images.length <= 12);
-const report = result.content as { timeline: { offsetMs: number }[]; views: { hasBothSides: boolean; continuousAroundMoment: boolean }[] };
+const report = result.content as { timeline: { offsetMs: number; cameraId: string }[]; views: { hasBothSides: boolean; continuousAroundMoment: boolean }[] };
 assert.deepEqual(
   report.views.map((v) => v.hasBothSides),
   [true, false, true],
@@ -43,6 +43,8 @@ assert.deepEqual(
   report.timeline,
 );
 assert.equal(report.timeline.length, result.images?.length);
+// each picture says whose it is: the frames of one camera may go to the model and those of another not
+assert.deepEqual(result.images?.map((image) => (image as { cameraId?: string }).cameraId), report.timeline.map((frame) => frame.cameraId));
 // A motion clip shorter than the end-of-file safety margin still deserves a decode.
 {
   const exact = {

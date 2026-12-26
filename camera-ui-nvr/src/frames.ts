@@ -205,6 +205,24 @@ export async function closeOfPicture(ffmpegPath: string, picture: Uint8Array, re
   return jpeg.length ? new Uint8Array(jpeg) : undefined;
 }
 
+/**
+ * A picture (JPEG) made square with gray around it, `side` pixels at most: what the core gives a model of the search by
+ * description, whose plugins cut the ends off a picture that is not square.
+ */
+export async function squareOf(ffmpegPath: string, picture: Uint8Array, side = 448): Promise<Uint8Array | undefined> {
+  const fit = `scale='min(${side},iw)':'min(${side},ih)':force_original_aspect_ratio=decrease`;
+  const jpeg = await capture(
+    ffmpegPath,
+    [
+      ...['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-i', 'pipe:0', '-frames:v', '1'],
+      ...['-vf', `${fit},pad='max(iw,ih)':'max(iw,ih)':(ow-iw)/2:(oh-ih)/2:color=0x727272`],
+      ...['-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '3', 'pipe:1'],
+    ],
+    picture,
+  );
+  return jpeg.length ? new Uint8Array(jpeg) : undefined;
+}
+
 /** A region of a picture (JPEG) as PATCH × PATCH RGB: the look of a thing inside its outline (thing.ts thingLook). */
 export async function rgbPatchOfPicture(ffmpegPath: string, picture: Uint8Array, region: Place): Promise<Uint8Array | undefined> {
   const raw = await capture(
@@ -375,6 +393,63 @@ export async function patchesOf(
     }
   }
   return out;
+}
+
+/** Round what the box is about, this much of its longer side is cut out: an arm swung or a step aside stays inside. */
+const SHEET_MARGIN = 1.35;
+/** Cut no closer than this many pixels: a person of fifty pixels made larger shows blocks of the encoder, not a person. */
+const SHEET_LEAST = 224;
+/** A stretch shorter than this shows no action. */
+export const SHEET_LEAST_US = 1_000_000;
+
+/**
+ * A stretch of a file of the recording as one picture: `side` × `side` frames taken evenly over it, left to right and
+ * top to bottom, each the square of `frame` pixels around a box (actions.ts). One JPEG instead of a clip: nothing of
+ * the stretch is encoded as video again, and the service needs no video decoder for what a camera wrote. The part of
+ * the stretch the file has; undefined when that is too short, or farther from a keyframe than FRAME_REACH_US.
+ */
+export async function sheetOf(
+  ffmpegPath: string,
+  segment: Pick<SegmentRow, 'path' | 'start_us' | 'end_us' | 'keyframes' | 'width' | 'height'>,
+  fromUs: number,
+  toUs: number,
+  box: Place,
+  sheet: { side: number; frame: number },
+  mask?: string,
+): Promise<Uint8Array | undefined> {
+  const { width, height } = segment;
+  const startUs = Math.max(fromUs, segment.start_us);
+  const endUs = Math.min(toUs, segment.end_us);
+  const from = keyframeAtOrBefore(segment, startUs);
+  if (!width || !height || endUs - startUs < SHEET_LEAST_US || !from || startUs - from.tsUs > FRAME_REACH_US) return undefined;
+  const even = (v: number) => Math.floor(v / 2) * 2;
+  const least = Math.min(width, height);
+  const cut = even(Math.min(least, Math.max(SHEET_LEAST, box.width * width * SHEET_MARGIN, box.height * height * SHEET_MARGIN)));
+  const at = (middle: number, all: number) => even(Math.max(0, Math.min(all - cut, middle * all - cut / 2)));
+  const count = sheet.side * sheet.side;
+  const seek = seekOf(segment, from);
+  const skip = skipTo(segment, seek, Math.max(startUs, from.tsUs));
+  const filter = [
+    ...(skip > 0 ? [`trim=start=${skip.toFixed(3)}`] : []),
+    'setpts=PTS-STARTPTS',
+    ...(mask ? [mask] : []),
+    `fps=${((count * 1e6) / (endUs - startUs)).toFixed(4)}:round=up`,
+    `crop=${cut}:${cut}:${at(box.x + box.width / 2, width)}:${at(box.y + box.height / 2, height)}`,
+    `scale=${sheet.frame}:${sheet.frame}:flags=area`,
+    // a file that ends a frame early still gives a whole sheet: its last frame stands
+    `tpad=stop=${count}:stop_mode=clone`,
+    `trim=end_frame=${count}`,
+    `tile=${sheet.side}x${sheet.side}`,
+  ].join(',');
+  const jpeg = await capture(ffmpegPath, [
+    ...['-hide_banner', '-loglevel', 'error', '-threads', '2', '-filter_threads', '1', '-noaccurate_seek', '-ss', seek.toFixed(3)],
+    ...['-t', Math.max(0.001, (endUs - segment.start_us) / 1e6 - seek).toFixed(3), '-i', segment.path, '-frames:v', '1', '-vf', filter],
+    ...['-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '3', 'pipe:1'],
+  ]).catch((error: Error) => {
+    if (/Nothing was written|no packets|Output file is empty/i.test(error.message)) return Buffer.alloc(0);
+    throw error;
+  });
+  return jpeg.length ? new Uint8Array(jpeg) : undefined;
 }
 
 // Read just the indexed access unit. A decoder seeking the complete file probes both ends

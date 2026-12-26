@@ -154,10 +154,10 @@ export interface IntercomHost {
   announce(text: string, panelCameraIds: string[]): Promise<void>;
   /** the visit for the house (NIKA); nothing waits for it */
   door?(notice: DoorNotice): void;
-  /** the assistant's model; undefined when the plugin may not ask it */
-  ask(): Ask | undefined;
-  /** one phrase about who is at the door, from a snapshot ("a man in a uniform with a box") */
-  describe?(jpeg: Uint8Array, language: Language, timeoutMs: number): Promise<string | undefined>;
+  /** the assistant's model, asked about a panel's camera; undefined when the plugin may not ask it */
+  ask(cameraId: string): Ask | undefined;
+  /** one phrase about who is at the door, from a snapshot of the panel's camera ("a man in a uniform with a box") */
+  describe?(cameraId: string, jpeg: Uint8Array, language: Language, timeoutMs: number): Promise<string | undefined>;
   /** where the panel is, for the agent ("the gate from the street") */
   place?(panel: Panel): string | undefined;
   /** a voice message as a file */
@@ -899,7 +899,7 @@ export class Intercom {
     const said = text?.trim().slice(0, 300);
     if (!said) throw new IntercomError('invalid', 'text');
     if (live.call.state === 'answered') throw new IntercomError('conflict', 'the call is answered: speak yourself');
-    const phrase = verbatim ? said : await this.retell(said);
+    const phrase = verbatim ? said : await this.retell(live.panel.cameraId, said);
     if (live.call.state === 'ringing') {
       const result = this.event(live, { type: 'to_agent', userId: actor.userId });
       if (result.refused) throw new IntercomError('unavailable', 'the agent cannot speak at this panel');
@@ -925,8 +925,8 @@ export class Intercom {
     return this.sayInCall(actor, callId, texts[option as keyof typeof texts]);
   }
 
-  private async retell(text: string): Promise<string> {
-    const ask = this.host.ask();
+  private async retell(cameraId: string, text: string): Promise<string> {
+    const ask = this.host.ask(cameraId);
     if (!ask) return text;
     const result = await ask({
       system:
@@ -956,7 +956,7 @@ export class Intercom {
     const ask = this.llmFor(live);
     if (settings.agent.describe && this.host.describe) {
       const jpeg = await port.snapshot().catch(() => undefined);
-      if (jpeg) live.sees = await this.host.describe(jpeg, language, 5_000).catch(() => undefined);
+      if (jpeg) live.sees = await this.host.describe(panel.cameraId, jpeg, language, 5_000).catch(() => undefined);
     }
     if (panelAnswer) await panelAnswer;
     if (live.call.state !== 'agent') return;
@@ -1023,7 +1023,7 @@ export class Intercom {
 
   /** The model for this visit, or undefined: the plugin may not ask it, or the visits of the day used it up. */
   private llmFor(live: Live): Ask | undefined {
-    const ask = this.host.ask();
+    const ask = this.host.ask(live.panel.cameraId);
     if (!ask) return undefined;
     const limit = this.settings().agent.llmVisitsPerDay;
     const today = localTime(this.now(), this.timeZone()).date;
@@ -1317,7 +1317,7 @@ export class Intercom {
     if (face) visit.who.name = face;
     // a name of the household (the directory, Faces) is not the model's to read: only what the visitor said of themselves
     const known = visit.who.personId || face ? visit.who.name : undefined;
-    const summary = await summarizeVisit(live.usedLlm ? this.host.ask() : undefined, {
+    const summary = await summarizeVisit(live.usedLlm ? this.host.ask(panel.cameraId) : undefined, {
       language: this.language(),
       panel: panel.name,
       transcript: visit.transcript,
@@ -2000,7 +2000,7 @@ export class Intercom {
         agentName: settings.agent.name,
         greeting: settings.agent.greeting,
         recordNotice: settings.agent.recordNotice,
-        ask: this.host.ask(),
+        ask: this.host.ask(panel.cameraId),
         // a code said in the test is checked, but not counted against the panel
         verifyDigits: async (digits) => {
           const code = await findCode(this.panelCodes(panel), digits, this.now());

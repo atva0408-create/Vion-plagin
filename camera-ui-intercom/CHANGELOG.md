@@ -1,3 +1,7 @@
+## [0.3.7]
+
+- Every request to the model names the camera of the panel. The server decides by the camera's privacy setting whether the model may see the visitor's snapshot, and the request is shown for that camera under Settings → Assistant → Requests to the model.
+
 ## [0.3.5]
 
 - The RV-3430 detector groups partially masked tones into one call, even when the audio stream starts partway through a pulse.

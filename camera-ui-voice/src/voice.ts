@@ -11,7 +11,7 @@ import { PresenceTracker } from './presence.js';
 import { dayReports, today } from './report.js';
 import { ScreenTimeEngine, freshState } from './screenTime.js';
 import { restoreScreenTime } from './state.js';
-import { LANGUAGE_NAMES, answerChild, fill, nudgePhrase, replyText, saidText, templateNotify, texts } from './speech.js';
+import { LANGUAGE_NAMES, answerChild, askAbout, fill, nudgePhrase, replyText, saidText, templateNotify, texts } from './speech.js';
 import { MINUTE, activeInterval, formatClock, localTime } from './time.js';
 
 import type { Notification } from '@camera.ui/sdk';
@@ -292,7 +292,7 @@ export class Voice {
     let result;
     try {
       result = await this.waitFor(
-        this.deps.ask({
+        askAbout(cameraId, this.deps.ask)({
           system:
             `You are VOICE, the voice of a home camera. Turn the owner's request into one short phrase to say aloud in ${LANGUAGE_NAMES[language]}, ` +
             'at most 30 words, friendly and natural. Say only what the request asks, add nothing. Answer as JSON {"say": "..."}.',
@@ -596,7 +596,7 @@ export class Voice {
     if (converses) this.talking.set(camera.id, turn);
     let talk: Promise<void> | undefined;
     try {
-      const phrase = await this.waitFor(nudgePhrase(this.deps.ask, action.facts, language, action.kind), signal);
+      const phrase = await this.waitFor(nudgePhrase(askAbout(camera.id, this.deps.ask), action.facts, language, action.kind), signal);
       if (!valid() || signal.aborted) return;
       if (phrase.fallback) this.deps.log(`${camera.name}: template phrase (${phrase.fallback})`);
       const result = await this.speak(camera.id, phrase.text, phrase.source, valid, signal);
@@ -642,7 +642,7 @@ export class Voice {
         const now = this.deps.clock.now();
         const facts: Facts = scenario.engine.facts(now, { timeZone: this.deps.timeZone(), language });
         const reply = replyText(scenario.engine.standing(now, this.deps.timeZone()), facts.childName, language);
-        const answer = await this.waitFor(answerChild(this.deps.ask, reply, heard, language), signal);
+        const answer = await this.waitFor(answerChild(askAbout(camera.id, this.deps.ask), reply, heard, language), signal);
         if (!valid()) return;
         // a sound, a game, a word to someone else: no question to VOICE, and the conversation is over (what was heard
         // stays out of the log, as the sound does)

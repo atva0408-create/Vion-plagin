@@ -2,6 +2,7 @@
 import type { AssistantToolContext, AssistantToolReference, AssistantToolResult } from '@camera.ui/sdk';
 import type { AssistantHost } from './assistant.js';
 import { missingIntervals, recordedSpans } from './inspection.js';
+import { jpeg } from './tool-picture.js';
 import type { RecordingSegment } from './types.js';
 
 interface Camera {
@@ -168,10 +169,8 @@ export async function incident(host: AssistantHost, cameras: Camera[], at: numbe
   return {
     content: { at: new Date(at).toISOString(), timezone: ctx.timezone, timeline, views, guidance },
     references,
-    images: samples.map((s, i) => ({
-      mimeType: 'image/jpeg',
-      data: Buffer.from(s.data).toString('base64'),
-      caption: i + 1 + '. ' + s.camera.name + ' · ' + local.format(s.at) + '.' + String(s.at % 1000).padStart(3, '0'),
-    })),
+    images: samples.flatMap((s, i) =>
+      jpeg(s.data, i + 1 + '. ' + s.camera.name + ' · ' + local.format(s.at) + '.' + String(s.at % 1000).padStart(3, '0'), s.camera.id),
+    ),
   };
 }

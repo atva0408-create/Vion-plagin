@@ -1,3 +1,7 @@
+## [0.3.7]
+
+- Jede Anfrage an das Modell nennt die Kamera der Sprechstelle. Der Server entscheidet nach der Einstellung „Privatsphäre“ dieser Kamera, ob das Modell das Bild des Besuchers sehen darf, und zeigt die Anfrage unter „Einstellungen → Assistent → Anfragen an das Modell“ bei dieser Kamera.
+
 ## [0.3.5]
 
 - VION fasst die Ruftöne der RV-3430 zu einem Anruf zusammen, auch wenn Geräusche einzelne Töne überdecken.

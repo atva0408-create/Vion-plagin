@@ -10,11 +10,13 @@ VION's own video recorder: it records your cameras and keeps the archive on your
 - Joins events of one visit from several cameras into an episode, for example a person walking from the gate to the door.
 - Exports a section as MP4, as a timelapse, or several cameras at once as a ZIP file.
 - Can have the assistant model describe events: you find them by text in "AI Search" and get the description as a notification.
+- Finds what happens in the recordings by any phrase, such as "a person fell down", with the VION Video service on your own machine with an NVIDIA card.
 
 ## What you need
 
 - The VION Cloud plan of the server owner decides how many cameras may record and how long the archive is kept. A server not linked to VION Cloud uses its local limits.
 - For AI descriptions: an assistant model that understands pictures (Settings → Assistant) and permission for VION NVR.
+- For the search by actions: a machine with an NVIDIA card in the home network and the VION Video service on it.
 
 ## Settings
 
@@ -23,6 +25,7 @@ VION's own video recorder: it records your cameras and keeps the archive on your
 - "Video of favorites, GB": how much video of favorite events stays past the period.
 - "Archive limit, GB" and "Minimum free space, %": when the archive exceeds the limit or less space is free, the oldest recordings are deleted.
 - "Record audio": saves the sound of the cameras in the archive; off by default.
+- "Address of the VION Video service" and its key: turn the search by actions on; the state below them shows whether the service answers and how much of the archive it has looked at.
 
 ## Checking an older archive
 

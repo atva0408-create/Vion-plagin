@@ -6,8 +6,8 @@
 // Run: npx tsx spec/thing.spec.ts
 import assert from 'node:assert/strict';
 
-import { PATCH } from '../src/gone.js';
-import { BUDGET_MS, colourDistance, FOLLOW_MS, followThing, GONE_EXACT_MS, LOOKS_MAX, overlap, sameThing, thingLook } from '../src/thing.js';
+import { PATCH, patchDiff } from '../src/gone.js';
+import { BUDGET_MS, colourDistance, FOLLOW_MS, followThing, GONE_EXACT_MS, LOOKS_MAX, overlap, SAME_SHAPE, sameInPlace, sameShape, sameThing, thingLook } from '../src/thing.js';
 
 import type { Place } from '../src/gone.js';
 import type { Outlined, PersonThere, Prompt, ThingLook, ThingSources } from '../src/thing.js';
@@ -264,6 +264,69 @@ const query = (carried: boolean) => ({ place: { x: 0.42, y: 0.52, width: 0.12, h
   assert.equal(answer.state, 'still-there');
   assert.equal(answer.lastThereMs, END, 'seen there at the end');
   assert.equal(answer.carried, undefined);
+}
+
+// ------------------------------------------------------------------ people about it (a waiting room)
+{
+  // someone sits beside it all day, their box over a part of it: beside them nothing could be told gone
+  const neighbour: PersonThere = { eventId: 'ev-sits', trackId: 11, box: { x: LYING.x + LYING.width * 0.7, y: LYING.y - 0.2, width: 0.12, height: 0.4 } };
+  const w = world({ vanishes: true });
+  const answer = await followThing({ ...w.sources, people: async (t) => [neighbour, ...(await w.sources.people(t))] }, query(false));
+  assert.equal(answer.state, 'gone', JSON.stringify({ ...answer, pictures: undefined }));
+  assert.ok(answer.goneMs! >= TAKEN && answer.goneMs! - TAKEN <= 1.5 * S, `went at ${answer.goneMs}`);
+  // who was beside it then: the one who came to it before the one who sat there all the time
+  assert.deepEqual(answer.near?.map((p) => [p.eventId, p.passing]), [['ev-by', true], ['ev-sits', false]]);
+  // the same people beside a thing nobody touched: no moment, nobody named
+  const calm = await followThing({ ...world({ stays: true }).sources, people: async () => [neighbour] }, query(false));
+  assert.deepEqual([calm.state, calm.near], ['still-there', undefined]);
+
+  // backwards, when it was brought: the clock of the one beside it is the real one
+  const flip = (t: number) => MARK + END - t;
+  const { sources } = world({ vanishes: true });
+  const brought = await followThing(
+    {
+      ...sources,
+      recorded: () => [{ startMs: MARK, endMs: END }],
+      frame: (t) => sources.frame(flip(t)),
+      people: async (t) => [neighbour, ...(await sources.people(flip(t)))],
+      changes: async (place, a, b) => ({ changes: (await sources.changes(place, flip(b), flip(a))).changes.map((c) => ({ beforeMs: flip(c.afterMs), afterMs: flip(c.beforeMs) })) }),
+    },
+    { ...query(false), atMs: END, fromMs: MARK, toMs: END },
+  );
+  assert.equal(brought.state, 'gone');
+  assert.equal(brought.near?.[0].eventId, 'ev-by');
+  assert.ok(Math.abs(brought.near![0].atMs - flip(TAKEN)) <= 3.5 * S, `beside it at ${brought.near![0].atMs}, brought at ${flip(TAKEN)}`);
+}
+
+// ------------------------------------------------------------------ gone a moment before the end of the time asked
+{
+  const answer = await followThing({ ...world().sources, people: async () => [] }, { ...query(false), toMs: TAKEN + 3 * S });
+  assert.equal(answer.state, 'gone', 'there 5 s before the end is no thing still there');
+  assert.ok(answer.goneMs! - TAKEN <= 1.5 * S);
+}
+
+// ------------------------------------------------------------------ a black bag: its pattern is the noise of the camera
+{
+  /** a pattern this unlike the marked one, 0 the same */
+  const noisy = (part: number): Uint8Array => RED.patch.map((v, i) => (((i * 7919) % 100) / 100 < part ? (i * 53) % 200 : v));
+  const black = (t: number): ThingLook => ({ colour: [12, 14, 19], patch: t === MARK ? RED.patch : noisy(0.6), night: false });
+  const unlike = patchDiff(black(MARK).patch, black(END).patch);
+  assert.ok(unlike > 0.5 && unlike < 0.95, `as on the recordings: ${unlike}`);
+  const bag = (w: World): ThingSources => ({ ...world(w).sources, lookOf: async (picture) => black(decode(picture)) });
+  assert.equal((await followThing(bag({ stays: true }), query(false))).state, 'still-there', 'its shape at its place tells it');
+  const taken = await followThing(bag({}), query(false));
+  assert.equal(taken.state, 'gone', 'the piece of the bench outlined there has another shape');
+  assert.ok(taken.goneMs! - TAKEN <= 1.5 * S);
+
+  // the shape itself, and what is not enough
+  const whole = { box: LYING, width: 60, height: 40, data: new Uint8Array(60 * 40).fill(255), area: 0.002 };
+  const shifted = { ...whole, box: { ...LYING, x: LYING.x + LYING.width * 0.15 } };
+  assert.equal(sameShape(whole, whole), 1);
+  assert.ok(sameShape(whole, shifted) < SAME_SHAPE, 'moved by a seventh of its width');
+  assert.equal(sameShape(whole, { ...whole, box: { ...LYING, x: 0.1 } }), 0);
+  assert.equal(sameInPlace({ outline: whole, look: RED }, { outline: whole, look: TABLE }), false, 'a poster taken off leaves a spot of its shape');
+  const red = { ...RED, patch: noisy(0.6) };
+  assert.equal(sameInPlace({ outline: whole, look: RED }, { outline: whole, look: { ...red, colour: [30, 30, 200] } }), false, 'a blue one in its place');
 }
 
 // ------------------------------------------------------------------ the night: the colours are not compared

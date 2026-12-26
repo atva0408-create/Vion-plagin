@@ -1,3 +1,32 @@
+## [0.25.32]
+
+- An event cut by a restart gets its AI description after the next start, and so do events that were waiting for the model at that moment. They used to stay without one for good. What ended more than 15 minutes ago is described without a notification.
+- The search in the descriptions knows more of the words people use: "child at the computer" finds "a boy at the monitor", "asleep" finds "lying in bed". "Courier" no longer finds everybody the camera saw.
+
+## [0.25.31]
+
+- Search by actions: "AI Search" finds what happens in the recordings by any phrase, such as "a person fell down", "people are fighting", "climbing over a fence". The VION Video service on your own machine with an NVIDIA card looks at short pieces of the events. The whole archive is looked at too, the latest events first.
+- An event found by its action opens at that moment.
+- The assistant searches the same way: "when did somebody fall in the yard?".
+- "Privacy" of a camera counts for the service as well: a camera closed to every model is never sent to it, one for home models only while the service is in the home network. An address outside the home needs https.
+- The state of the model in the settings is shown in the language of the interface.
+
+## [0.25.30]
+
+- Vehicles, animals and things that look alike can be found in the archive, not people only: from an event, or from what is marked on the picture. It compares pictures, not number plates: a car of the same make and colour looks the same. Measured on 60 road cameras: another picture of the same car is among the first five in about 6 of 10 searches. It needs the search by description (CLIP or SigLIP) on the camera.
+- The assistant does it too: "has this car been here before?".
+- "Privacy" of a camera: events of a camera whose picture may not leave the home are not described by a cloud model, and their pictures are not prepared for it. The log says so once per camera.
+- Every picture the assistant gets from the recorder names its camera, so the core can hold it back and list it in "Model requests".
+
+## [0.25.29]
+
+- Finds a marked person in the archive far better. The person the camera tracked at the mark is taken with everything filed of them, on every camera and over the whole archive; the surest finds help to find the rest. Measured on 48 people and 11 cameras: 53 % of a person's appearances on other cameras are listed instead of 8 %, with 5 of 1000 other people.
+- The page says who was recognised at the mark, and "Route" works for a marked person too.
+- "Where did it go", "who brought it" for a marked thing: a thing is told by its shape at its place, not only by its pattern. A black bag was called gone, or nothing could be said, whenever people sat near it. The answer also names who was beside the thing in those seconds.
+- AI descriptions are about what happened: who acted, what was done, how it ended. Every person is looked at close up and described on their own, so clothes and bags are not mixed up. Models in the home answer several times faster, and a failed answer no longer loses the whole description.
+- The data of the people search is kept for 30 days by default (it was 7). A number of days you saved stays.
+- A notification with an AI description tells the kind of the event, so the list shows its colour.
+
 ## [0.25.28]
 
 - Several chosen events can be downloaded at once, one numbered MP4 each in a ZIP. An episode of several cameras can have the seconds before and after it and the date on the picture too.

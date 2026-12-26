@@ -115,6 +115,9 @@ test('4. "когда можно играть?" at bedtime: the answer is tomorro
   await s.look(15 * MINUTE, true);
   assert.match(s.engine.said[0], /время сна/);
   assert.equal(s.engine.said[1], 'Артём, играть можно будет завтра в 07:30.');
+  // by the camera named the core shows the requests in its journal: the reminder's and the answer's
+  assert.ok(s.requests.length >= 2);
+  assert.deepEqual([...new Set(s.requests.map((request) => (request as { cameraId?: string }).cameraId))], [s.camera.id]);
 });
 
 test('4b. what the microphone picks up that is no question is not answered: «с», «мм», a game (the bench, 2026-10-15)', async () => {

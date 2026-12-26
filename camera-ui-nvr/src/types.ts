@@ -113,6 +113,8 @@ export interface NvrFeatures {
   exportStamp: boolean;
   /** Chosen events, or the cameras of a visit, leave as one download (`nvrExportClips`, called by the server). */
   exportClips: boolean;
+  /** `searchSimilarQuery` finds look-alikes of vehicles, animals and classes of modules too, not of people alone. */
+  lookalikes: boolean;
 }
 
 /**
@@ -123,10 +125,15 @@ export interface SimilarQuery {
   label?: string;
   person?: number[];
   personModel?: string;
-  /** the people of a recorded moment (their vectors are stored), or one of them */
+  /** the people, or the objects of `label`, of a recorded moment (their vectors are stored), or one of them */
   event?: { eventId: string; segment: number; trackId?: number };
-  /** a tight picture of one person, made into a vector by a PersonEmbedding plugin; never stored */
+  /** a tight picture of one person or object, made into a vector by a PersonEmbedding or ClipDetection plugin; never stored */
   image?: Uint8Array;
+  /**
+   * where the picture was marked: the camera, the moment (ms) and the place as shares of the frame (NVR 0.25.29). The person
+   * tracked there is asked for by what was filed of them, the picture is for one nothing was filed of
+   */
+  marked?: { cameraId: string; atMs: number; area: { x: number; y: number; width: number; height: number } };
 }
 
 export interface SimilarOptions {
@@ -136,6 +143,8 @@ export interface SimilarOptions {
   cameraIds?: string[];
   /** the least raw cosine a match needs; never below the bottom of the score band */
   minScore?: number;
+  /** the same as a share of the band (0 broader … 1 more precise), for those that do not know it; `minScore` goes first */
+  precision?: number;
   filter?: GetEventsOptions;
 }
 
@@ -146,7 +155,7 @@ export interface SimilarMatch {
   trackId?: number;
   time: number;
   score: number;
-  kind?: 'person';
+  kind?: 'person' | 'look';
 }
 
 export type SimilarReason = 'no-vectors' | 'no-embedder' | 'no-person' | 'model-mismatch' | 'unsupported';
@@ -222,7 +231,8 @@ export interface FindInEventsResult {
 }
 
 export interface SimilarResult {
-  mode: 'person' | 'none';
+  /** `look`: vehicles, animals and classes of modules, by their pictures (`lookalikes`) */
+  mode: 'person' | 'look' | 'none';
   label?: string;
   matches: SimilarMatch[];
   events: RecordedEvent[];
@@ -231,6 +241,8 @@ export interface SimilarResult {
   indexedSince?: number;
   /** raw cosine band: below it nobody alike, above it about sure */
   scoreBand?: [number, number];
+  /** what a marked picture was of (`marked`): the moment it was filed with, which a person's route can be asked from */
+  origin?: { eventId: string; segment: number; trackId: number; name?: string };
 }
 
 /** A recording started by hand; `untilMs` is when it ends by itself. */
@@ -397,6 +409,9 @@ export interface PluginStorageValues {
   routeHops?: number;
   /** the package of the detection engine the search in pictures asks first; '' or none: the first that answers */
   pictureSearchEngine?: string;
+  /** The VION Video service of the search by actions (action-pass.ts): its address and key. */
+  actionService?: string;
+  actionServiceKey?: string;
   [key: string]: unknown;
 }
 /** One crossing of a line as the NVR keeps it (ingestCrossings): `way` in or out when the line has a way in. */

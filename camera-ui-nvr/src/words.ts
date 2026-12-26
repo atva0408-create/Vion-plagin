@@ -107,7 +107,10 @@ const SAME = [
   'ватрушка тюбинг',
   'рюкзак портфель ранец',
   'собака пес щенок',
-  'кошка кот котенок',
+  'кошка кот котенок котик',
+  'компьютер комп ноутбук ноут пк',
+  'беспорядок бардак',
+  'разбросаны разбросано разбросан разбросана раскиданы раскидано раскидан раскидана',
   'шапка шапочка',
   'кепка бейсболка',
   'капюшон капюшоне',
@@ -126,12 +129,17 @@ const SAME = [
   'курит курил курила курят',
   'драка дерется дерутся дрался дрались',
   'падает упал упала упали падают',
+  'спит спал спала спали спят спать спящий спящая уснул уснула заснул заснула',
+  'лежит лежал лежала лежали лежат лежа лежащий лежащая',
   'courier deliveryman postman',
   'car vehicle auto automobile',
   'truck lorry',
   'bike bicycle',
   'parcel package box',
   'phone smartphone',
+  'computer laptop notebook pc',
+  'sleeping sleeps slept asleep',
+  'lying lies',
   'man men guy',
   'woman women lady',
   'child children kid kids boy girl',
@@ -140,6 +148,9 @@ const SAME = [
   'paket karton päckchen',
   'fahrrad rad',
   'handy smartphone telefon',
+  'computer rechner laptop notebook pc',
+  'schläft schlief schlafen schlafend',
+  'liegt lag liegen liegend',
   'mann männer',
   'frau frauen',
   'kind kinder junge mädchen',
@@ -170,6 +181,11 @@ const NEAR = [
   'подросток девушка',
   'ватрушка санки надувной круг',
   'лестница стремянка',
+  // a picture shows who lies, the model seldom says «sleeps» of them
+  'спит лежит',
+  'беспорядок разбросаны',
+  'компьютер монитор клавиатура',
+  'кровать диван',
   'black dark',
   'white light bright',
   'gray grey silver',
@@ -180,29 +196,49 @@ const NEAR = [
   'hat cap beanie hood',
   'bag backpack',
   'van truck',
+  'sleeping lying',
+  'computer monitor keyboard',
+  'bed sofa couch',
   'schwarz dunkel',
   'weiß hell',
   'grau silber',
   'jacke mantel anorak',
   'mütze kappe kapuze',
   'tasche rucksack tüte',
+  'schläft liegt',
+  'computer bildschirm tastatur',
+  'bett sofa',
 ].map((line) => line.split(' '));
-
-/** A search for a person is answered by any of these; a search for a man by «a person» only in part: it was not told. */
-const PEOPLE = ['человек мужчина женщина ребенок подросток курьер', 'person man woman child courier', 'person mann frau kind'].map((line) => line.split(' '));
 
 const AS_NEAR = 0.6;
 const AS_UNTOLD = 0.5;
+/** Under the page's threshold (50 %) alone: the picture or the other words have to speak for it too. */
+const AS_HARDLY = 0.4;
+
+/**
+ * A search for a person is answered by any of the kinds; a search for a man by «a person» only in part: it was not
+ * told. Of a courier or a dog it is told next to nothing: most people are no couriers, and «курьер» showed everybody
+ * (500 events of a home where no description had one).
+ */
+const SOMEONE: { any: string; kinds: string[]; untold: number }[] = [
+  { any: 'человек', kinds: ['мужчина', 'женщина', 'ребенок', 'подросток'], untold: AS_UNTOLD },
+  { any: 'человек', kinds: ['курьер'], untold: AS_HARDLY },
+  { any: 'животное', kinds: ['кошка', 'собака'], untold: AS_HARDLY },
+  { any: 'person', kinds: ['man', 'woman', 'child', 'mann', 'frau', 'kind'], untold: AS_UNTOLD },
+  { any: 'person', kinds: ['courier'], untold: AS_HARDLY },
+  { any: 'animal', kinds: ['cat', 'dog'], untold: AS_HARDLY },
+  { any: 'tier', kinds: ['katze', 'hund'], untold: AS_HARDLY },
+];
 
 /** What is told of a thing says less than the thing: «чёрная машина» is a car first, a black jacket is no answer to it. */
 const TOLD_OF = new Set(
   (
     'черный темный белый светлый серый серебристый синий голубой красный бордовый оранжевый желтый зеленый коричневый бежевый розовый ' +
     'фиолетовый большой маленький ' +
-    'несет держит идет входит выходит стоит сидит бежит едет падает ' +
+    'несет держит идет входит выходит стоит сидит лежит спит бежит едет падает ' +
     'black dark white light bright gray grey silver blue navy red orange yellow green brown beige pink purple big small ' +
-    'carrying holding walking standing sitting running ' +
-    'schwarz dunkel weiß hell grau silber blau rot orange gelb grün braun beige rosa lila groß klein trägt hält geht steht sitzt läuft'
+    'carrying holding walking standing sitting lying sleeping running ' +
+    'schwarz dunkel weiß hell grau silber blau rot orange gelb grün braun beige rosa lila groß klein trägt hält geht steht sitzt liegt schläft läuft'
   )
     .split(' ')
     .map(stemOf),
@@ -227,21 +263,22 @@ const synonyms = (() => {
   for (const group of NEAR) {
     for (const a of group) for (const b of group) if (a !== b) for (const x of alike(a)) for (const y of alike(b)) add(x, y, AS_NEAR);
   }
-  for (const [someone, ...kinds] of PEOPLE) {
+  /** the word for any of a sort by the stem of it and of each kind: «животное» for «кот» */
+  const sorts = { any: new Map<string, string>(), kind: new Map<string, string>() };
+  for (const { any, kinds, untold } of SOMEONE) {
+    for (const x of alike(any)) sorts.any.set(x, any);
     for (const kind of kinds) {
-      for (const x of alike(someone)) {
-        for (const y of alike(kind)) {
+      for (const y of alike(kind)) {
+        sorts.kind.set(y, any);
+        for (const x of alike(any)) {
           add(x, y, 1);
-          add(y, x, AS_UNTOLD);
+          add(y, x, untold);
         }
       }
     }
   }
-  return { same, near };
+  return { same, near, sorts };
 })();
-
-/** Words that tell who a person is: with one of them in a description its «человек» is that one, not somebody untold. */
-const KINDS = new Set(PEOPLE.flatMap(([, ...kinds]) => kinds.flatMap((kind) => [...(synonyms.same.get(stemOf(kind)) ?? [stemOf(kind)])])));
 
 /** One word of a search: the stems that answer it, and how well. */
 export interface Asked {
@@ -307,23 +344,25 @@ const TOGETHER_SHARE = 0.25;
 export function answered(asked: Asked[], text: string, rarity?: number[]): number {
   if (!asked.length) return 0;
   const weights = asked.map((one, i) => one.weight * (rarity?.[i] ?? 1));
-  const places: { at: number; worth: number }[][] = asked.map(() => []);
-  let kindTold = false;
+  const places: { at: number; worth: number; untold?: string }[][] = asked.map(() => []);
+  // with «мужчина» in a description its «человек» is that one, not somebody untold; its «животное» may be a cat still
+  const told = new Set<string>();
   let at = 0;
   for (const line of text.split(/[\n.;!?]+/)) {
     for (const word of wordsOf(line)) {
       if (EMPTY.has(word)) continue;
       const stem = stemOf(word);
-      kindTold ||= KINDS.has(stem);
+      const kindOf = synonyms.sorts.kind.get(stem);
+      if (kindOf) told.add(kindOf);
       asked.forEach((one, i) => {
         const worth = worthOf(one, stem);
-        if (worth) places[i].push({ at, worth });
+        if (worth) places[i].push({ at, worth, untold: worth < 1 ? synonyms.sorts.any.get(stem) : undefined });
       });
       at++;
     }
     at += TOGETHER + 1; // the next line is about something else
   }
-  if (kindTold) for (let i = 0; i < places.length; i++) places[i] = places[i].filter((place) => place.worth !== AS_UNTOLD);
+  if (told.size) for (let i = 0; i < places.length; i++) places[i] = places[i].filter((place) => !place.untold || !told.has(place.untold));
   let sum = 0;
   let of = 0;
   let pairs = 0;

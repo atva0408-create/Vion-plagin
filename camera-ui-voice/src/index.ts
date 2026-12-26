@@ -7,7 +7,7 @@ import { CameraSpeaker, FfmpegListener, ModelStore, PROBLEM_TEXT, SherpaEngine, 
 
 import { DoorWatcher } from './door.js';
 import { nativeRequire } from './runtime.js';
-import { LANGUAGES, LANGUAGE_NAMES, asLanguage, fill, saidText, texts } from './speech.js';
+import { LANGUAGES, LANGUAGE_NAMES, asLanguage, askAbout, fill, saidText, texts } from './speech.js';
 import { DAY_LABELS, PLUGIN_DEFAULTS, SCREEN_TIME_DEFAULTS, checkDoorRule, checkScreenTime, quietHours } from './settings.js';
 import { TOOLS, callTool } from './tools.js';
 import { DAYS, activeInterval, formatClock, serverTimeZone, systemClock, validTimeZone } from './time.js';
@@ -973,7 +973,7 @@ export default class VoicePlugin extends BasePlugin<PluginValues> implements Not
     if (!entry) return undefined;
     const data = await (entry.device.snapshotSource ?? entry.device.streamSource).snapshot();
     if (!data) return undefined;
-    const result = await this.api.coreManager.assistantAsk({
+    const result = await askAbout(cameraId, (request) => this.api.coreManager.assistantAsk(request))({
       system:
         `Describe in ${LANGUAGE_NAMES[language]} who is at the door in this picture, in one short phrase said aloud at home, at most 10 words, e.g. ` +
         '"У двери курьер с коробкой". Only what is clearly visible; no guesses about identity. Answer as JSON {"say": "..."}.',

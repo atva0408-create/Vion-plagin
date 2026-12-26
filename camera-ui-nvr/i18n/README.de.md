@@ -10,11 +10,13 @@ Der Videorekorder von VION: Er zeichnet Ihre Kameras auf und speichert das Archi
 - Fasst Ereignisse eines Besuchs von mehreren Kameras zu einer Episode zusammen, zum Beispiel eine Person, die vom Tor zur Tür geht.
 - Exportiert einen Abschnitt als MP4, als Zeitraffer oder mehrere Kameras zugleich als ZIP-Datei.
 - Kann Ereignisse vom Assistenzmodell beschreiben lassen: Sie finden sie per Text in der „KI-Suche“ und erhalten die Beschreibung als Benachrichtigung.
+- Findet mit einem beliebigen Satz, was in den Aufzeichnungen geschieht, zum Beispiel „eine Person ist gestürzt“: dafür braucht es den Dienst VION Video auf Ihrem Rechner mit NVIDIA-Karte.
 
 ## Voraussetzungen
 
 - Der VION-Cloud-Tarif des Serverbesitzers bestimmt, wie viele Kameras aufzeichnen dürfen und wie lange das Archiv aufbewahrt wird. Ein Server ohne Verknüpfung mit VION Cloud nutzt seine lokalen Limits.
 - Für KI-Beschreibungen: ein Assistenzmodell, das Bilder versteht (Einstellungen → Assistent), und die Freigabe für VION NVR.
+- Für die Suche nach Handlungen: ein Rechner mit NVIDIA-Karte im Heimnetz und darauf der Dienst VION Video.
 
 ## Einstellungen
 
@@ -23,3 +25,4 @@ Der Videorekorder von VION: Er zeichnet Ihre Kameras auf und speichert das Archi
 - „Videos der Favoriten, GB“: wie viel Video von Favoriten nach der Frist bleibt.
 - „Archivlimit, GB“ und „Minimaler freier Speicherplatz, %“: Überschreitet das Archiv das Limit oder ist weniger Speicherplatz frei, werden die ältesten Aufzeichnungen gelöscht.
 - „Ton aufzeichnen“: speichert den Ton der Kameras im Archiv; standardmäßig aus.
+- „Adresse des VION-Video-Dienstes“ und sein Schlüssel: schalten die Suche nach Handlungen ein. Darunter steht, ob der Dienst antwortet und wie viel vom Archiv er angesehen hat.

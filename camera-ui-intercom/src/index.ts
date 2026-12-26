@@ -213,8 +213,8 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
       nvr: () => this.nvr(),
       announce: (text, panelCameraIds) => this.announce(text, panelCameraIds),
       door: (notice) => this.toNika(notice),
-      ask: () => this.ask(),
-      describe: (jpeg, language, timeoutMs) => this.describe(jpeg, language, timeoutMs),
+      ask: (cameraId) => this.ask(cameraId),
+      describe: (cameraId, jpeg, language, timeoutMs) => this.describe(cameraId, jpeg, language, timeoutMs),
       place: (panel) => placeOf(panel, this.plan.view),
       saveVoicemail: async (samples, file) => saveOpus(await this.api.coreManager.getFFmpegPath(), samples, file),
       recordSound: (panel, file) => this.recordSound(panel, file),
@@ -232,8 +232,16 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     return this.intercom.language();
   }
 
-  private ask(): Ask | undefined {
-    return this.allowed.ok ? (request) => this.api.coreManager.assistantAsk(request) : undefined;
+  /**
+   * The model, each request with the camera it is about: by it the core decides which model may see its pictures (the
+   * camera's «Приватность») and shows the request in the journal of that camera.
+   */
+  private ask(cameraId: string): Ask | undefined {
+    if (!this.allowed.ok) return undefined;
+    return (request) => {
+      const named = { ...request, cameraId };
+      return this.api.coreManager.assistantAsk(named);
+    };
   }
 
   private async refreshAccess(): Promise<void> {
@@ -245,9 +253,10 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     }
   }
 
-  private async describe(jpeg: Uint8Array, language: Language, timeoutMs: number): Promise<string | undefined> {
-    if (!this.allowed.vision) return undefined;
-    const result = await this.api.coreManager.assistantAsk({
+  private async describe(cameraId: string, jpeg: Uint8Array, language: Language, timeoutMs: number): Promise<string | undefined> {
+    const ask = this.allowed.vision ? this.ask(cameraId) : undefined;
+    if (!ask) return undefined;
+    const result = await ask({
       system:
         `Describe in ${LANGUAGE_NAMES[language]} who is at the door in this picture, in one short phrase, at most 10 words, e.g. "a man in a uniform with a box". ` +
         'Only what is clearly visible: no guesses about who it is. Answer JSON {"say": "..."}.',

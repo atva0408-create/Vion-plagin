@@ -631,7 +631,9 @@ test('the house hears of a visit (NIKA shows it on a TV): the ring with its snap
 test("a visitor the household knows by face: no request to the model carries the name, the owners' title does", async () => {
   const w = new World();
   const asked: string[] = [];
-  w.host.ask = () => async (request) => {
+  const cameras = new Set<string>();
+  w.host.ask = (cameraId) => async (request) => {
+    cameras.add(cameraId);
     asked.push(JSON.stringify(request));
     return { ok: false, reason: 'error', message: 'the test model answers nothing' };
   };
@@ -665,6 +667,7 @@ test("a visitor the household knows by face: no request to the model carries the
   const visit = w.store.queryVisits({}).visits[0];
   assert.ok(visit.transcript.some((line) => line.from === 'visitor'), `the visitor was heard: ${JSON.stringify(visit.transcript)}`);
   assert.ok(asked.some((request) => request.includes('You write for the owners')), 'the summary was asked of the model');
+  assert.deepEqual([...cameras], ['cam1'], 'the model is asked about the camera of the panel');
   assert.deepEqual(
     asked.filter((request) => request.includes('Виолетта')),
     [],

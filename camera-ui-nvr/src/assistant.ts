@@ -17,6 +17,8 @@ import { confirmedMark, objectMemory } from './object-memory.js';
 import type { MemoryStore } from './object-memory.js';
 import type { Recap } from './recap.js';
 import { ADVICE_WORDS } from './quality.js';
+import { objectOf } from './semantic.js';
+import { jpeg } from './tool-picture.js';
 
 import type { AssistantToolContext, AssistantToolImage, AssistantToolReference, AssistantToolResult, AssistantToolSpec } from '@camera.ui/sdk';
 import type { FaceProfile } from './faces.js';
@@ -33,6 +35,9 @@ import type {
   PersonRouteResult,
   RecordedEvent,
   RecordingSegment,
+  SimilarOptions,
+  SimilarQuery,
+  SimilarResult,
   StorageStats,
   StoredCrossing,
   SystemEvent,
@@ -78,6 +83,8 @@ export interface AssistantHost {
   ): Promise<{ scanned: number; capped: boolean; oldestMs?: number }>;
   /** Where a person went, camera after camera, around a recorded moment (people.ts routeOf). */
   personRoute(query: { eventId: string; segment?: number; trackId?: number }, opts: { minutes?: number; precision?: number }): Promise<PersonRouteResult>;
+  /** The moments with people, vehicles, animals or things that look like those of a recorded one. */
+  similar?(query: SimilarQuery, opts: SimilarOptions): Promise<SimilarResult>;
   /** When a thing that lay in a camera's picture went (gone.ts): found by its words in the recording, halved, compared. */
   objectGone?(query: { cameraId: string; words: string; language?: string; fromMs: number; toMs: number }): Promise<GoneAnswer>;
   /** A thing marked on a frame of the recording, followed by its outline (thing.ts): when it went, where it was carried. */
@@ -250,6 +257,30 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
           maximum: 1,
           description: 'As the «точнее» slider of the recordings page: 0 broader (more stays, more strangers), 1 more precise; default 0.5',
         },
+      },
+      required: ['event'],
+    },
+  },
+  {
+    name: 'similar_events',
+    description:
+      'Recorded events with the same-looking vehicle, animal, thing of a module or person as in `event` (an id from query_events or ' +
+      'summarize_day), on all cameras, the most alike first. For «эта машина уже приезжала?», «где ещё была эта собака», «приходил ли этот ' +
+      'человек раньше». It compares pictures, no number plates and no faces: a car of the same make and colour is as alike. When the plate ' +
+      'was read, query_events with `plate` is surer. Where a person went within hours: person_route.',
+    // whom and what else the cameras saw: an admin's, as the search by look the page gives admins only
+    adminOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        event: { type: 'string', description: 'Event id' },
+        kind: { type: 'string', description: 'What of the event to look for: person, vehicle, animal or a class of a module. May be omitted when it has one kind only' },
+        track: { type: 'integer', description: 'Track id of one of them, when the event has several' },
+        camera: { type: 'string', description: 'Camera name or id to look on, all cameras when omitted' },
+        from: { type: 'string', format: 'date-time', description: 'Start, ISO 8601 in user time; the whole archive when omitted' },
+        to: { type: 'string', format: 'date-time', description: 'End, ISO 8601 in user time' },
+        precision: { type: 'number', minimum: 0, maximum: 1, description: 'As the «точнее» slider of the recordings page: 0 broader, 1 more precise; default 0.5' },
+        limit: { type: 'integer', minimum: 1, maximum: 30, description: 'Events, default 10' },
       },
       required: ['event'],
     },
@@ -497,9 +528,10 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
   {
     name: 'search_events_by_text',
     description:
-      'Find candidate events by visual similarity or AI descriptions. Pass the camera and time when known. Describe the target itself by what is ' +
-      'seen of it (kind, colours of the clothes, what is carried: «мужчина в красной куртке с ватрушкой»), a few words, ' +
-      'keeping its location separate. Scores are leads only. Verify actions with inspect_recording, including when nothing matches.',
+      'Find candidate events by visual similarity or AI descriptions, and by what happens in them when the search by actions is set up ' +
+      '(«человек упал», «люди дерутся»). Pass the camera and time when known. Describe the target itself by what is ' +
+      'seen of it (kind, colours of the clothes, what is carried: «мужчина в красной куртке с ватрушкой») or one action, a few words, ' +
+      'keeping its location separate. Scores are leads only. Verify actions with inspect_recording at `at`, including when nothing matches.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -722,6 +754,8 @@ export async function callAssistantTool(host: AssistantHost, name: string, input
       return lineCounts(host, input, ctx);
     case 'person_route':
       return personRoute(host, input, ctx);
+    case 'similar_events':
+      return similarEvents(host, input, ctx);
     case 'object_gone':
       return objectGone(host, input, ctx);
     case 'place_history':
@@ -1691,7 +1725,7 @@ async function inspectRecording(host: AssistantHost, input: Input, ctx: Assistan
   const shown = plan.times.filter((at) => pictures.get(at)?.length);
   const frames = shown.map((at, i) => {
     const time = clock(at) + '.' + String(at % 1000).padStart(3, '0');
-    images.push(...jpeg(pictures.get(at), `${i + 1}. ${camera.name} · ${time}`));
+    images.push(...jpeg(pictures.get(at), `${i + 1}. ${camera.name} · ${time}`, camera.id));
     return {
       image: i + 1,
       time,
@@ -1792,7 +1826,7 @@ async function searchByText(host: AssistantHost, input: Input, ctx: AssistantToo
       count: found.length,
       results: events.map(({ hit, event }) =>
         event
-          ? { ...brief(event, names), ...said(event), score: round(hit.score) }
+          ? { ...brief(event, names), ...said(event), score: round(hit.score), ...(hit.timestamp > event.startTime ? { at: iso(hit.timestamp) } : {}) }
           : { id: hit.eventId, camera: names.get(hit.cameraId) ?? hit.cameraId, start: iso(hit.timestamp), score: round(hit.score) },
       ),
       ...(found.length
@@ -1801,7 +1835,8 @@ async function searchByText(host: AssistantHost, input: Input, ctx: AssistantToo
             hint:
               'Nothing matched. Try fewer words, or what is seen of it (colours, clothes, what is carried). The words are looked for in the AI ' +
               'descriptions (only of the events described since they are on); by the look it needs CLIP/SigLIP on the cameras, and events ' +
-              'recorded before it was enabled are indexed by "Reindex" on the recordings page.',
+              'recorded before it was enabled are indexed by "Reindex" on the recordings page. Actions are found only with the VION Video ' +
+              'service (Settings, Recordings, Search by actions: its address, key and state).',
           }),
     },
     references: events
@@ -1856,7 +1891,7 @@ async function eventImage(host: AssistantHost, input: Input, ctx: AssistantToolC
   if (!picture?.length) return { content: { ...info, image: 'This event has no saved picture.' }, references: [reference(event, names, ctx)] };
   return {
     content: { ...info, image: 'attached' },
-    images: [{ data: Buffer.from(picture).toString('base64'), mimeType: 'image/jpeg', caption: `${info.camera} · ${info.start}` }],
+    images: jpeg(picture, `${info.camera} · ${info.start}`, event.cameraId),
     references: [reference(event, names, ctx)],
   };
 }
@@ -2153,11 +2188,7 @@ function pickFace(host: AssistantHost, input: Input): { event: RecordedEvent; fa
 }
 
 function facePicture(host: AssistantHost, event: RecordedEvent, face: EventPerson): AssistantToolImage[] {
-  return jpeg(host.faceCrop(event.id, face.at[0].seg, face.at[0].attr), face.name);
-}
-
-function jpeg(data: Uint8Array | undefined, caption: string): AssistantToolImage[] {
-  return data?.length ? [{ data: Buffer.from(data).toString('base64'), mimeType: 'image/jpeg', caption }] : [];
+  return jpeg(host.faceCrop(event.id, face.at[0].seg, face.at[0].attr), face.name, event.cameraId);
 }
 
 async function nameFace(host: AssistantHost, input: Input, preview: boolean): Promise<AssistantToolResult> {
@@ -2202,7 +2233,7 @@ async function forgetFace(host: AssistantHost, input: Input, preview: boolean): 
   const face = known.find((f) => f.name.toLowerCase() === wanted);
   if (!face) return { error: `Nobody is known as "${String(input.name)}". Known: ${known.map((f) => f.name).join(', ') || 'nobody'}.` };
   if (preview) {
-    return { content: { preview: { action: 'forget_face', name: face.name, pictures: face.imageCount } }, images: jpeg(face.thumbnail, face.name) };
+    return { content: { preview: { action: 'forget_face', name: face.name, pictures: face.imageCount } }, images: jpeg(face.thumbnail, face.name, undefined) };
   }
   await host.forgetFace(face.name);
   return { content: { done: true, forgotten: face.name, note: 'Past events keep the name; new events no longer recognize this person.' } };
@@ -2457,6 +2488,90 @@ async function personRoute(host: AssistantHost, input: Input, ctx: AssistantTool
   };
 }
 
+/** What of an event can be looked for by its look: the kinds with a picture vector filed, with the segments they are in. */
+function looksIn(ev: RecordedEvent): { kind: string; segment: number; trackId?: number }[] {
+  return (ev.segments ?? []).flatMap((segment, index) => {
+    const objects = (segment.attributes ?? []).filter((attribute) => attribute.type === 'clip').map((attribute) => objectOf(segment, attribute));
+    return [
+      ...(segment.personVectors ? [{ kind: 'person', segment: index }] : []),
+      // people are told apart by re-ID, not by their picture
+      ...objects.filter(({ label }) => label && label !== 'person').map(({ label, trackId }) => ({ kind: label, segment: index, trackId })),
+    ];
+  });
+}
+
+/** similar_events: the events with what looks like the asked one, the most alike first, a button for each of the first. */
+async function similarEvents(host: AssistantHost, input: Input, ctx: AssistantToolContext): Promise<AssistantToolResult> {
+  const eventId = typeof input.event === 'string' ? input.event.trim() : '';
+  if (!eventId) return { error: 'event is required: an event id from query_events or summarize_day' };
+  const asked = host.event(eventId);
+  if (!asked) return { error: `No event "${eventId}"` };
+  if (!host.similar) return { error: 'This recorder cannot search by look' };
+  const camera = resolveCamera(host, input.camera);
+  if ('error' in camera) return camera;
+  const opts: SimilarOptions = { limit: clampInt(input.limit, 1, 30, 10), cameraIds: camera.ids };
+  if (input.from !== undefined || input.to !== undefined) {
+    const range = timeRange(input, DAY_MS, ctx.timezone);
+    if ('error' in range) return range;
+    if (input.from !== undefined) opts.startMs = range.from;
+    if (input.to !== undefined) opts.endMs = range.to;
+  }
+  opts.precision = typeof input.precision === 'number' && Number.isFinite(input.precision) ? input.precision : 0.5;
+
+  const looks = looksIn(asked);
+  const kinds = [...new Set(looks.map((look) => look.kind))];
+  const named = typeof input.kind === 'string' ? input.kind.trim().toLowerCase() : '';
+  const kind = named || (kinds.length === 1 ? kinds[0] : '');
+  if (!kinds.length)
+    return {
+      error:
+        'Nothing of this event can be looked for by its look: vehicles, animals and things need the search by description (CLIP/SigLIP) on ' +
+        'the camera when it was recorded, people person re-ID. By words: search_events_by_text.',
+    };
+  if (!kind) return { error: `The event shows several kinds: name one with \`kind\` (${kinds.join(', ')})` };
+  const track = Number.isInteger(input.track) ? (input.track as number) : undefined;
+  // a person's track is known to the index alone: the segments are asked one after another
+  const of = looks.filter((look) => look.kind === kind && (track === undefined || look.trackId === undefined || look.trackId === track));
+  if (!of.length) return { error: `The event has no such ${kind} with a picture filed. It has: ${kinds.join(', ')}` };
+  let found: SimilarResult | undefined;
+  for (const segment of new Set(of.map((look) => look.segment))) {
+    found = await host.similar({ label: kind, event: { eventId, segment, ...(track === undefined ? {} : { trackId: track }) } }, opts);
+    if (found.reason !== 'no-vectors') break;
+  }
+  if (!found || found.mode === 'none')
+    return {
+      error:
+        found?.reason === 'no-vectors'
+          ? `The picture of this ${kind} is not filed (or no such track): people are kept for the days of the people search only.`
+          : 'This event cannot be searched by look.',
+    };
+
+  const names = cameraNames(host);
+  const [low, high] = found.scoreBand ?? [0, 1];
+  const results = found.matches.flatMap((match) => {
+    const event = host.event(match.eventId);
+    return event ? [{ event, match }] : [];
+  });
+  const plates = kind === 'vehicle' ? platesOf(asked) : [];
+  return {
+    content: {
+      asked: { event: eventId, kind, camera: names.get(asked.cameraId) ?? asked.cameraId, start: iso(asked.startTime) },
+      count: results.length,
+      results: results.map(({ event, match }) => ({
+        ...brief(event, names),
+        ...(match.time - event.startTime > 60_000 ? { at: iso(match.time) } : {}),
+        ...(match.trackId === undefined ? {} : { track: match.trackId }),
+        score: round(Math.min(1, Math.max(0, (match.score - low) / (high - low || 1)))),
+      })),
+      note:
+        'Alike by the look only: `score` 1 is about sure, from 0.5 maybe another of the same kind and colour. Before saying it is the same ' +
+        'one compare the pictures (inspect_recording at both moments) and say when it is not sure. Nothing found does not mean it was not there.',
+      ...(plates.length ? { hint: `Its number plate was read (${plates.join(', ')}): query_events with \`plate\` finds the same car surely.` } : {}),
+    },
+    references: [...new Map(results.map(({ event }) => [event.id, event])).values()].slice(0, MAX_REFERENCES).map((event) => reference(event, names, ctx)),
+  };
+}
+
 /** The longest time object_gone looks through: a week (the halving reads a few dozen pictures whatever the length). */
 const GONE_MAX_MS = 7 * DAY_MS;
 
@@ -2524,8 +2639,8 @@ async function objectGone(host: AssistantHost, input: Input, ctx: AssistantToolC
     (a, b) => a.startTime - b.startTime,
   );
   const images = [
-    ...jpeg(answer.before, `${cameraName} · before · ${clock(answer.lastSeenMs!)}`),
-    ...jpeg(answer.after, `${cameraName} · after · ${clock(answer.goneMs!)}`),
+    ...jpeg(answer.before, `${cameraName} · before · ${clock(answer.lastSeenMs!)}`, cameraId),
+    ...jpeg(answer.after, `${cameraName} · after · ${clock(answer.goneMs!)}`, cameraId),
   ];
   return {
     content: {
@@ -2678,7 +2793,8 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
 
   const track = answer.carried;
   const candidate = track?.by;
-  const by = candidate ? host.event(candidate.eventId) : undefined;
+  const beside = candidate ?? answer.near?.find((p) => p.passing);
+  const by = beside ? host.event(beside.eventId) : undefined;
   const changed = answer.state === 'gone';
   const low = arrival ? answer.goneMs : answer.lastThereMs;
   const high = arrival ? answer.lastThereMs : answer.goneMs;
@@ -2689,12 +2805,12 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
     { time: track?.lastSeenMs, data: answer.pictures.lastSeen, label: arrival ? 'earliest similar region' : 'latest similar region' },
   ]
     .sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
-    .flatMap((row) => (row.time === undefined ? [] : jpeg(row.data, `${camera.name} · ${row.label} · ${clock(row.time)}`)));
+    .flatMap((row) => (row.time === undefined ? [] : jpeg(row.data, `${camera.name} · ${row.label} · ${clock(row.time)}`, camera.id)));
   const names = cameraNames(host);
   const around =
     changed && !answer.gap && low !== undefined && high !== undefined && high - low <= 60_000
       ? (await host.events([camera.id], { startMs: low - 60_000, endMs: high + 60_000 }, MAX_EVENTS)).events
-          .filter((ev) => ev.id !== candidate?.eventId)
+          .filter((ev) => ev.id !== by?.id)
           .sort((a, b) => a.startTime - b.startTime)
       : [];
   const momentLabel = new Intl.DateTimeFormat(ctx.language || 'en', {
@@ -2743,6 +2859,22 @@ async function followSelection(host: AssistantHost, input: Input, ctx: Assistant
           : { stillThere: `Similar outline seen at ${clock(answer.lastThereMs ?? answer.markedMs)}. No transition confirmed.` }),
       ...(answer.gap ? { pause: 'Missing recording between observations. Do not infer the action, its exact time or a person.' } : {}),
       ...(answer.turnedMs !== undefined ? { turned: `View changed at ${clock(answer.turnedMs)}. Search stopped there.` } : {}),
+      ...(answer.near?.length
+        ? {
+            besideIt: {
+              when: arrival ? 'as it appeared' : 'as it went',
+              people: answer.near.map((p) => ({
+                event: p.eventId,
+                person: p.trackId,
+                at: clock(p.atMs),
+                ...(p.passing ? {} : { stayedThere: 'was beside it before and after too' }),
+              })),
+              note:
+                'Tracked beside the thing in those seconds, who came or left first. Being there does not prove they handled it: look with ' +
+                'inspect_recording at the transition, then person_route for the one who did.',
+            },
+          }
+        : {}),
       ...(carriedContent ? { carried: carriedContent } : {}),
       ...(answer.cut ? { cut: 'Partial search. Time or frame budget exhausted.' } : {}),
       around: around.slice(0, 8).map((ev) => ({ id: ev.id, start: clock(ev.startTime) })),
@@ -2868,9 +3000,9 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
     const pictures = shown.get(i);
     const first = images.length + 1;
     if (pictures) {
-      images.push(...jpeg(pictures.before, `${camera.name} · before · ${clock(change.beforeMs)}`));
-      images.push(...jpeg(pictures.busy, `${camera.name} · someone in front · ${clock(change.busy?.fromMs ?? change.beforeMs)}`));
-      images.push(...jpeg(pictures.after, `${camera.name} · after · ${clock(change.afterMs)}`));
+      images.push(...jpeg(pictures.before, `${camera.name} · before · ${clock(change.beforeMs)}`, camera.id));
+      images.push(...jpeg(pictures.busy, `${camera.name} · someone in front · ${clock(change.busy?.fromMs ?? change.beforeMs)}`, camera.id));
+      images.push(...jpeg(pictures.after, `${camera.name} · after · ${clock(change.afterMs)}`, camera.id));
     }
     return {
       what:
@@ -2897,7 +3029,8 @@ async function placeHistory(host: AssistantHost, input: Input, ctx: AssistantToo
       ...(images.length >= first ? { pictures: `${first}-${images.length}` } : {}),
     };
   });
-  images.push(...jpeg(answer.still, `${camera.name} · the place · ${clock(mode === 'appeared' ? (answer.firstSameMs ?? at) : (answer.lastSameMs ?? at))}`));
+  const placeMs = mode === 'appeared' ? (answer.firstSameMs ?? at) : (answer.lastSameMs ?? at);
+  images.push(...jpeg(answer.still, `${camera.name} · the place · ${clock(placeMs)}`, camera.id));
 
   // the events by each change shown: who was there (a button each)
   const names = cameraNames(host);
@@ -3090,7 +3223,7 @@ async function markedPerson(
   ].filter((moment, i, all) => all.findIndex((other) => Math.abs(other.ms - moment.ms) < 1_000) === i);
   for (const { ms, box, what } of shown) {
     const picture = await host.placeVisitPicture?.(camera.id, ms, box, 480).catch(() => undefined);
-    images.push(...jpeg(picture, `${camera.name} · ${what} · ${clock(ms)}`));
+    images.push(...jpeg(picture, `${camera.name} · ${what} · ${clock(ms)}`, camera.id));
   }
   const others = host.cameras().filter((other) => other.id !== camera.id);
   const near = async (startMs: number, endMs: number, about: number) =>
@@ -3130,6 +3263,9 @@ async function markedPerson(
       ...(admin && way.label === 'person'
         ? { next: { tool: 'person_route', why: 'the same person on the other cameras by clothes and build', arguments: { event: way.eventId, person: way.trackId } } }
         : {}),
+      ...(admin && event && way.label !== 'person' && looksIn(event).some((look) => look.kind === way.label)
+        ? { next: { tool: 'similar_events', why: 'where else one alike was recorded', arguments: { event: way.eventId, kind: way.label, track: way.trackId } } }
+        : {}),
       note:
         'By the track of the detector within this event: it may begin and end while the person is still there, behind something. Events on ' +
         'other cameras are near in time only: whether it is the same person tell by the pictures (inspect_recording), and say when it is not sure.',
@@ -3157,7 +3293,7 @@ async function placeVisits(
   const images: AssistantToolImage[] = [];
   for (const visit of visits.slice(0, PLACE_VISITS_PICTURED)) {
     const picture = await host.placeVisitPicture?.(camera.id, visit.bestMs, visit.box, 480).catch(() => undefined);
-    images.push(...jpeg(picture, `${camera.name} · ${visit.name ?? visit.label} · ${clock(visit.bestMs)}`));
+    images.push(...jpeg(picture, `${camera.name} · ${visit.name ?? visit.label} · ${clock(visit.bestMs)}`, camera.id));
   }
   const momentLabel = new Intl.DateTimeFormat(ctx.language || 'en', {
     timeZone: safeZone(ctx.timezone),

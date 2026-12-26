@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { capture, colourOfPicture, frameAt, lookOf, patchesOf, patchOfPicture } from '../src/frames.js';
+import { capture, colourOfPicture, frameAt, lookOf, patchesOf, patchOfPicture, sheetOf } from '../src/frames.js';
 import { privacyFilter } from '../src/privacy.js';
 import { FINE_MS, PATCH, patchDiff, SAME_LOOK, whenGone, widened } from '../src/gone.js';
 import { NIGHT_COLOUR, OVERVIEW_H, OVERVIEW_W, placeHistory } from '../src/place.js';
@@ -268,6 +268,33 @@ for (const fps of [50, 60]) {
   };
   assert.ok(pixel(before) < 30 && pixel(after) > 55, 'the box disappears during the last 500 ms');
   assert.equal(await frameAt(FFMPEG, ending, T + 3e6, undefined, review), undefined);
+}
+
+// ---- a stretch as one sheet of frames: in the order of time, cut around the box, what the file does not have left out
+{
+  // the dark box is in the 10th-12th second of the four: in the first half of the sheet, in the middle of each frame
+  const sized = segments.map((segment) => ({ ...segment, width: 320, height: 240 }));
+  const cut = (from: number, to: number, mask?: string) => sheetOf(FFMPEG, sized[1], T + from * 1e6, T + to * 1e6, BOX, { side: 4, frame: 64 }, mask);
+  const dark = async (sheet: Uint8Array) => {
+    const raw = await capture(FFMPEG, ['-v', 'error', '-f', 'image2pipe', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], sheet);
+    assert.equal(raw.length, 256 * 256, 'four by four frames of 64');
+    return Array.from({ length: 16 }, (_, i) => {
+      let least = 255;
+      for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) least = Math.min(least, raw[((i >> 2) * 64 + y) * 256 + (i % 4) * 64 + x]);
+      return least < 40;
+    });
+  };
+  const half = await dark((await cut(10, 14))!);
+  assert.deepEqual(half, Array.from({ length: 16 }, (_, i) => i < 8), 'the box in the first half of the frames');
+  // begun before the file and ended after it: the part of it there is, a whole sheet all the same
+  assert.equal((await dark((await cut(8, 12))!)).filter(Boolean).length, 16);
+  assert.equal((await dark((await cut(18.5, 24))!)).filter(Boolean).length, 0);
+  assert.equal(await cut(19.5, 24), undefined, 'half a second shows no action');
+  assert.equal(await cut(30, 34), undefined);
+  // a privacy zone is black in every frame of it
+  const zone = privacyFilter([{ points: [[0, 0], [100, 0], [100, 100], [0, 100]] }] as never);
+  assert.ok(zone);
+  assert.equal((await dark((await cut(14, 18, zone))!)).filter(Boolean).length, 16);
 }
 
 console.log(

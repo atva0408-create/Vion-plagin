@@ -23,12 +23,12 @@ const active = (id: string, startTime: number, lastUpdate: number, cameraId = 'c
   const store = new Store(join(dir, 'stale.db'));
   store.upsertEvent(active('live', NOW - 60 * MINUTE, NOW - 5_000));
   store.upsertEvent(active('lost', NOW - 60 * MINUTE, NOW - 20 * MINUTE));
-  assert.equal(store.closeStaleActive(NOW - 10 * MINUTE), 1, 'only the one no update reached for 10 minutes');
+  assert.deepEqual(store.closeStaleActive(NOW - 10 * MINUTE), ['lost'], 'only the one no update reached for 10 minutes');
   assert.deepEqual({ state: store.event('lost')?.state, end: store.event('lost')?.end_ms }, { state: 'ended', end: NOW - 20 * MINUTE }, 'ended at its last update');
   assert.equal(JSON.parse(store.event('lost')!.data).endTime, NOW - 20 * MINUTE);
   assert.deepEqual({ state: store.event('live')?.state, end: store.event('live')?.end_ms }, { state: 'active', end: null });
   // at the start of the plugin no event is live yet: all of them
-  assert.equal(store.closeStaleActive(), 1);
+  assert.deepEqual(store.closeStaleActive(), ['live']);
   assert.equal(store.event('live')?.state, 'ended');
   // asked every minute: the few active rows are found by an index, not by reading every event (big JSON rows, and a
   // cold HDD under a full swap: seconds each time)

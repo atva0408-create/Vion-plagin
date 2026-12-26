@@ -102,16 +102,17 @@ assert.equal(fromDoor.mode, 'person');
 assert.deepEqual(
   fromDoor.matches.map((m) => [m.eventId, m.segment, m.score]),
   [
-    ['ev-pair', 0, 0.9],
-    ['ev-yard', 0, 0.9],
-    ['ev-street', 0, 0.5],
+    ['ev-pair', 0, 0.989],
+    ['ev-yard', 0, 0.989],
+    ['ev-later', 0, 0.954],
+    ['ev-street', 0, 0.737],
   ],
-  'best first (the newer of equals), one match per moment, never itself, nothing under the floor (blue), nothing of another model, nothing 4 days away',
+  'best first (the newer of equals), one match per moment, never itself, nothing under the floor (blue), nothing of another model; the archive is looked through as far as it goes',
 );
 assert.equal(fromDoor.matches[0]!.trackId, 2, 'the moment is matched by its better person');
-assert.deepEqual(fromDoor.events.map((e) => e.id).sort(), ['ev-pair', 'ev-street', 'ev-yard'], 'the events of the matches come along');
+assert.deepEqual(fromDoor.events.map((e) => e.id).sort(), ['ev-later', 'ev-pair', 'ev-street', 'ev-yard'], 'the events of the matches come along');
 assert.ok(fromDoor.events.every((e) => e.segments.every((s) => s.personEmbeddings === undefined)), 'and carry no vector');
-assert.deepEqual(fromDoor.scoreBand, [0.4, 0.65]);
+assert.deepEqual(fromDoor.scoreBand, [0.3, 0.5]);
 assert.ok(fromDoor.indexedSince !== undefined && fromDoor.indexedSince <= NOW - 2 * 3_600_000, 'it says since when people can be found');
 
 // everyone of the moment, when no person is named: the blue one finds the blue one
@@ -119,14 +120,15 @@ const everyone = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', seg
 assert.ok(everyone.matches.some((m) => m.eventId === 'ev-blue') && everyone.matches.some((m) => m.eventId === 'ev-yard'));
 
 // the window, the cameras, the floor, the limit
-const wide = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { startMs: NOW - DAY, endMs: NOW + 5 * DAY });
-assert.ok(wide.matches.some((m) => m.eventId === 'ev-later'), 'a window asked for wins over the default three days');
+const today = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { startMs: NOW - DAY, endMs: NOW });
+assert.deepEqual(today.matches.map((m) => m.eventId), ['ev-pair', 'ev-yard', 'ev-street'], 'a time asked for is kept to');
 const yardOnly = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { cameraIds: ['yard'] });
-assert.deepEqual(yardOnly.matches.map((m) => m.eventId), ['ev-yard']);
+assert.deepEqual(yardOnly.matches.map((m) => m.eventId), ['ev-yard', 'ev-later']);
+assert.equal(yardOnly.matches[0]!.score, 0.989, 'the sure finds of the other cameras help here too');
 const noCamera = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { cameraIds: [] });
 assert.deepEqual([noCamera.mode, noCamera.matches], ['person', []], 'no cameras find nobody');
 const strict = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { minScore: 0.8 });
-assert.deepEqual(strict.matches.map((m) => m.eventId), ['ev-pair', 'ev-yard']);
+assert.deepEqual(strict.matches.map((m) => m.eventId), ['ev-pair', 'ev-yard', 'ev-later']);
 const loose = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { minScore: -1 });
 assert.ok(!loose.matches.some((m) => m.eventId === 'ev-blue'), 'never below the floor of the band');
 const one = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { limit: 1 });
@@ -134,7 +136,7 @@ assert.deepEqual(one.matches.map((m) => m.eventId), ['ev-pair']);
 const favouritesOnly = await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { filter: { favoritesOnly: true } });
 assert.deepEqual(favouritesOnly.matches, [], "the page's event filter applies");
 const byText = async (search: string) => (await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } }, { filter: { search } })).matches.length;
-assert.deepEqual([await byText('person'), await byText('грузовик')], [3, 0], 'the content of the filter too');
+assert.deepEqual([await byText('person'), await byText('грузовик')], [4, 0], 'the content of the filter too');
 
 // a moment without people, another kind of search
 assert.equal((await nvr.searchSimilarQuery({ event: { eventId: 'ev-junk', segment: 0 } })).reason, 'no-vectors');
@@ -143,12 +145,12 @@ assert.equal((await nvr.searchSimilarQuery({})).reason, 'unsupported');
 
 // ------------------------------------------------------------ a vector, a picture
 const byVector = await nvr.searchSimilarQuery({ person: RED, personModel: 'reid-test' });
-assert.ok(byVector.matches.some((m) => m.eventId === 'ev-door'), 'a vector searches the last seven days');
+assert.ok(byVector.matches.some((m) => m.eventId === 'ev-door'), 'a vector searches all of it');
 assert.equal((await nvr.searchSimilarQuery({ person: RED, personModel: 'reid-unknown' })).reason, 'model-mismatch');
 
 const picture = new Uint8Array([0xff, 0xd8, 1, 2, 3]);
 const byPicture = await nvr.searchSimilarQuery({ image: picture });
-assert.ok(byPicture.matches[0]?.eventId === 'ev-door' && pictures.length === 1, 'a picture is made a vector by the plugin');
+assert.ok(byPicture.matches.some((m) => m.eventId === 'ev-door') && pictures.length === 1, 'a picture is made a vector by the plugin');
 assert.deepEqual(pictureConfigs[0], { find: 'person' }, 'which cuts the biggest person out of it first');
 pictureAnswer = async () => [{ embedding: RED, embeddingModel: 'reid-unknown' }];
 assert.equal((await nvr.searchSimilarQuery({ image: picture })).reason, 'model-mismatch', 'a model with no stored people');
@@ -166,9 +168,64 @@ let calls = 0;
 pictureAnswer = async () => (++calls === 1 ? [{ embedding: RED, embeddingModel: 'reid-unknown' }] : [{ embedding: RED, embeddingModel: 'reid-test' }]);
 assert.equal((await nvr.searchSimilarQuery({ image: picture })).mode, 'person', 'the plugin whose model has people is used');
 
+// ------------------------------------------------------------ what is surely them helps to find the rest
+{
+  // the back of somebody (their face side is asked for): nothing alike to the front but for a turned moment between them
+  const FRONT = [1, 0, 0, 0, 0, 0, 0, 0];
+  const TURNED = [0.6, 0.8, 0, 0, 0, 0, 0, 0]; // 0.6 with the front: surely them
+  const BACK = [0.2, 0.95, Math.sqrt(1 - 0.04 - 0.9025), 0, 0, 0, 0, 0]; // 0.2 with the front, 0.88 with the turned
+  const DOUBT = [0.44, 0, 0, Math.sqrt(1 - 0.44 ** 2), 0, 0, 0, 0]; // 0.44: listed, but not sure enough to be asked with
+  const FRIEND = [0, 0, 0, 1, 0, 0, 0, 0]; // 0.9 with the doubtful one: a stranger dressed like a stranger
+  const turned = (id: string, minutes: number, vector: number[]) => ingest('gate', 'segment-end', event(id, 'gate', NOW - 5 * DAY + minutes * 60_000, [person(1, vector, 'reid-turn')]));
+  await turned('turn-front', 0, FRONT);
+  await turned('turn-between', 1, TURNED);
+  await turned('turn-back', 2, BACK);
+  await turned('turn-doubt', 3, DOUBT);
+  await turned('turn-friend', 4, FRIEND);
+  const found = await nvr.searchSimilarQuery({ event: { eventId: 'turn-front', segment: 0, trackId: 1 } });
+  assert.deepEqual(found.matches.map((m) => m.eventId), ['turn-between', 'turn-back', 'turn-doubt']);
+  // two people of one moment are asked for each by themselves: their mean is nobody's look
+  await ingest('gate', 'segment-end', event('turn-two', 'gate', NOW - 5 * DAY + 600_000, [person(1, FRONT, 'reid-two'), person(2, FRIEND, 'reid-two')]));
+  await ingest('gate', 'segment-end', event('turn-one', 'gate', NOW - 5 * DAY + 700_000, [person(1, FRIEND, 'reid-two')]));
+  assert.equal((await nvr.searchSimilarQuery({ event: { eventId: 'turn-two', segment: 0 } })).matches[0]!.score, 1);
+}
+
+// ------------------------------------------------------------ a person marked on a frame
+{
+  const store = (nvr as unknown as { store: { addTrace(id: string, ticks: { tMs: number }[]): void } }).store;
+  const at = NOW - 2 * 3_600_000;
+  store.addTrace('ev-door', [
+    { tMs: at + 1000, world: [{ id: 1, label: 'person', box: [0.1, 0.2, 0.12, 0.6] }, { id: 2, label: 'person', box: [0.6, 0.2, 0.12, 0.6] }, { id: 3, label: 'person', box: [0.4, 0.1, 0.02, 0.05] }], attrs: [{ type: 'face', label: 'Артём', parent: 1 }] },
+  ] as never);
+  const calls: unknown[] = [];
+  pictureAnswer = async () => {
+    calls.push(pictureConfigs.at(-1));
+    // the detector finds nobody in a tight picture; taken as it is, it is the red one
+    return [{ embedding: pictureConfigs.at(-1) ? [] : RED, embeddingModel: 'reid-test' }];
+  };
+  embedders = 1;
+  const marked = (area: { x: number; y: number; width: number; height: number }, atMs = at + 1200) => nvr.searchSimilarQuery({ image: picture, marked: { cameraId: 'door', atMs, area } });
+  // a tap outlined the jacket alone: the person tracked there is asked for by what was filed of them, no model runs
+  const jacket = await marked({ x: 0.13, y: 0.35, width: 0.06, height: 0.15 });
+  assert.deepEqual([jacket.origin, calls.length], [{ eventId: 'ev-door', segment: 0, trackId: 1, name: 'Артём' }, 0]);
+  assert.deepEqual(jacket.matches.map((m) => m.eventId), fromDoor.matches.map((m) => m.eventId), 'as from the moment itself, which is not a match of its own');
+  const other = await marked({ x: 0.58, y: 0.2, width: 0.2, height: 0.7 });
+  assert.deepEqual([other.origin?.trackId, other.matches.map((m) => m.eventId)], [2, ['ev-blue']], 'the one marked, not the other one of the moment');
+  // one too small to be filed: the picture as marked (nothing is recorded here), as it is
+  const small = await marked({ x: 0.4, y: 0.1, width: 0.02, height: 0.05 });
+  assert.deepEqual([small.mode, small.origin, small.matches.some((m) => m.eventId === 'ev-door')], ['person', undefined, true]);
+  assert.deepEqual(calls, [{ find: 'person' }, undefined]);
+  // nobody tracked at the place, another time, a broken mark: the picture
+  for (const lost of [await marked({ x: 0.9, y: 0.9, width: 0.05, height: 0.05 }), await marked({ x: 0.13, y: 0.35, width: 0.06, height: 0.15 }, at + 3_600_000), await marked({ x: 0, y: 0, width: 0, height: 0 })]) {
+    assert.deepEqual([lost.mode, lost.origin, lost.matches.length > 0], ['person', undefined, true]);
+  }
+  // a picture of a scene in which there is nobody is still said to have nobody
+  assert.equal((await nvr.searchSimilarQuery({ image: picture })).reason, 'no-person');
+}
+
 // searches asked together all answer
 const together = await Promise.all([1, 2, 3].map(() => nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0, trackId: 1 } })));
-assert.ok(together.every((r) => r.matches[0]?.eventId === 'ev-pair' && r.matches.length === 3));
+assert.ok(together.every((r) => r.matches[0]?.eventId === 'ev-pair' && r.matches.length === 4));
 
 // ------------------------------------------------------------ deleting
 await nvr.deleteEvents(['ev-yard']);
@@ -197,6 +254,9 @@ const clear = nvr.storageSchema.find((f) => f.key === 'personSearchClear') as { 
 await clear.onSet();
 assert.equal((await nvr.searchSimilarQuery({ event: { eventId: 'ev-door', segment: 0 } })).reason, 'no-vectors');
 assert.equal(Number((db.prepare('SELECT COUNT(*) AS n FROM person_vectors').get() as { n: number }).n), 0, 'nothing left on the disk');
+const before = pictures.length;
+assert.equal((await nvr.searchSimilarQuery({ image: picture })).reason, 'no-embedder', 'nobody filed at all: a camera has to be given the model first, not «another model»');
+assert.equal(pictures.length, before, 'and no model is run for it');
 assert.ok(await nvr.getEvent('ev-door'), 'the events stay');
 
 assert.equal((await nvr.getNvrFeatures()).personSearch, true);
