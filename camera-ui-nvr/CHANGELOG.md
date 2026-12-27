@@ -1,3 +1,8 @@
+## [0.25.35]
+
+- When the microphone becomes available after startup, the recorder checks a second stream for a video keyframe and AAC audio before switching. A failed check leaves the current video connected.
+- A stalled reader reconnects if pictures stop arriving, even when the connection is still open.
+
 ## [0.25.34]
 
 - When event delivery is delayed, recording uses up to four seconds of available buffer to find the start. The recorder keeps the stream clock across short forward gaps during a stall.

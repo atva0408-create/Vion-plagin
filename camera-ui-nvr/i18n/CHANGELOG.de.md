@@ -1,3 +1,8 @@
+## [0.25.35]
+
+- Wird das Mikrofon erst nach dem Start verfügbar, prüft der Rekorder vor dem Wechsel einen zweiten Stream auf ein Schlüsselbild und AAC-Ton. Schlägt die Prüfung fehl, bleibt das bisherige Video verbunden.
+- Bleiben die Bilder bei offener Verbindung aus, verbindet sich der Rekorder erneut.
+
 ## [0.25.34]
 
 - Bei verspäteten Meldungen sucht der Rekorder den Ereignisbeginn bis zu vier Sekunden zurück im vorhandenen Puffer. Nach kurzen Bildausfällen bei verzögerter Übertragung bleibt die Zeitachse der Kamera erhalten.

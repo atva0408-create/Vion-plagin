@@ -558,7 +558,7 @@ Date.now = realNow;
         res.writeHead(500).end();
         return;
       }
-      const medias = src === 'xiaomi' ? ['video, recvonly, H265', 'audio, recvonly, OPUS/48000/2'] : ['video, recvonly, H264'];
+      const medias = src === 'xiaomi' || (src === 'late' && lateAudio) ? ['video, recvonly, H265', 'audio, recvonly, OPUS/48000/2'] : ['video, recvonly, H264'];
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ producers: [{ medias }] }));
       return;
     }
@@ -600,6 +600,36 @@ Date.now = realNow;
     rec.start();
     return { rec, logs, ffmpeg: () => logs.some((l) => l.message.includes('ffmpeg')) };
   };
+
+  // go2rtc can first report a camera without a microphone while it is still starting.
+  // Exercise the real asynchronous probe. A missing encoder must leave the video reader intact.
+  let lateAudio = false;
+  const late = start('late', true);
+  assert.ok(await waitFor(() => seen.includes('/api/stream.ts late')));
+  const monitor = late.rec as unknown as {
+    httpAbort?: AbortController;
+    restartTimer?: NodeJS.Timeout;
+    videoMs?: number;
+    checkStream(startedAt: number): void;
+    onData(data: Buffer): void;
+  };
+  monitor.onData(stream('h264', { gops: 2 }));
+  const original = monitor.httpAbort;
+  lateAudio = true;
+  monitor.checkStream(Date.now() - 40_000);
+  monitor.checkStream(Date.now() - 40_000);
+  assert.ok(await waitFor(() => late.logs.some((l) => l.message.includes('audio recovery failed'))));
+  assert.equal(seen.filter((s) => s === '/api/streams late').length, 2, 'one recovery probe in flight');
+  assert.equal(monitor.httpAbort, original);
+  assert.equal(original?.signal.aborted, false, 'no hole on an encoder failure');
+  monitor.checkStream(Date.now() - 40_000);
+  assert.equal(seen.filter((s) => s === '/api/streams late').length, 2, 'retry is bounded');
+  monitor.videoMs = Date.now() - 45_000;
+  monitor.checkStream(Date.now() - 90_000);
+  assert.equal(original?.signal.aborted, true, 'a stream with no video cannot occupy the recorder indefinitely');
+  assert.ok(monitor.restartTimer);
+  await late.rec.stop();
+  assert.equal(monitor.restartTimer, undefined);
 
   // without sound in the stream the MPEG-TS is read as without the setting: no ffmpeg (a Dahua with sound on recorded
   // nothing through ffmpeg's copy before)

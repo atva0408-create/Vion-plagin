@@ -168,6 +168,10 @@ export class Recorder {
   private stopped = false;
   private restartTimer: NodeJS.Timeout | undefined;
   private retry: StreamRetry;
+  private watchdog: NodeJS.Timeout | undefined;
+  private recovery: AbortController | undefined;
+  private nextSoundCheck = 0;
+  private directUntil = 0;
 
   private demux: TsDemuxer;
   private codec: CodecInfo | undefined;
@@ -259,6 +263,7 @@ export class Recorder {
       this.disconnect();
       this.closeSegmentSoon();
       this.resetStream();
+      this.directUntil = 0;
       this.retry = new StreamRetry(this.label);
       this.spawn();
     }
@@ -300,6 +305,7 @@ export class Recorder {
 
   /** Detach first. The old process or HTTP request can still deliver data and close after the next start. */
   private disconnect(): void {
+    this.stopMonitor();
     clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
     const proc = this.proc;
@@ -323,7 +329,7 @@ export class Recorder {
 
   private spawn(): void {
     if (this.stopped || this.proc || this.httpAbort || this.restartTimer) return;
-    if (this.opts.tsUrl && !this.opts.audio) {
+    if (this.opts.tsUrl && (!this.opts.audio || Date.now() < this.directUntil)) {
       this.fetchTs(this.opts.tsUrl);
       return;
     }
@@ -344,32 +350,119 @@ export class Recorder {
     const probe = probeUrlOf(tsUrl);
     const abort = new AbortController();
     this.httpAbort = abort;
-    const audio = probe ? sendsAudio(await getJson(probe, abort.signal).catch(() => undefined)) : false;
+    const audio = probe
+      ? sendsAudio(await getJson(probe, abort.signal).catch(() => {
+          if (!abort.signal.aborted) this.opts.log('debug', `${this.label} audio probe unavailable, starting video and checking again`);
+          return undefined;
+        }))
+      : false;
     if (this.httpAbort !== abort) return;
     this.httpAbort = undefined;
     if (audio && this.opts.audioUrl) this.runFfmpeg(ffmpegArgs(this.opts, true));
     else this.fetchTs(withSound(tsUrl));
   }
 
+  private monitorStream(started: number): void {
+    this.nextSoundCheck = 0;
+    const timer = setInterval(() => {
+      if (this.watchdog === timer) this.checkStream(started);
+    }, 2000);
+    this.watchdog = timer;
+    timer.unref();
+  }
+
+  private stopMonitor(): void {
+    clearInterval(this.watchdog);
+    this.watchdog = undefined;
+    this.recovery?.abort();
+    this.recovery = undefined;
+  }
+
+  /** A live socket or an ffmpeg process can stay open with no pictures, even with sound still coming. */
+  private checkStream(started: number): void {
+    if (this.stopped || (!this.proc && !this.httpAbort)) return;
+    const now = Date.now();
+    const idle = now - (this.videoMs ?? started);
+    if (idle >= (this.videoMs === undefined ? 30_000 : 12_000)) {
+      if (this.proc) this.directUntil = now + 60_000;
+      this.disconnect();
+      this.onStreamEnd(`no video for ${Math.floor(idle / 1000)}s`, started);
+      return;
+    }
+    if (!this.opts.audio || !this.opts.audioUrl || !this.opts.tsUrl || idle > VIDEO_STALL_MS) return;
+    if (this.videoMs === undefined || this.recovery || now < this.nextSoundCheck || now < this.directUntil) return;
+    if (now - (this.soundMs ?? started) < SOUND_GAP_MS) return;
+    const probe = probeUrlOf(this.opts.tsUrl);
+    if (!probe) return;
+    const controller = new AbortController();
+    this.recovery = controller;
+    this.nextSoundCheck = now + 60_000;
+    void this.recoverSound(probe, controller);
+  }
+
+  /** Recheck a negative startup probe without taking the active stream or a long event down. */
+  private async recoverSound(probe: string, controller: AbortController): Promise<void> {
+    const { signal } = controller;
+    try {
+      const result = await getJson(probe, signal);
+      if (signal.aborted || this.recovery !== controller) return;
+      if (!sendsAudio(result)) {
+        this.nextSoundCheck = Date.now() + 120_000;
+        return;
+      }
+      this.opts.log('debug', `${this.label} audio available, checking a replacement stream`);
+      const replacement = await prepareSound(this.opts, signal);
+      if (signal.aborted || this.recovery !== controller) {
+        replacement.proc.kill('SIGKILL');
+        return;
+      }
+      this.recovery = undefined;
+      // Only a decoder-ready replacement can end the old reader. Never bridge a real video stall.
+      const boundary = Date.now() * 1000;
+      const adjacent = this.segment && Math.abs(boundary - this.segment.endUs) <= 250_000;
+      this.disconnect();
+      this.closeSegmentSoon(adjacent ? boundary : undefined);
+      this.resetStream();
+      this.attachFfmpeg(replacement.proc);
+      this.onData(replacement.head);
+      this.opts.log('log', `${this.label} audio restored with AAC and video`);
+    } catch (error) {
+      if (signal.aborted) return;
+      const reason = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'stream unavailable';
+      this.opts.log('warn', `${this.label} audio recovery failed (${reason}), keeping video`);
+      this.nextSoundCheck = Date.now() + 120_000;
+    } finally {
+      if (this.recovery === controller) this.recovery = undefined;
+    }
+  }
+
   private runFfmpeg(args: string[]): void {
     const proc = spawn(this.opts.ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    this.attachFfmpeg(proc);
+  }
+
+  private attachFfmpeg(proc: ChildProcess): void {
     this.proc = proc;
     const startedAt = Date.now();
+    this.monitorStream(startedAt);
 
     let stderr = '';
-    proc.stderr.on('data', (d: Buffer) => {
+    proc.stderr!.on('data', (d: Buffer) => {
       stderr = (stderr + d.toString()).slice(-2000);
     });
-    proc.stdout.on('data', (chunk: Buffer) => {
+    proc.stdout!.on('data', (chunk: Buffer) => {
       if (this.proc === proc) this.onData(chunk);
     });
+    proc.stdout!.resume();
     proc.on('error', (err) => {
       if (this.proc === proc) this.opts.log('error', `${this.label} ffmpeg: ${err.message}`);
     });
     proc.on('close', (code) => {
       if (this.proc !== proc) return;
       this.proc = undefined;
-      const detail = stderr.trim() ? `: ${stderr.trim().split('\n').pop()}` : '';
+      if (this.videoMs === undefined && this.opts.tsUrl && this.opts.audioUrl) this.directUntil = Date.now() + 60_000;
+      const known = /timed out|connection refused|invalid data|broken pipe|connection reset|end of file/i.exec(stderr);
+      const detail = stderr.trim() ? ': ' + (known?.[0] ?? 'input error') : '';
       this.onStreamEnd(`ffmpeg ${code ?? 'signal'}${detail}`, startedAt);
     });
   }
@@ -379,6 +472,7 @@ export class Recorder {
     const abort = new AbortController();
     this.httpAbort = abort;
     const startedAt = Date.now();
+    this.monitorStream(startedAt);
     const u = new URL(url);
     const request = u.protocol === 'https:' ? httpsRequest : httpRequest;
     const finish = (reason: string) => {
@@ -404,6 +498,7 @@ export class Recorder {
   }
 
   private onStreamEnd(reason: string, startedAt: number): void {
+    this.stopMonitor();
     this.closeSegmentSoon();
     this.resetStream();
     if (this.stopped) return;
@@ -482,11 +577,13 @@ export class Recorder {
     // requested recording (including the wait for its first keyframe) and
     // retry when it ends only if sound has still not returned.
     if (now * 1000 < this.recordingUntilUs || (this.opts.mode === 'event' && this.segment)) {
-      if (!this.soundDeferred) this.opts.log('warn', `${this.label} sound interrupted during recording, keeping video until the event ends`);
+      if (!this.soundDeferred) this.opts.log('warn', `${this.label} sound interrupted during recording, keeping video connected`);
       this.soundDeferred = true;
       return;
     }
     this.soundRestarted = true;
+    // With separate inputs warm a verified replacement, even for long continuous recordings.
+    if (this.opts.tsUrl && this.opts.audioUrl) return;
     const gapS = Math.round((now - this.soundMs) / 1000);
     this.opts.log('warn', `${this.label} the sound stopped ${gapS} s ago while the video goes on: starting the stream again to get it back`);
     this.proc?.kill('SIGKILL');
@@ -514,6 +611,10 @@ export class Recorder {
     const audio = this.opts.audio === true && pid === this.demux.audioPid;
     if ((pid !== this.demux.videoPid && !audio) || !this.demux.codec) return;
     if (audio) {
+      if (this.recovery) {
+        this.recovery.abort();
+        this.recovery = undefined;
+      }
       this.soundMs = Date.now();
       this.soundDeferred = false;
     }
@@ -889,6 +990,60 @@ function readPts(b: Buffer, i: number): number {
   return (b[i] & 0x0e) * 536870912 + (b[i + 1] << 22) + ((b[i + 2] & 0xfe) << 14) + (b[i + 3] << 7) + ((b[i + 4] & 0xfe) >> 1);
 }
 
+/** Bound both the time and the bytes of a second reader. An advertised audio PID alone
+ * is not a usable soundtrack. Require a real AAC frame and a decodable video keyframe. */
+function prepareSound(opts: RecorderOptions, signal: AbortSignal): Promise<{ proc: ChildProcess; head: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(opts.ffmpegPath, ffmpegArgs(opts, true), { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let video = false;
+    let audio = false;
+    const demux = new TsDemuxer(
+      (frame) => {
+        if (frame.keyframe && demux.codec && probeCodec(frame.data, demux.codec)) video = true;
+      },
+      undefined,
+      () => {
+        audio = true;
+      },
+    );
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', failed);
+      proc.stdout.off('data', data);
+      proc.off('close', failed);
+    };
+    const failed = () => {
+      cleanup();
+      proc.kill('SIGKILL');
+      reject(new Error('Audio stream unavailable'));
+    };
+    const data = (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > 6 * 1024 * 1024) return failed();
+      chunks.push(chunk);
+      try {
+        demux.push(chunk);
+      } catch {
+        return failed();
+      }
+      if (!video || !audio) return;
+      cleanup();
+      proc.off('error', failed);
+      proc.stdout.pause();
+      resolve({ proc, head: Buffer.concat(chunks) });
+    };
+    const timer = setTimeout(failed, 20_000);
+    timer.unref();
+    signal.addEventListener('abort', failed, { once: true });
+    proc.stderr.resume();
+    proc.once('error', failed);
+    proc.once('close', failed);
+    proc.stdout.on('data', data);
+  });
+}
+
 /**
  * The ffmpeg arguments of a recording. One input: the RTSP restream copied (no go2rtc MPEG-TS at hand). Two: the
  * video of go2rtc's MPEG-TS copied and the camera's sound alone from RTSP turned into AAC (`separateAudio`).
@@ -1000,12 +1155,12 @@ export function sendsAudio(probe: unknown): boolean {
   });
 }
 
-/** A small JSON answer over HTTP(S) (go2rtc's local self-signed certificate), at most 1 MB and 15 s. */
+/** A small JSON answer over HTTP(S) (go2rtc's local self-signed certificate), at most 1 MB and 3 s. */
 function getJson(url: string, signal: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const request = u.protocol === 'https:' ? httpsRequest : httpRequest;
-    const req = request(u, { method: 'GET', rejectUnauthorized: false, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }, (res) => {
+    const req = request(u, { method: 'GET', rejectUnauthorized: false, signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
         reject(new Error(`HTTP ${res.statusCode}`));

@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createServer, get } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -60,6 +61,7 @@ writeFileSync(
     // pcma: the camera sends G.711 A-law whatever the clip holds
     `  cam_sound: "ffmpeg:${clipWithSound}#input=file#video=h264#audio=pcma"`,
     `  cam_silent: "ffmpeg:${clipSilent}#input=file#video=h264"`,
+    `  cam_opus: "ffmpeg:${clipWithSound}#input=file#video=h264#audio=opus"`,
     '',
   ].join('\n'),
 );
@@ -112,6 +114,62 @@ function streams(file: string): string[] {
   const probe = spawnSync(FFPROBE, ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,sample_rate', '-of', 'csv=p=0', file], { encoding: 'utf8' });
   assert.equal(probe.status, 0, `ffprobe failed: ${probe.stderr}`);
   return probe.stdout.trim().split(/\r?\n/).filter(Boolean);
+}
+
+// The camera may still be starting when its first probe returns. Exercise the real
+// HTTP reader, Opus over RTSP, detection of AAC frames, and the handover in a long event.
+{
+  let probes = 0;
+  let closed = false;
+  const gateway = createServer((req, res) => {
+    if (req.url!.startsWith('/api/streams?') && ++probes === 1) {
+      res.writeHead(503).end();
+      return;
+    }
+    const reader = get('http://127.0.0.1:' + API_PORT + req.url, (upstream) => {
+      res.writeHead(upstream.statusCode!);
+      upstream.pipe(res);
+    });
+    reader.on('error', () => res.destroy());
+    res.on('close', () => reader.destroy());
+  });
+  await new Promise<void>((ready) => gateway.listen(0, '127.0.0.1', ready));
+  const port = (gateway.address() as { port: number }).port;
+  const store = new Store(join(dir, 'later.db'));
+  const log: string[] = [];
+  const recorder = new Recorder({
+    cameraId: 'late', role: 'high', rtspUrl: 'rtsp://127.0.0.1:' + RTSP_PORT + '/cam_opus?video',
+    tsUrl: 'http://127.0.0.1:' + port + '/api/stream.ts?src=cam_opus&video=all',
+    audioUrl: 'rtsp://127.0.0.1:' + RTSP_PORT + '/cam_opus?audio',
+    audio: true, ffmpegPath: FFMPEG, dir: join(dir, 'late'), store,
+    mode: 'event', preBufferSec: 1, postBufferSec: 0, segmentSec: 5,
+    log: (_, message) => log.push(message),
+    onStateChange: (recording) => { if (!recording) closed = true; },
+    onSegment: () => undefined,
+  });
+  const rows = () => store.segments('late', 'high', 0, Number.MAX_SAFE_INTEGER);
+  try {
+    recorder.start();
+    recorder.trigger((Date.now() + 80_000) * 1000);
+    const deadline = Date.now() + 55_000;
+    while (Date.now() < deadline && !rows().some((s) => s.audio_pid >= 0 && s.end_us - s.start_us >= 2_000_000)) await sleep(200);
+    const all = rows();
+    const audible = all.find((s) => s.audio_pid >= 0 && s.end_us - s.start_us >= 2_000_000);
+    assert.ok(audible && probes >= 2, 'expected AAC after a failed first probe: ' + log.join(' | '));
+    assert.equal(all[0].audio_pid, -1, 'direct video is usable before the audio probe succeeds');
+    assert.equal(closed, false, 'the active event must not be dropped');
+    assert.ok(all.every((s, i) => !i || Math.abs(s.start_us - all[i - 1].end_us) < 500_000), 'continuous timestamps through the reader change');
+    await recorder.stop();
+    const out = await frames(audible, true);
+    assert.ok(out.some((frame) => frame.audio) && out.some((frame) => !frame.audio));
+    assert.ok(streams(audible.path).some((stream) => stream.includes('aac')));
+    console.log('late startup: recovered Opus as AAC during an active event, probes=' + probes);
+  } finally {
+    await recorder.stop();
+    store.close();
+    gateway.closeAllConnections();
+    gateway.close();
+  }
 }
 
 // --- 1. sound on: G.711 from the camera is recorded as AAC and comes back frame by frame
