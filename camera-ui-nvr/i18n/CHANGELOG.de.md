@@ -1,3 +1,7 @@
+## [0.25.36]
+
+- Nach einer langen Pause des Rekorders wartet das Plugin einen weiteren Prüfzyklus auf gepufferte Bilder. Bleiben die Bilder aus, wird die Verbindung automatisch neu aufgebaut.
+
 ## [0.25.35]
 
 - Wird das Mikrofon erst nach dem Start verfügbar, prüft der Rekorder vor dem Wechsel einen zweiten Stream auf ein Schlüsselbild und AAC-Ton. Schlägt die Prüfung fehl, bleibt das bisherige Video verbunden.

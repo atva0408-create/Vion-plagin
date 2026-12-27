@@ -1,3 +1,7 @@
+## [0.25.36]
+
+- After a long pause on the recorder, queued video gets one more check before a stream is reconnected. An unresponsive camera still reconnects automatically.
+
 ## [0.25.35]
 
 - When the microphone becomes available after startup, the recorder checks a second stream for a video keyframe and AAC audio before switching. A failed check leaves the current video connected.

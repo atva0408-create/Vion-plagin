@@ -169,6 +169,8 @@ export class Recorder {
   private restartTimer: NodeJS.Timeout | undefined;
   private retry: StreamRetry;
   private watchdog: NodeJS.Timeout | undefined;
+  private lastCheckMs = 0;
+  private deferredStall: number | undefined;
   private recovery: AbortController | undefined;
   private nextSoundCheck = 0;
   private directUntil = 0;
@@ -364,6 +366,8 @@ export class Recorder {
 
   private monitorStream(started: number): void {
     this.nextSoundCheck = 0;
+    this.lastCheckMs = started;
+    this.deferredStall = undefined;
     const timer = setInterval(() => {
       if (this.watchdog === timer) this.checkStream(started);
     }, 2000);
@@ -382,8 +386,18 @@ export class Recorder {
   private checkStream(started: number): void {
     if (this.stopped || (!this.proc && !this.httpAbort)) return;
     const now = Date.now();
-    const idle = now - (this.videoMs ?? started);
+    const late = now - this.lastCheckMs > 4000;
+    this.lastCheckMs = now;
+    const last = this.videoMs ?? started;
+    const idle = now - last;
     if (idle >= (this.videoMs === undefined ? 30_000 : 12_000)) {
+      // After an event loop pause, overdue timers can run before buffered pictures reach the reader.
+      // Give I/O one turn. A second late tick with the same last frame must still recover a dead input.
+      if (late && this.deferredStall !== last) {
+        this.deferredStall = last;
+        this.opts.log('debug', `${this.label} delayed stream check, waiting for queued pictures`);
+        return;
+      }
       if (this.proc) this.directUntil = now + 60_000;
       this.disconnect();
       this.onStreamEnd(`no video for ${Math.floor(idle / 1000)}s`, started);
