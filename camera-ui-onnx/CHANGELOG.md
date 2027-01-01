@@ -1,4 +1,4 @@
-## [1.7.13]
+## [1.7.14]
 
 - Two more object models to choose from, d-fine-n-640 and d-fine-s-640. On our own recorder's cameras d-fine-n-640 saw a person in 92 % of the pictures with one, yolo-v9-c-320 in 67 % and yolo-v9-s-320 in 50 %. It hardly ever took the date in the picture for a vehicle, which both of those did in nearly every one. It may report somebody who is not there more often: raise the confidence of the camera then. The default model stays as it is: choose the new one for a camera under Plugins → Detection → Object → Sensor settings → Model.
 

@@ -72,7 +72,14 @@ jobs:
 
       - name: Install Python deps (mypy for build + plugin requirements)
         if: needs.resolve.outputs.runtime == 'python'
-        run: pip install mypy -r "$PLUGIN/requirements.txt"
+        # Match CI. vion-ml is maintained in this tree and is not published to PyPI.
+        # pip checks that the local project satisfies the plugin's exact version pin.
+        run: |
+          local_deps=()
+          if grep -qE '^vion-ml==' "$PLUGIN/requirements.txt"; then
+            local_deps+=(./packages/camera_ui_ml)
+          fi
+          python -m pip install mypy "${local_deps[@]}" -r "$PLUGIN/requirements.txt"
 
       - name: Setup Go
         if: needs.resolve.outputs.runtime == 'go'
