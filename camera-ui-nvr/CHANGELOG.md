@@ -1,3 +1,19 @@
+## [0.25.37]
+
+- The recorder can send the one picture a card of the archive shows first, without reading the others. The interface makes use of it in one of its next versions.
+- Counting the events of the archive no longer holds the recorder up for seconds: it reads them in small portions, and video and pictures go on in between.
+- The events of one day open faster when there are many of them: only those shown are read from the disk.
+- The pictures of faces and episodes are read without stopping the other work of the recorder.
+- A camera whose connection comes and goes is recorded again as soon as its video is back. The recorder waited up to a minute after each break, and of short stretches of video next to nothing was kept. An event of such a camera no longer waits for the end of the pause either.
+- The breaks of such a camera are told in the log once in five minutes with their number, not one by one.
+- A damaged archive database no longer stops the recording. The recorder puts it aside, goes on in a new one and copies the events, recordings and faces that can still be read. Administrators get a notification.
+- The people search finds the person, not everybody the same camera sees. The pictures of one camera are alike by its light and angle, and the list was filled with strangers from there; the likeness is now read by what is usual on each camera. On our own recorder a list is almost six times shorter, and the same person on the next camera is among the first ten twice as often.
+- The people search goes by the face too. When the face of the person was seen, all moments with it come first, in other clothes, on another day and on cameras without person re-ID. A moment with somebody else's face is left out, however alike the clothes; an unclear picture of a face sends nobody away. Up to half of the list is kept for moments found by the clothes, so that somebody who passes every day does not fill it with their face. A moment with a face can be searched from even when the camera has no person re-ID.
+- The answer of the people search says what was looked through: how many people, on which cameras, and which cameras file nobody.
+- The recorder tells the server whether each camera is ready to record an event. With the next version of the server, a camera whose video does not reach the recorder is reported.
+- Unknown faces of one person come together in one group: the average face of the group is compared, not its latest picture. An unclear face does not start a group, and one taken out of a group does not come back to it. Faces collected so far are grouped anew once after the update.
+- The recorder suggests which known person an unknown face or group looks like, and which photos of a person get in the way of recognising them. It gives no name and deletes no photo by itself. The next version of the interface shows these hints.
+
 ## [0.25.36]
 
 - After a long pause on the recorder, queued video gets one more check before a stream is reconnected. An unresponsive camera still reconnects automatically.

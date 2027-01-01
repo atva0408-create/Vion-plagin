@@ -7,7 +7,7 @@
 // best matches of a search by description: text and picture agree by 0.15-0.38 in CLIP, and among 300 000 vectors the
 // signs kept 34 of the 50 best in 2000 candidates (spec/vector-index.spec.ts keeps that case).
 
-import { inPortions } from './portions.js';
+import { inPortions, PORTION_MS } from './portions.js';
 import { fromBlob } from './vectors.js';
 
 import type { DatabaseSync } from 'node:sqlite';
@@ -22,6 +22,17 @@ export interface IndexFilter {
   toMs?: number;
   cameraIds?: Set<string>;
 }
+
+export interface IndexHit {
+  rowid: number;
+  /** cosine, by the int8 copy */
+  score: number;
+  ts: number;
+  cameraId: string;
+}
+
+/** How a score of a camera is read, `score * factor + shift`: as it is for a camera not named. */
+export type ScoreScale = Map<string, { factor: number; shift: number }>;
 
 /**
  * Fills `indexes` (model → index) with the vectors of a table, a portion of rows at a time in rowid order, giving way
@@ -115,6 +126,10 @@ export class VectorIndex {
     this.slotOf.set(rowid, slot);
   }
 
+  public has(rowid: number): boolean {
+    return this.slotOf.has(rowid);
+  }
+
   public remove(rowid: number): void {
     const slot = this.slotOf.get(rowid);
     if (slot === undefined) return;
@@ -143,9 +158,10 @@ export class VectorIndex {
    * The rows of the `k` vectors nearest the query (by their int8 copies), among those the filter lets through; every
    * row the filter lets through when there are no more than `k` of them. Nearest first is not promised: the caller
    * scores them exactly. Gives way to the recorder every SCORE_CHUNK vectors; rows added meanwhile are not looked at,
-   * rows removed meanwhile may be among the answer (the table no longer has them).
+   * rows removed meanwhile may be among the answer (the table no longer has them). `scale`: the nearest by the scores
+   * read so, else a camera whose pictures are all alike takes every place.
    */
-  public async candidates(query: Float32Array, k: number, filter: IndexFilter = {}): Promise<number[]> {
+  public async candidates(query: Float32Array, k: number, filter: IndexFilter = {}, scale?: ScoreScale): Promise<number[]> {
     this.searching++;
     try {
       const cams = filter.cameraIds ? new Set([...filter.cameraIds].map((id) => this.cameraIndex.get(id)).filter((i) => i !== undefined)) : undefined;
@@ -154,6 +170,8 @@ export class VectorIndex {
       const size = this.size;
       const n = Math.min(this.dim, query.length);
       const q = query.subarray(0, n);
+      const factors = Float64Array.from(this.cameraNames, (id) => scale?.get(id)?.factor ?? 1);
+      const shifts = Float64Array.from(this.cameraNames, (id) => scale?.get(id)?.shift ?? 0);
       // a bin of the score a slot passing the filter, -1 for the others
       const bins = new Int32Array(size);
       const histogram = new Uint32Array(BINS);
@@ -172,7 +190,8 @@ export class VectorIndex {
           const base = slot * this.dim;
           let s = 0;
           for (let i = 0; i < n; i++) s += values[base + i] * q[i];
-          const score = s * scales[slot];
+          // a camera first seen while this search runs has vectors past `size` only
+          const score = s * scales[slot] * factors[cameras[slot]] + shifts[cameras[slot]];
           const bin = Math.max(0, Math.min(BINS - 1, Math.floor((score + 1) * (BINS / 2))));
           bins[slot] = bin;
           histogram[bin]++;
@@ -203,6 +222,73 @@ export class VectorIndex {
       this.searching--;
       if (!this.searching && this.packDue) this.pack();
     }
+  }
+
+  /**
+   * The rows as alike as `least` to any of the queries, among those the filter lets through, by their int8 copies, in no
+   * order. Gives way to the recorder by time: a person kept with fifty pictures is fifty questions of every vector.
+   */
+  public async above(queries: Float32Array[], least: number, filter: IndexFilter = {}): Promise<IndexHit[]> {
+    this.searching++;
+    try {
+      const cams = filter.cameraIds ? new Set([...filter.cameraIds].map((id) => this.cameraIndex.get(id)).filter((i) => i !== undefined)) : undefined;
+      const from = filter.fromMs ?? -Infinity;
+      const to = filter.toMs ?? Infinity;
+      const size = this.size;
+      const out: IndexHit[] = [];
+      let began = performance.now();
+      for (let slot = 0; slot < size; slot++) {
+        if (slot % 64 === 0 && performance.now() - began >= PORTION_MS) {
+          await new Promise((resolve) => setImmediate(resolve));
+          began = performance.now();
+        }
+        const { values, times, cameras } = this;
+        const ts = times[slot];
+        if (!this.alive[slot] || ts < from || ts > to || (cams && !cams.has(cameras[slot]))) continue;
+        const base = slot * this.dim;
+        let best = -Infinity;
+        for (const query of queries) {
+          let s = 0;
+          for (let i = 0; i < this.dim; i++) s += values[base + i] * query[i];
+          if (s > best) best = s;
+        }
+        const score = best * this.scales[slot];
+        if (score >= least) out.push({ rowid: this.rowids[slot], score, ts, cameraId: this.cameraNames[cameras[slot]] });
+      }
+      return out;
+    } finally {
+      this.searching--;
+      if (!this.searching && this.packDue) this.pack();
+    }
+  }
+
+  /** How many vectors of each camera the filter lets through. */
+  public countByCamera(filter: IndexFilter = {}): Map<string, number> {
+    const counts = new Uint32Array(this.cameraNames.length);
+    const from = filter.fromMs ?? -Infinity;
+    const to = filter.toMs ?? Infinity;
+    for (let slot = 0; slot < this.size; slot++) if (this.alive[slot] && this.times[slot] >= from && this.times[slot] <= to) counts[this.cameras[slot]]++;
+    return new Map(this.cameraNames.flatMap((id, i) => (counts[i] && (!filter.cameraIds || filter.cameraIds.has(id)) ? [[id, counts[i]] as const] : [])));
+  }
+
+  /** Up to `max` vectors of each camera, spread evenly over what it holds, from their int8 copies. */
+  public sample(max: number): Map<string, Float32Array[]> {
+    const left = this.countByCamera();
+    const steps = this.cameraNames.map((id) => Math.max(1, (left.get(id) ?? 0) / max));
+    const seen = new Uint32Array(this.cameraNames.length);
+    const out = new Map<string, Float32Array[]>();
+    for (let slot = 0; slot < this.size; slot++) {
+      if (!this.alive[slot]) continue;
+      const camera = this.cameras[slot];
+      const id = this.cameraNames[camera];
+      const taken = out.get(id) ?? [];
+      if (seen[camera]++ < taken.length * steps[camera] || taken.length >= max) continue;
+      const base = slot * this.dim;
+      const scale = this.scales[slot];
+      taken.push(Float32Array.from(this.values.subarray(base, base + this.dim), (value) => value * scale));
+      out.set(id, taken);
+    }
+    return out;
   }
 
   private camera(id: string): number {

@@ -40,6 +40,8 @@ export interface RecorderOptions {
   log: (level: 'log' | 'warn' | 'error' | 'debug', message: string) => void;
   onStateChange: (recording: boolean) => void;
   onSegment: () => void;
+  /** a write to the database that failed: a damaged one is replaced (recovery.ts) */
+  onStoreError?: (error: unknown) => void;
 }
 
 interface Gop {
@@ -94,6 +96,8 @@ export const FRAME_GAP_US = 20_000_000;
 export const SOUND_GAP_MS = 20_000;
 /** Video that stopped this long is a stall of the whole stream, not a lost sound (watchSound). */
 const VIDEO_STALL_MS = 5000;
+/** A recorder without a picture for this long would not record an event (Recorder.ready): longer than a camera takes to come back. */
+const VIDEO_LOST_MS = 20_000;
 /** A frame waits for its picture NAL no longer than this many TS packets (~750 KiB, far more than any parameter sets and SEI). */
 const HELD_MAX_PACKETS = 4096;
 const EMPTY = Buffer.alloc(0);
@@ -116,29 +120,46 @@ const PTS_WRAP = 2 ** 33;
 /** The pause before the first try again after a stream ended, and the longest one. */
 const FIRST_RETRY_MS = 2000;
 const MAX_RETRY_MS = 60_000;
+/** A connection that gave this much video worked: when it ends, the next try comes at once again. */
+const STEADY_VIDEO_MS = 5000;
+/** A camera that comes and goes ends its stream several times a minute: told once in this time, with their number. */
+const DROPS_TOLD_MS = 5 * 60_000;
 
 /**
  * When a recorder tries its stream again and what it says about it. A camera that does not answer (VION Sensor 89C0, all
  * night) wrote a warning a minute, each one an event of the system panel too: its first end is told, then once that it
  * goes on quietly when the pause reached a minute, and that it answers again when data comes after that.
+ *
+ * The pause grows only while no video comes. It went back to its first seconds only after a connection of a minute: the
+ * door panel, on a poor network, gave half a minute of video at a time between silences, and after each of them the
+ * recorder waited a whole minute. From 22:45 on 2026-12-28 to 00:18, 72 events kept next to no video of it.
  */
 export class StreamRetry {
   private backoffMs = FIRST_RETRY_MS;
   /** since when the stream ends without data coming in between */
   private failingSince: number | undefined;
   private quiet = false;
+  /** when an end was told last, and how many came since */
+  private told: { at: number; ends: number } | undefined;
 
   constructor(private readonly label: string) {}
 
-  /** The stream ended after running `ranMs`: when to try again, and what to say how loud. */
-  public ended(reason: string, ranMs: number, now: number): { delayMs: number; level: 'warn' | 'debug'; message: string } {
-    if (ranMs > 60_000) this.backoffMs = FIRST_RETRY_MS;
+  /** The stream ended after `videoMs` of video: when to try again, and what to say how loud. */
+  public ended(reason: string, videoMs: number, now: number): { delayMs: number; level: 'warn' | 'debug'; message: string } {
+    if (videoMs >= STEADY_VIDEO_MS) this.backoffMs = FIRST_RETRY_MS;
     const delayMs = this.backoffMs;
     this.backoffMs = Math.min(this.backoffMs * 2, MAX_RETRY_MS);
     const message = `${this.label} stream ended (${reason}); retrying in ${delayMs / 1000}s`;
     if (this.failingSince === undefined) {
       this.failingSince = now;
-      return { delayMs, level: 'warn', message };
+      if (this.told && now - this.told.at < DROPS_TOLD_MS) {
+        this.told.ends++;
+        return { delayMs, level: 'debug', message };
+      }
+      const ends = this.told?.ends ?? 0;
+      const minutes = this.told ? Math.round((now - this.told.at) / 60_000) : 0;
+      this.told = { at: now, ends: 0 };
+      return { delayMs, level: 'warn', message: ends ? `${message}; it ended ${ends} more times in the last ${minutes} min` : message };
     }
     if (!this.quiet && delayMs >= MAX_RETRY_MS) {
       this.quiet = true;
@@ -167,6 +188,8 @@ export class Recorder {
   private httpAbort: AbortController | undefined;
   private stopped = false;
   private restartTimer: NodeJS.Timeout | undefined;
+  /** When the pause before the next try began. */
+  private pausedAt = 0;
   private retry: StreamRetry;
   private watchdog: NodeJS.Timeout | undefined;
   private lastCheckMs = 0;
@@ -192,6 +215,8 @@ export class Recorder {
   private keyframeMs: number | undefined;
   /** When the last video frame came, by the clock: a connection open with no frame in it ends the file (FRAME_GAP_US). */
   private videoMs: number | undefined;
+  /** When the first video frame of this connection came. */
+  private firstVideoMs: number | undefined;
   /** When the last packet of the camera's sound came in this connection; none yet: nothing is watched (SOUND_GAP_MS). */
   private soundMs: number | undefined;
   /** The stream was started again for its lost sound: once per connection, the next one watches anew. */
@@ -246,6 +271,14 @@ export class Recorder {
     return this.opts.mode;
   }
 
+  /**
+   * Whether an event would be recorded now: the video comes and there is a keyframe to begin with. A recorder that waits
+   * for events is not recording either way, and one that got no video for hours looked the same as one with nothing to do.
+   */
+  public get ready(): boolean {
+    return this.codec !== undefined && this.gop !== undefined && this.videoMs !== undefined && Date.now() - this.videoMs < VIDEO_LOST_MS;
+  }
+
   public start(): void {
     this.stopped = false;
     this.spawn();
@@ -287,7 +320,19 @@ export class Recorder {
       if (renewal) this.renewals.delete(renewal.id);
       this.recordUntilUs = Math.max(this.recordUntilUs, untilUs);
     }
+    if (untilUs > nowUs) this.tryNow();
     if (!this.segment) this.tryBufferedStart();
+  }
+
+  /**
+   * Something is to be recorded while the recorder waits before its next try, up to a minute long: the detection sees
+   * the camera, so its video is back, or it is asked for by hand.
+   */
+  private tryNow(): void {
+    if (!this.restartTimer || Date.now() - this.pausedAt < FIRST_RETRY_MS) return;
+    clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
+    this.spawn();
   }
 
   private get recordingUntilUs(): number {
@@ -302,6 +347,7 @@ export class Recorder {
     if (!this.segment && this.recordingUntilUs <= nowUs) this.triggeredAtUs = 0;
     if (untilUs > nowUs && !this.segment && !this.triggeredAtUs) this.triggeredAtUs = nowUs;
     this.manualUntilUs = untilUs;
+    if (untilUs > nowUs) this.tryNow();
     if (untilUs > 0 && !this.segment) this.tryBufferedStart();
   }
 
@@ -400,7 +446,7 @@ export class Recorder {
       }
       if (this.proc) this.directUntil = now + 60_000;
       this.disconnect();
-      this.onStreamEnd(`no video for ${Math.floor(idle / 1000)}s`, started);
+      this.onStreamEnd(`no video for ${Math.floor(idle / 1000)}s`);
       return;
     }
     if (!this.opts.audio || !this.opts.audioUrl || !this.opts.tsUrl || idle > VIDEO_STALL_MS) return;
@@ -477,7 +523,7 @@ export class Recorder {
       if (this.videoMs === undefined && this.opts.tsUrl && this.opts.audioUrl) this.directUntil = Date.now() + 60_000;
       const known = /timed out|connection refused|invalid data|broken pipe|connection reset|end of file/i.exec(stderr);
       const detail = stderr.trim() ? ': ' + (known?.[0] ?? 'input error') : '';
-      this.onStreamEnd(`ffmpeg ${code ?? 'signal'}${detail}`, startedAt);
+      this.onStreamEnd(`ffmpeg ${code ?? 'signal'}${detail}`);
     });
   }
 
@@ -492,7 +538,7 @@ export class Recorder {
     const finish = (reason: string) => {
       if (this.httpAbort !== abort) return;
       this.httpAbort = undefined;
-      this.onStreamEnd(reason, startedAt);
+      this.onStreamEnd(reason);
     };
     const req = request(u, { method: 'GET', rejectUnauthorized: false, signal: abort.signal, timeout: 20_000 }, (res) => {
       if (res.statusCode !== 200) {
@@ -511,14 +557,16 @@ export class Recorder {
     req.end();
   }
 
-  private onStreamEnd(reason: string, startedAt: number): void {
+  private onStreamEnd(reason: string): void {
     this.stopMonitor();
+    const videoMs = this.videoMs !== undefined && this.firstVideoMs !== undefined ? this.videoMs - this.firstVideoMs : 0;
     this.closeSegmentSoon();
     this.resetStream();
     if (this.stopped) return;
     const now = Date.now();
-    const next = this.retry.ended(reason, now - startedAt, now);
+    const next = this.retry.ended(reason, videoMs, now);
     this.opts.log(next.level, next.message);
+    this.pausedAt = now;
     this.restartTimer = setTimeout(() => {
       this.restartTimer = undefined;
       this.spawn();
@@ -533,6 +581,7 @@ export class Recorder {
     this.held = undefined;
     this.keyframeMs = undefined;
     this.videoMs = undefined;
+    this.firstVideoMs = undefined;
     this.soundMs = undefined;
     this.soundRestarted = false;
     this.soundDeferred = false;
@@ -642,6 +691,7 @@ export class Recorder {
       // to come back too, or the first chunk after the stall would start the stream again for nothing
       if (this.soundMs !== undefined && this.videoMs !== undefined && now - this.videoMs > VIDEO_STALL_MS) this.soundMs = now;
       this.videoMs = now;
+      this.firstVideoMs ??= now;
       const pes = payloadOf(pkt);
       const pts = pes && pes[7] & 0x80 ? readPts(pes, 9) : undefined;
       const frameUs = pts === undefined ? undefined : this.frameTime(pts);
@@ -832,6 +882,7 @@ export class Recorder {
     } catch (error) {
       // disk full / unwritable / DB busy: skip this segment, the next keyframe tries again
       this.opts.log('error', `${this.label} cannot open a segment: ${(error as Error).message}`);
+      this.opts.onStoreError?.(error);
     }
   }
 
@@ -899,6 +950,7 @@ export class Recorder {
       // the row keeps what the last flush wrote. Said once for a run of failures, like the flushes of this file (saveIndex)
       if (!seg.indexFailed) this.opts.log('error', `${this.label} cannot update the index: ${(error as Error).message}`);
       seg.indexFailed = true;
+      this.opts.onStoreError?.(error);
     }
     this.setRecording(false);
     this.opts.onSegment();
@@ -928,6 +980,7 @@ export class Recorder {
     } catch (error) {
       if (!seg.indexFailed) this.opts.log('error', `${this.label} cannot update the index: ${(error as Error).message}`);
       seg.indexFailed = true;
+      this.opts.onStoreError?.(error);
     }
   }
 
@@ -960,6 +1013,7 @@ export class Recorder {
     } catch (error) {
       // the recorder goes on: the row keeps what the last flush wrote, the rest of this file is not in the archive
       this.opts.log('error', `${this.label} cannot save the index of ${seg.path}: ${(error as Error).message}`);
+      this.opts.onStoreError?.(error);
     }
     if (deleted) await this.removeFile(seg.path);
     if (!this.segment) this.setRecording(false);

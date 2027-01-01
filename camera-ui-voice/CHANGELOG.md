@@ -1,3 +1,7 @@
+## [0.5.7]
+
+- The memory of a speech model is given back when the model is unloaded after a few idle minutes. Before, it stayed taken until the process happened to clean up: after a day of listening VOICE could hold 3 GB and slow the whole recorder down
+
 ## [0.5.6]
 
 - Every request to the model names its camera. The server decides by the camera's privacy setting whether the model may see the snapshot of who is at the door, and the request is shown for that camera under Settings → Assistant → Requests to the model.

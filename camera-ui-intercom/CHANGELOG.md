@@ -1,3 +1,7 @@
+## [0.3.8]
+
+- The memory of a speech model is given back when the model is unloaded after a few idle minutes; before, every conversation at the door could leave a copy of it in memory
+
 ## [0.3.7]
 
 - Every request to the model names the camera of the panel. The server decides by the camera's privacy setting whether the model may see the visitor's snapshot, and the request is shown for that camera under Settings → Assistant → Requests to the model.

@@ -182,4 +182,53 @@ function dot(a: Float32Array, b: Float32Array): number {
   assert.ok(big.bytes < 540 * 2 ** 20, `${big.bytes} bytes for a million`);
 }
 
+// ---- scores read by camera, the vectors counted and sampled by camera
+{
+  const index = new VectorIndex(64, 16);
+  const asked = randomUnit(64);
+  const towards = (share: number) => {
+    const other = randomUnit(64);
+    return Float32Array.from(asked, (x, i) => x * share + other[i]! * Math.sqrt(1 - share * share));
+  };
+  // the camera asked from: 300 strangers alike by its light; the other one: one picture less alike, and worth more there
+  for (let i = 1; i <= 300; i++) index.add(i, towards(0.6), i, 'hall');
+  index.add(1000, towards(0.45), 1000, 'yard');
+  assert.ok(!(await index.candidates(asked, 50)).includes(1000), 'by the scores as they are one camera takes every place');
+  const scale = new Map([['hall', { factor: 0.5, shift: -0.1 }]]);
+  assert.ok((await index.candidates(asked, 50, {}, scale)).includes(1000), 'read by camera the other one is among them');
+  assert.deepEqual([...index.countByCamera()], [['hall', 300], ['yard', 1]]);
+  assert.deepEqual([...index.countByCamera({ fromMs: 200, toMs: 999 })], [['hall', 101]]);
+  assert.deepEqual([...index.countByCamera({ cameraIds: new Set(['yard', 'street']) })], [['yard', 1]]);
+  const sample = index.sample(40);
+  assert.deepEqual([sample.get('hall')!.length, sample.get('yard')!.length], [40, 1], 'no more than asked of each');
+  const dot = (a: Float32Array, b: Float32Array) => a.reduce((sum, x, i) => sum + x * b[i]!, 0);
+  assert.ok(Math.abs(dot(sample.get('yard')![0]!, asked) - 0.45) < 0.25, 'the vectors themselves');
+  index.remove(1000);
+  assert.ok(!index.sample(40).has('yard') && !index.countByCamera().has('yard'), 'none of a removed row');
+}
+
+// ---- every row alike enough to one of several queries
+{
+  const index = new VectorIndex(128, 16);
+  const kept = Array.from({ length: 6000 }, () => randomUnit(128));
+  kept.forEach((vec, i) => index.add(i + 1, vec, i, i % 2 ? 'a' : 'b'));
+  for (let i = 1; i <= 500; i++) index.remove(i);
+  const queries = Array.from({ length: 40 }, () => randomUnit(128));
+  const dot = (a: Float32Array, b: Float32Array) => a.reduce((sum, x, i) => sum + x * b[i]!, 0);
+  const filter = { fromMs: 1000, toMs: 5000, cameraIds: new Set(['a', 'nowhere']) };
+  let longest = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    longest = Math.max(longest, performance.now() - last);
+    last = performance.now();
+  }, 1);
+  const found = await index.above(queries, 0.25, filter);
+  clearInterval(timer);
+  const exact = kept.flatMap((vec, i) => (i >= 1000 && i <= 5000 && i % 2 && Math.max(...queries.map((q) => dot(q, vec))) >= 0.25 ? [i + 1] : []));
+  const rows = new Set(found.map((hit) => hit.rowid));
+  assert.ok(exact.length > 100 && exact.filter((row) => rows.has(row)).length >= exact.length * 0.98, `${rows.size} rows found, ${exact.length} exactly`);
+  assert.ok(found.every((hit) => hit.cameraId === 'a' && Math.abs(hit.score - Math.max(...queries.map((q) => dot(q, kept[hit.rowid - 1]!)))) < 0.01));
+  assert.ok(longest < 200, `gives way: ${Math.round(longest)} ms at once`);
+}
+
 console.log('vector-index.spec: exact when few, filters, near vectors, recall on clusters and on CLIP text cosines, gives way, removed under a search, remove/replace/pack/old rows, size — ok');

@@ -1,3 +1,7 @@
+## [0.3.8]
+
+- Der Speicher eines Sprachmodells wird freigegeben, sobald das Modell nach einigen Minuten Ruhe entladen ist; bisher konnte nach jedem Gespräch an der Tür eine Kopie im Speicher bleiben
+
 ## [0.3.7]
 
 - Jede Anfrage an das Modell nennt die Kamera der Sprechstelle. Der Server entscheidet nach der Einstellung „Privatsphäre“ dieser Kamera, ob das Modell das Bild des Besuchers sehen darf, und zeigt die Anfrage unter „Einstellungen → Assistent → Anfragen an das Modell“ bei dieser Kamera.

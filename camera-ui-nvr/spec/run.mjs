@@ -6,6 +6,7 @@ import { join } from 'node:path';
 // Keep the same order and separate processes. Tests with an external camera or ffmpeg fixture run separately.
 const tests = [
   'store',
+  'pictures',
   'portions',
   'index-load',
   'start',
@@ -14,6 +15,7 @@ const tests = [
   'no-answer-types',
   'external',
   'recorder',
+  'damaged-db',
   'describer',
   'describe-after-restart',
   'describe-pictures',
@@ -47,6 +49,7 @@ const tests = [
   'assistant-actions',
   'ai',
   'people',
+  'people-by-face',
   'vector-index',
   'vector-search',
   'person-route',
@@ -66,6 +69,7 @@ const tests = [
   'visits',
   'place-visits',
   'faces-nearest',
+  'unknown-faces',
   'autoindex',
   'export',
   'export-codecs',

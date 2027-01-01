@@ -189,6 +189,60 @@ test('a model is not let go while a recognition runs on it, and is once the last
   assert.equal(await third, 'привет');
 });
 
+/** How many of the native objects made were freed: sherpa-onnx destroys the native one when its object is collected. */
+function counted() {
+  const made = { count: 0, freed: 0 };
+  const registry = new FinalizationRegistry(() => made.freed++);
+  return {
+    made,
+    track: <T extends object>(object: T): T => {
+      made.count++;
+      registry.register(object, undefined);
+      return object;
+    },
+  };
+}
+
+test('a model let go is freed at once, not when the garbage collector happens to look: 3 GB of old copies were held', async () => {
+  const { made, track } = counted();
+  const createAsync = async () => track({ createStream: () => ({ acceptWaveform: () => {} }), decodeAsync: async () => ({ text: '' }) });
+  const engine = new SherpaEngine(
+    store,
+    () => {},
+    () => ({ OfflineRecognizer: { createAsync } }),
+    20,
+  );
+  for (let round = 1; round <= 3; round++) {
+    await engine.transcribe(new Float32Array(16), 'ru');
+    assert.equal(made.freed, round - 1, 'the one in use stays');
+    await sleep(300);
+    assert.equal(made.count, round, 'loaded again in each round');
+    assert.equal(made.freed, round, 'the one let go is freed');
+  }
+});
+
+test('voice activities of a microphone opened again and again are freed too', async () => {
+  const { made, track } = counted();
+  class CountedVad extends FakeVad {
+    constructor() {
+      super();
+      FakeVad.made = [];
+      track(this);
+    }
+  }
+  const engine = new SherpaEngine(
+    store,
+    () => {},
+    () => ({ Vad: CountedVad }),
+  );
+  for (let i = 0; i < 40; i++) {
+    (await engine.voiceActivity()).accept(new Float32Array(512));
+    if (i % 8 === 7) await sleep(150);
+  }
+  assert.equal(made.count, 40);
+  assert.ok(made.count - made.freed <= 24, `${made.count - made.freed} of 40 still held`);
+});
+
 test('Russian is read by GigaAM v3 from its own pack: a NeMo transducer on 64 mel bands, its own file names', async () => {
   const asked: { pack?: string; config?: any } = {};
   const engine = new SherpaEngine(

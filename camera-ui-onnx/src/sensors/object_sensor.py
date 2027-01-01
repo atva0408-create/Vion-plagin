@@ -62,7 +62,7 @@ class ONNXObjectSensor(ObjectDetectorSensor["ObjectStorageValues"]):
             "type": "string",
             "key": "model",
             "title": "Модель",
-            "description": "Модель YOLO для обнаружения объектов. «По умолчанию» — модель, обученная VION на ваших кадрах, если она опубликована, иначе стандартная.",
+            "description": "Модель для обнаружения объектов. «По умолчанию» — модель, обученная VION на ваших кадрах, если она опубликована, иначе стандартная. D-FINE лучше видит мелких и далёких людей и не принимает дату на картинке за транспорт, но стандартная модель легче.",
             "group": "Обнаружение объектов",
             "enum": [DEFAULT_OPTION, *OBJECT_MODELS, *modules],
             "enumLabels": modules,

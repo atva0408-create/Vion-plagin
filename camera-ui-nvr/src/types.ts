@@ -117,6 +117,8 @@ export interface NvrFeatures {
   exportClips: boolean;
   /** `searchSimilarQuery` finds look-alikes of vehicles, animals and classes of modules too, not of people alone. */
   lookalikes: boolean;
+  /** The people search goes by the face as well: a moment with a face can be asked from, without person re-ID too. */
+  peopleByFace: boolean;
 }
 
 /**
@@ -143,7 +145,7 @@ export interface SimilarOptions {
   startMs?: number;
   endMs?: number;
   cameraIds?: string[];
-  /** the least raw cosine a match needs; never below the bottom of the score band */
+  /** the least score a match needs, on the scale of the score band; never below its bottom */
   minScore?: number;
   /** the same as a share of the band (0 broader … 1 more precise), for those that do not know it; `minScore` goes first */
   precision?: number;
@@ -157,7 +159,20 @@ export interface SimilarMatch {
   trackId?: number;
   time: number;
   score: number;
-  kind?: 'person' | 'look';
+  /** `face`: the same face, whatever they wear; `person`: by the clothes and build; `look`: a thing by its picture */
+  kind?: 'face' | 'person' | 'look';
+}
+
+/** What a people search looked through, for an answer that says so: nobody found means nothing without it. */
+export interface SimilarSearched {
+  /** the people filed in the time and on the cameras asked for */
+  people: number;
+  /** the cameras they are of */
+  cameras: string[];
+  /** the cameras asked for that never filed anybody's clothes: no person re-ID there */
+  without: string[];
+  /** the person's face is known, so every camera was searched by it */
+  byFace?: true;
 }
 
 export type SimilarReason = 'no-vectors' | 'no-embedder' | 'no-person' | 'model-mismatch' | 'unsupported';
@@ -241,8 +256,10 @@ export interface SimilarResult {
   reason?: SimilarReason;
   /** the oldest moment with a person vector: nothing older can be found */
   indexedSince?: number;
-  /** raw cosine band: below it nobody alike, above it about sure */
+  /** the band of the scores: below it nobody alike, above it about sure (people's are read by what is usual on a camera, people.ts) */
   scoreBand?: [number, number];
+  /** people alone (NVR 0.25.37) */
+  searched?: SimilarSearched;
   /** what a marked picture was of (`marked`): the moment it was filed with, which a person's route can be asked from */
   origin?: { eventId: string; segment: number; trackId: number; name?: string };
 }

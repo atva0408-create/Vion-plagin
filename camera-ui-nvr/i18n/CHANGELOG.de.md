@@ -1,3 +1,19 @@
+## [0.25.37]
+
+- Der Rekorder kann das eine Bild senden, das eine Karte des Archivs zuerst zeigt, ohne die anderen zu lesen. Die Oberfläche nutzt das in einer ihrer nächsten Versionen.
+- Das Zählen der Ereignisse im Archiv hält den Rekorder nicht mehr sekundenlang auf: Er liest sie in kleinen Portionen, dazwischen laufen Video und Bilder weiter.
+- Die Ereignisse eines Tages öffnen sich schneller, wenn es viele sind: Von der Festplatte werden nur die angezeigten gelesen.
+- Die Bilder von Gesichtern und Episoden werden gelesen, ohne die übrige Arbeit des Rekorders anzuhalten.
+- Eine Kamera, deren Verbindung kommt und geht, wird wieder aufgenommen, sobald ihr Video zurück ist. Bisher wartete der Rekorder nach jeder Unterbrechung bis zu einer Minute, und von kurzen Videoabschnitten blieb fast nichts. Auch ein Ereignis einer solchen Kamera wartet nicht mehr auf das Ende der Pause.
+- Die Unterbrechungen einer solchen Kamera stehen einmal in fünf Minuten mit ihrer Anzahl im Protokoll, nicht einzeln.
+- Eine beschädigte Archivdatenbank hält die Aufnahme nicht mehr an. Der Rekorder legt sie beiseite, macht in einer neuen weiter und übernimmt die Ereignisse, Aufnahmen und Gesichter, die noch lesbar sind. Administratoren erhalten eine Benachrichtigung.
+- Die Personensuche findet die Person und nicht alle, die dieselbe Kamera sieht. Die Bilder einer Kamera ähneln sich durch Licht und Blickwinkel, deshalb füllten Fremde die Liste. Jetzt wird die Ähnlichkeit daran gemessen, was auf jeder Kamera üblich ist. Auf unserem Rekorder ist die Liste fast sechsmal kürzer, und dieselbe Person auf der nächsten Kamera steht doppelt so oft unter den ersten zehn.
+- Die Personensuche geht auch nach dem Gesicht. War es zu sehen, kommen zuerst alle Momente mit ihm: in anderer Kleidung, an einem anderen Tag und auf Kameras ohne Personen-Wiedererkennung. Ein Moment mit einem fremden Gesicht fällt weg, auch wenn die Kleidung ähnlich ist; ein unscharfes Bild eines Gesichts schließt niemanden aus. Bis zur Hälfte der Liste bleibt für Momente frei, die über die Kleidung gefunden wurden: Wer jeden Tag vorbeigeht, füllt sie sonst mit seinem Gesicht. Gesucht werden kann auch von einem Moment mit Gesicht auf einer Kamera ohne Wiedererkennung.
+- Die Antwort der Personensuche sagt, was durchsucht wurde: wie viele Personen, auf welchen Kameras und welche Kameras keine Personendaten haben.
+- Der Rekorder meldet dem Server, ob jede Kamera bereit ist, ein Ereignis aufzunehmen. Die nächste Version des Servers meldet eine Kamera, deren Video den Rekorder nicht erreicht.
+- Unbekannte Gesichter einer Person kommen in eine Gruppe: Verglichen wird das gemittelte Gesicht der Gruppe, nicht ihr letztes Bild. Ein unklares Gesicht bildet keine Gruppe, und ein entferntes kehrt nicht zurück. Bereits gesammelte Gesichter werden nach dem Update einmal neu gruppiert.
+- Der Rekorder schlägt vor, welcher bekannten Person ein unbekanntes Gesicht oder eine Gruppe ähnelt und welche Fotos einer Person das Erkennen stören. Von selbst vergibt er keinen Namen und löscht kein Foto. Die Hinweise zeigt die nächste Version der Oberfläche.
+
 ## [0.25.36]
 
 - Nach einer langen Pause des Rekorders wartet das Plugin einen weiteren Prüfzyklus auf gepufferte Bilder. Bleiben die Bilder aus, wird die Verbindung automatisch neu aufgebaut.

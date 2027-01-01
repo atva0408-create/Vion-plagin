@@ -24,6 +24,9 @@ OBJECT_MODELS: dict[str, int] = {
     "yolo-v9-s-320": 320,
     "yolo-v9-m-320": 320,
     "yolo-v9-c-320": 320,
+    # built by VION (deploy/models-mirror/export-dfine.py in VIONN-): input and output as the YOLO models have them
+    "d-fine-n-640": 640,
+    "d-fine-s-640": 640,
 }
 
 FACE_DETECTOR_MODELS: dict[str, int] = {

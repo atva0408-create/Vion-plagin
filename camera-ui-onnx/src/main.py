@@ -556,7 +556,7 @@ class ONNXPlugin(
                 "type": "string",
                 "key": "model",
                 "title": "Модель",
-                "description": "Модель YOLO для тестирования",
+                "description": "Модель для тестирования",
                 "required": True,
                 "defaultValue": DEFAULT_OPTION,
                 "enum": [DEFAULT_OPTION, *OBJECT_MODELS, *installed_modules.choices(MODULE_BACKENDS)],

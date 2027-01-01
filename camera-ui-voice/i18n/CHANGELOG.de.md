@@ -1,3 +1,7 @@
+## [0.5.7]
+
+- Der Speicher eines Sprachmodells wird freigegeben, sobald das Modell nach einigen Minuten Ruhe entladen ist. Bisher blieb er belegt, bis der Prozess von selbst aufräumte: Nach einem Tag Zuhören konnte VOICE 3 GB halten und den ganzen Rekorder bremsen
+
 ## [0.5.6]
 
 - Jede Anfrage an das Modell nennt ihre Kamera. Der Server entscheidet nach der Einstellung „Privatsphäre“ dieser Kamera, ob das Modell das Bild der Person an der Tür sehen darf, und zeigt die Anfrage unter „Einstellungen → Assistent → Anfragen an das Modell“ bei dieser Kamera.

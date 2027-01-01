@@ -845,6 +845,103 @@ Date.now = realNow;
   assert.equal(flaky.ended('no data for 20s', 3_600_000, now + 7_200_000).level, 'warn', 'each end after a long run is told');
 }
 
+// ------------------------------------------------------------------ a camera that comes and goes
+{
+  // the door panel on a poor network (2026-12-28, 22:45 to 00:18): half a minute of video, then silence, again and
+  // again. After each silence the recorder waited a whole minute, and 72 events kept next to no video
+  const share = (on: number, off: number): number => {
+    const retry = new StreamRetry('[panel/high]');
+    // it was away before: the pause has grown to a minute
+    for (let i = 0; i < 8; i++) retry.ended('HTTP 500', 0, 0);
+    const up = (second: number): boolean => second % (on + off) < on;
+    let recorded = 0;
+    let given = 0;
+    for (let second = 0; second < 3600; second++) if (up(second)) given++;
+    for (let t = 0; t < 3600; ) {
+      const from = t;
+      while (t < 3600 && up(t)) t++;
+      const video = t - from;
+      recorded += video;
+      if (video) retry.data(t * 1000);
+      // a connection that fell silent is given up after 12 s
+      if (video) t += 12;
+      t += retry.ended(video ? 'no video for 12s' : 'HTTP 500', video * 1000, t * 1000).delayMs / 1000;
+    }
+    return recorded / given;
+  };
+  for (const [on, off] of [
+    [20, 20],
+    [30, 30],
+    [40, 15],
+    [50, 5],
+  ]) {
+    assert.ok(share(on, off) > 0.6, `${on} s of video and ${off} s of silence: ${Math.round(share(on, off) * 100)} % of it is recorded`);
+  }
+
+  // a stream that breaks at once is no video: the pause still grows, a server that is down is not asked every 2 s
+  const broken = new StreamRetry('[panel/high]');
+  let pause = 0;
+  for (let i = 0; i < 6; i++) {
+    pause = broken.ended('stream closed', 1200, i * 60_000).delayMs;
+    broken.data(i * 60_000 + 30_000);
+  }
+  assert.equal(pause, 60_000);
+
+  // each end is not a warning of its own: one in five minutes, with the number of the others
+  const noisy = new StreamRetry('[panel/high]');
+  const said: string[] = [];
+  for (let second = 0; second <= 660; second += 30) {
+    const end = noisy.ended('no video for 12s', 18_000, second * 1000);
+    if (end.level === 'warn') said.push(end.message);
+    noisy.data(second * 1000 + 5000);
+  }
+  assert.equal(said.length, 3, said.join('; '));
+  assert.doesNotMatch(said[0], /more times/);
+  assert.match(said[1], /it ended 9 more times in the last 5 min/);
+}
+{
+  // the pause is up to a minute; an event of the camera or a recording asked for by hand does not wait for its end
+  const rec = new Recorder({
+    cameraId: 'waiting',
+    role: 'high',
+    rtspUrl: 'rtsp://127.0.0.1:1/cam',
+    tsUrl: 'http://127.0.0.1:1/api/stream.ts?src=cam&video=all',
+    audio: false,
+    ffmpegPath: 'ffmpeg',
+    dir: join(dir, 'waiting'),
+    store: new Store(join(dir, 'waiting.db')),
+    mode: 'event',
+    preBufferSec: 0,
+    postBufferSec: 0,
+    segmentSec: 60,
+    log: noop,
+    onStateChange: noop,
+    onSegment: noop,
+  });
+  const internals = rec as unknown as { restartTimer?: NodeJS.Timeout; pausedAt: number; spawn(): void };
+  let tries = 0;
+  internals.spawn = () => void tries++;
+  const wait = (since: number): void => {
+    internals.restartTimer = setTimeout(noop, 60_000);
+    internals.pausedAt = Date.now() - since;
+  };
+  const later = (Date.now() + 30_000) * 1000;
+  wait(10_000);
+  rec.trigger(later);
+  assert.equal(tries, 1, 'an event tries at once');
+  assert.equal(internals.restartTimer, undefined);
+  wait(500);
+  rec.trigger(later);
+  assert.equal(tries, 1, 'its updates do not try several times a second');
+  clearTimeout(internals.restartTimer);
+  wait(10_000);
+  rec.trigger((Date.now() - 1000) * 1000);
+  assert.equal(tries, 1, 'the end of an event records nothing');
+  rec.setManual(later);
+  assert.equal(tries, 2, 'a recording by hand tries at once');
+  await rec.stop();
+}
+
 // ------------------------------------------------------------------ where a file ends
 {
   // a file an older version wrote over a hole (the Xiaomi of the bench: 155 minutes): 6 s of video, then frames with

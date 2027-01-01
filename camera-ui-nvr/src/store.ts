@@ -108,6 +108,16 @@ export class Store {
     private readonly recordingsDir?: string,
   ) {
     this.db = new DatabaseSync(path);
+    try {
+      this.prepareTables();
+    } catch (error) {
+      // a damaged file is put aside by who opened it (recovery.ts): not held open here
+      this.db.close();
+      throw error;
+    }
+  }
+
+  private prepareTables(): void {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -352,7 +362,17 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(key, value);
   }
 
+  public dropMeta(key: string): void {
+    this.db.prepare('DELETE FROM meta WHERE key = ?').run(key);
+  }
+
   // --- segments ---
+  /** The numbers of new files begin after `id`: below it are those of a database whose rows are still to come (recovery.ts). */
+  public numberSegmentsAfter(id: number): void {
+    this.db.exec("INSERT INTO sqlite_sequence (name, seq) SELECT 'segments', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'segments')");
+    this.db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'segments'").run(id);
+  }
+
   public addSegment(row: Omit<SegmentRow, 'id'>): number {
     const res = this.db
       .prepare(
@@ -850,7 +870,7 @@ export class Store {
    * instead. Include active rows separately, even those which started long before the window.
    * For large windows the start index wins on paging. Probe only a bounded slice of the end index.
    */
-  private recentEnds(cameraIds: string[] | undefined, startMs: number): { sql: string; args: (string | number)[] } | undefined {
+  private recentEnds(cameraIds: string[] | undefined, startMs: number, limit: number): { sql: string; args: (string | number)[]; more: boolean } | undefined {
     const cameras = cameraIds?.length
       ? cameraIds.map(() => '?').join(',')
       : `
@@ -863,6 +883,7 @@ export class Store {
     const args = [...(cameraIds ?? []), startMs];
     if (this.db.prepare(`${ends} LIMIT 1 OFFSET 2048`).get(...args)) return;
     return {
+      more: !!this.db.prepare(`${ends} LIMIT 1 OFFSET ?`).get(...args, limit),
       sql: `rowid IN (${ends} UNION ALL SELECT rowid FROM events INDEXED BY events_active WHERE state = 'active')`,
       args,
     };
@@ -899,11 +920,24 @@ export class Store {
     }
     // NOT INDEXED makes SQLite seek by the candidate rowids instead of filtering the entire time index.
     // Keep the original conditions for camera permissions, live rows and the exact boundary of a tie.
-    const recent = opts.startMs !== undefined && opts.startedSinceMs === undefined ? this.recentEnds(opts.cameraIds, opts.startMs) : undefined;
-    const conditions = recent ? [recent.sql, ...where] : where;
-    const source = recent ? 'events NOT INDEXED' : 'events';
-    const sql = `SELECT ${columns} FROM ${source} ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''} ORDER BY start_ms DESC LIMIT ?`;
-    const rows = this.db.prepare(sql).all(...(recent?.args ?? []), ...args, opts.limit) as unknown as { id: string; start_ms: number }[];
+    const recent = opts.startMs !== undefined && opts.startedSinceMs === undefined ? this.recentEnds(opts.cameraIds, opts.startMs, opts.limit) : undefined;
+    const page = (source: string, conditions: string[], values: (string | number)[], limit: number) =>
+      this.db
+        .prepare(`SELECT ${columns} FROM ${source} ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''} ORDER BY start_ms DESC LIMIT ?`)
+        .all(...values, limit) as unknown as { id: string; start_ms: number }[];
+    let rows: { id: string; start_ms: number }[];
+    if (!recent) rows = page('events', where, args, opts.limit);
+    else if (!recent.more) rows = page('events NOT INDEXED', [recent.sql, ...where], [...recent.args, ...args], opts.limit);
+    else {
+      // More events in the window than the page takes: sorting them by start read every one of them from the disk (1.2 s
+      // for the 41 newest of a day, 3.6 s for a day a week back, on 5400 rpm). Those that started in the window come in
+      // order from the start index; the few that began before it are looked for only when these run out.
+      rows = page('events', [...where, 'start_ms >= ?'], [...args, opts.startMs!], opts.limit);
+      if (rows.length < opts.limit) {
+        const earlier = 'rowid NOT IN (SELECT rowid FROM events INDEXED BY events_time WHERE start_ms >= ?)';
+        rows.push(...page('events NOT INDEXED', [recent.sql, earlier, ...where], [...recent.args, opts.startMs!, ...args], opts.limit - rows.length));
+      }
+    }
     // the next page is asked for with `before` = the start of the last row, a strict `<`: events that started in the
     // same millisecond as that row and did not fit under LIMIT would never be listed, so a full page takes them too
     if (rows.length > 0 && rows.length === opts.limit) {

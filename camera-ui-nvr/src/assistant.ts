@@ -52,6 +52,8 @@ export interface UnknownSighting {
   cameraId: string;
   timestamp: number;
   clusterId?: string;
+  /** whom the face or its group is probably, for the user to confirm */
+  looksLike?: string;
 }
 
 /** What the tools need from the NVR; kept narrow so they are testable without a running plugin. */
@@ -266,8 +268,9 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
     description:
       'Recorded events with the same-looking vehicle, animal, thing of a module or person as in `event` (an id from query_events or ' +
       'summarize_day), on all cameras, the most alike first. For «эта машина уже приезжала?», «где ещё была эта собака», «приходил ли этот ' +
-      'человек раньше». It compares pictures, no number plates and no faces: a car of the same make and colour is as alike. When the plate ' +
-      'was read, query_events with `plate` is surer. Where a person went within hours: person_route.',
+      'человек раньше». People: first the moments of the same face when it was seen (`by: face`, whatever they wear), then by clothes and ' +
+      'build, which do not tell another day. Things by their picture, no number plates: a car of the same make and colour is as alike. When ' +
+      'the plate was read, query_events with `plate` is surer. Where a person went within hours: person_route.',
     // whom and what else the cameras saw: an admin's, as the search by look the page gives admins only
     adminOnly: true,
     inputSchema: {
@@ -597,7 +600,9 @@ export const ASSISTANT_TOOLS: AssistantToolSpec[] = [
     name: 'list_faces',
     description:
       'The faces the recorder knows: each known person with the number of pictures, and the groups of unknown faces (how many, on which ' +
-      'cameras, when last seen, and an event id with that face for name_face or ignore_face).',
+      'cameras, when last seen, and an event id with that face for name_face or ignore_face). picturesToReview counts the pictures of a ' +
+      'person that are unlike the others, more like somebody else or unclear: the Faces page shows them, the user replaces them there. ' +
+      'looksLike is a guess by likeness, not a recognition: ask the user before name_face.',
     // the faces of every camera and the names of the household: the Faces page is the admin's, so is this list
     adminOnly: true,
     inputSchema: { type: 'object', properties: {} },
@@ -2099,17 +2104,19 @@ async function listFaces(host: AssistantHost, ctx: AssistantToolContext): Promis
       cameras: [...new Set(faces.map((f) => names.get(f.cameraId) ?? f.cameraId))],
       lastSeen: iso(last.timestamp),
       eventId: last.eventId,
+      ...(last.looksLike ? { looksLike: last.looksLike } : {}),
     };
   };
+  const lone = (face: UnknownSighting) => ({ eventId: face.eventId, seen: iso(face.timestamp), ...(face.looksLike ? { looksLike: face.looksLike } : {}) });
   return {
     content: {
       timezone: ctx.timezone,
-      known: known.map((face) => ({ name: face.name, pictures: face.imageCount })),
+      known: known.map((face) => ({ name: face.name, pictures: face.imageCount, ...(face.toReview ? { picturesToReview: face.toReview } : {}) })),
       unknownGroups: [...groups.values()]
         .sort((a, b) => b.length - a.length)
         .slice(0, 20)
         .map(describe),
-      ...(loose.length ? { unknownAlone: { faces: loose.length, latest: loose.slice(0, 5).map((f) => ({ eventId: f.eventId, seen: iso(f.timestamp) })) } } : {}),
+      ...(loose.length ? { unknownAlone: { faces: loose.length, latest: loose.slice(0, 5).map(lone) } } : {}),
     },
   };
 }
@@ -2493,7 +2500,7 @@ function looksIn(ev: RecordedEvent): { kind: string; segment: number; trackId?: 
   return (ev.segments ?? []).flatMap((segment, index) => {
     const objects = (segment.attributes ?? []).filter((attribute) => attribute.type === 'clip').map((attribute) => objectOf(segment, attribute));
     return [
-      ...(segment.personVectors ? [{ kind: 'person', segment: index }] : []),
+      ...(segment.personVectors || (segment.attributes ?? []).some((attribute) => attribute.type === 'face') ? [{ kind: 'person', segment: index }] : []),
       // people are told apart by re-ID, not by their picture
       ...objects.filter(({ label }) => label && label !== 'person').map(({ label, trackId }) => ({ kind: label, segment: index, trackId })),
     ];
@@ -2562,9 +2569,21 @@ async function similarEvents(host: AssistantHost, input: Input, ctx: AssistantTo
         ...(match.time - event.startTime > 60_000 ? { at: iso(match.time) } : {}),
         ...(match.trackId === undefined ? {} : { track: match.trackId }),
         score: round(Math.min(1, Math.max(0, (match.score - low) / (high - low || 1)))),
+        ...(match.kind === 'face' ? { by: 'face' } : {}),
       })),
+      // what was looked through: «nobody found» is of these cameras only
+      ...(found.searched
+        ? {
+            searched: {
+              people: found.searched.people,
+              cameras: found.searched.cameras.map((id) => names.get(id) ?? id),
+              ...(found.searched.without.length ? { camerasWithoutPeopleSearch: found.searched.without.map((id) => names.get(id) ?? id) } : {}),
+            },
+          }
+        : {}),
       note:
-        'Alike by the look only: `score` 1 is about sure, from 0.5 maybe another of the same kind and colour. Before saying it is the same ' +
+        (kind === 'person' ? '`by: face` is the same face: the same person. The others are alike by clothes and build only, ' : 'Alike by the look only, ') +
+        '`score` 1 is about sure, from 0.5 maybe another of the same kind and colour. Before saying it is the same ' +
         'one compare the pictures (inspect_recording at both moments) and say when it is not sure. Nothing found does not mean it was not there.',
       ...(plates.length ? { hint: `Its number plate was read (${plates.join(', ')}): query_events with \`plate\` finds the same car surely.` } : {}),
     },

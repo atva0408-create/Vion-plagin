@@ -324,7 +324,8 @@ if (PRINT) process.exit(0);
   const from = NOW - 900_000;
   for (let i = 0; i < 15; i++) recording(store, 'cam', 'high', from + i * 60_000, from + (i + 1) * 60_000);
   const liveSegmentId = store.segments('cam', 'high', from * 1000, NOW * 1000).at(-1)!.id;
-  internals.cameras.set('cam', { recorders: new Map([['high', { liveSegmentId, isRecording: true }]]) });
+  internals.cameras.set('cam', { recorders: new Map([['high', { liveSegmentId, isRecording: true, ready: true }], ['low', { isRecording: false, ready: false }]]) });
+  internals.cameras.set('not recorded', { recorders: new Map() });
   const coverage = await nvr.getRecordingCoverage('cam', from, NOW);
   assert.equal(coverage.union.length, 1);
   assert.equal(coverage.union[0].liveTip, true);
@@ -333,7 +334,8 @@ if (PRINT) process.exit(0);
   await assert.rejects(nvr.setEventFavorite('unknown', true), /not saved/);
   await assert.rejects(nvr.setEpisodeFavorite('unknown', true), /not saved/);
   store.cameraStats = () => assert.fail('passive inventory scanned the archive');
-  assert.deepEqual(await nvr.getStorageStats(undefined, true), { paused: false, cameras: { cam: { isRecording: true } } });
+  // a camera is ready with one of its streams, and nothing is said of one that is not recorded
+  assert.deepEqual(await nvr.getStorageStats(undefined, true), { paused: false, cameras: { cam: { isRecording: true, ready: true }, 'not recorded': { isRecording: false } } });
 }
 
 console.log('stats.spec: event counts, recording filters, coverage and passive storage status — ok');

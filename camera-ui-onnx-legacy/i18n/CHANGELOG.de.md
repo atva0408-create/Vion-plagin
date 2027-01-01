@@ -1,3 +1,7 @@
+## [1.5.14]
+
+- Zwei neue Objektmodelle zur Auswahl: d-fine-n-640 und d-fine-s-640. An den Kameras unseres eigenen Rekorders sah d-fine-n-640 eine Person in 92 % der Bilder mit einer, yolo-v9-c-320 in 67 % und yolo-v9-s-320 in 50 %. Das Datum im Bild hält es fast nie für ein Fahrzeug; beide bisherigen taten das in fast jedem Bild. Es kann öfter jemanden melden, der nicht da ist: Dann die Konfidenz der Kamera erhöhen. Das Standardmodell bleibt gleich. Das neue wählt man bei der Kamera: Plugins → Erkennung → Objekt → Sensor-Einstellungen → Modell.
+
 ## [1.5.13]
 
 - Der gemeinsame ML-Code ist VIONs eigenes Paket vion-ml 1.3.0 aus VIONs Paketindex: seine Korrekturen (die alte Version eines Moduls vergessen, „Zurücksetzen“) erreichen jetzt die Installation; nichts davon kommt mehr aus den Paketen des Autors auf pypi.org

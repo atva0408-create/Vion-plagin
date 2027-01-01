@@ -1,4 +1,4 @@
-import { API_EVENT, BasePlugin } from '@camera.ui/sdk';
+import { API_EVENT, BasePlugin, Severity } from '@camera.ui/sdk';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, statfs, writeFile } from 'node:fs/promises';
@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 
 import { ASSISTANT_TOOLS, callAssistantTool } from './assistant.js';
 import { FavoriteTimes, Periods, STREAMS } from './keeping.js';
+import { firstPicture, readPicture, readPictures } from './pictures.js';
 import { qualityAdvice } from './quality.js';
 import { ArchiveSample } from './retention-estimate.js';
 import { DailyRecaps } from './daily-recap.js';
@@ -23,6 +24,7 @@ import { NIGHT_COLOUR, NO_FINDER, whenGone, widened } from './gone.js';
 import { rateEvent, reviewEvents } from './insights.js';
 import type { Highlight } from './insights.js';
 import { makeRecap } from './recap.js';
+import type { EventThumbnails } from './pictures.js';
 import type { Recap } from './recap.js';
 import { insidePicture, placeHistory } from './place.js';
 import { privacyFilter } from './privacy.js';
@@ -33,11 +35,15 @@ import { PlaybackManager, START_GAP_US } from './playback.js';
 import { keyframeAtOrBefore, lastFrameUs, readExact, readFrames, readKeyframe } from './reader.js';
 import { FRAME_GAP_US, Recorder } from './recorder.js';
 import { planScene } from './scene.js';
+import { damagedFolder, damageNotice, damageOf, DamageWatch, dropOld, putAside, Salvage, uncopied } from './recovery.js';
 import { lookBand, objectOf, SemanticIndex } from './semantic.js';
 import { ActionPass } from './action-pass.js';
 import { SHEET } from './actions.js';
 import { BUDGET_MS, followThing, thingLook } from './thing.js';
+import { READABLE } from './gallery.js';
 import { PersonIndex, personEmbeddings, routeOf } from './people.js';
+import { PORTION_MS } from './portions.js';
+import { FaceMoments, NAMED_FACE, NAMED_MOST, OTHER_FACE, SAME_FACE } from './same-face.js';
 import { parseKeyframes, Store } from './store.js';
 
 import type {
@@ -59,6 +65,8 @@ import type { ClipPause } from './export.js';
 import type { ExternalEventInput, ExternalEventResult } from './external.js';
 import type { FaceImageData, FaceMatchResult, FaceNearestResult, FaceProfile, FaceSighting, IgnoredFace, UnknownFace } from './faces.js';
 import type { PersonHit, PersonVector } from './people.js';
+import type { SalvageReport } from './recovery.js';
+import type { AskedFace, FaceMomentHit } from './same-face.js';
 import type { ScenePlan } from './scene.js';
 import type { ClipEncoder, ClipReindexStatus, ClipSearchResult, LookHit, TextEmbedding, TextFindAnswer } from './semantic.js';
 import type { KeptFrom } from './action-pass.js';
@@ -95,6 +103,7 @@ import type {
   SimilarQuery,
   SimilarReason,
   SimilarResult,
+  SimilarSearched,
   StorageStats,
   StoredCrossing,
   SystemEvent,
@@ -150,6 +159,8 @@ const REFUSED_IN_A_ROW = 20;
  * walk of the whole archive (199 GB, tens of thousands of files on the bench).
  */
 const ORPHAN_SWEEP_MS = 24 * 3_600_000;
+/** A copy of a damaged database that failed (no room on the disk) is tried again. */
+const SALVAGE_RETRY_MS = 10 * 60_000;
 /** Let the cameras and their models start before reading the whole archive from a cold disk. */
 const STARTUP_GRACE_MS = 90_000;
 /** A file without a row younger than this is never deleted as one: it may be written right now, its row not read yet. */
@@ -203,6 +214,13 @@ const MAX_SYSTEM_EVENTS = 500;
 const PAGE_SCAN_ROWS = 20_000;
 const STATS_SCAN_ROWS = 100_000;
 const STATS_CAP = 5000;
+/**
+ * Events read from the database at once. The read holds this process, which also takes the cameras' streams and
+ * answers for the pictures: 2000 events at once held it 3.5 s on a disk of 5400 rpm (555 MB, 22 000 events).
+ */
+const SCAN_BATCH = 100;
+/** After such a read a count rests for as long as the read took, and no longer than this. */
+const SCAN_REST_MS = 50;
 const TRACE_PAGE = 60;
 const EPISODE_SWEEP_MS = 60_000;
 /**
@@ -299,6 +317,21 @@ interface FacesRescanStatus {
   matched?: number;
 }
 
+/** A face of an event's segment: who it was named and whose track it is on. */
+interface VectorFace {
+  type?: string;
+  label?: string;
+  parentTrackId?: number;
+}
+
+/** The face of who is asked for (knownFaces): as seen in their event, and the pictures of the person when named. */
+interface KnownFaces {
+  eventId: string;
+  faces: AskedFace[];
+  tracks: Set<number | undefined>;
+  name?: string;
+}
+
 interface FaceAttribute {
   type?: string;
   label?: string;
@@ -307,6 +340,8 @@ interface FaceAttribute {
   embeddingModel?: string;
   clipEmbedding?: number[];
   clipEmbeddingModel?: string;
+  /** server 2.6.88: the embedding is the mean of the faces read, with how clear the best one is and the time they were seen */
+  passage?: { quality?: number; from?: number; to?: number };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms = PLUGIN_CALL_TIMEOUT_MS): Promise<T> {
@@ -339,7 +374,7 @@ function withoutVectors(event: RecordedEvent): RecordedEvent {
         ...segment,
         ...(count ? { personVectors: count } : {}),
         attributes: (segment.attributes ?? []).map((a) => {
-          const { embedding: _e, clipEmbedding: _c, ...rest } = a as FaceAttribute & Record<string, unknown>;
+          const { embedding: _e, clipEmbedding: _c, passage: _p, ...rest } = a as FaceAttribute & Record<string, unknown>;
           return rest;
         }),
       };
@@ -482,12 +517,15 @@ function clearedTo(json: string | undefined): Map<string, number> {
   return new Map(Object.entries(kept).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] >= 0));
 }
 
-interface RecordingStatus { paused: boolean; cameras: Record<string, { isRecording: boolean }> }
+/** `ready`: the video of the camera comes and an event would be recorded (Recorder.ready); not said of a camera that is not recorded. */
+interface RecordingStatus { paused: boolean; cameras: Record<string, { isRecording: boolean; ready?: boolean }> }
 
 export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private store!: Store;
   private semantic!: SemanticIndex;
   private people!: PersonIndex;
+  /** the faces of the moments, read by the first people search */
+  private sameFace!: FaceMoments;
   /** one people search at a time: each reads the vectors of its window from the disk */
   private similarChain: Promise<unknown> = Promise.resolve();
   private readonly visitPictures = { chain: Promise.resolve() as Promise<unknown>, waiting: 0 };
@@ -584,6 +622,13 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   /** A pass ended with the disk refusing every deletion: told once, until a deletion goes through again. */
   private refusing = false;
   private orphanTimer: NodeJS.Timeout | undefined;
+  /** The damaged databases of before whose rows are still to be copied; the look for files without a row waits for them. */
+  private salvages: Salvage[] = [];
+  private salvaging = false;
+  private salvageTimer: NodeJS.Timeout | undefined;
+  private readonly damage = new DamageWatch();
+  /** the damaged database is being put aside: the process ends */
+  private replacing = false;
   private startupTimer: NodeJS.Timeout | undefined;
   private sweeping = false;
   /**
@@ -1158,8 +1203,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private keepVideoOutOfBackups(): void {
     const version = serverVersion(process.argv[1]);
     const keeps = version !== undefined && versionAtLeast(version, BACKUP_KEEPS_FOLDERS);
-    for (const dir of [this.recordingsDir, join(this.dataDir, 'exports')]) {
+    for (const dir of [this.recordingsDir, join(this.dataDir, 'exports'), damagedFolder(this.dataDir)]) {
       const marker = join(dir, '.backupignore');
+      // made with the first damaged database, if ever
+      if (dir === damagedFolder(this.dataDir) && !existsSync(dir)) continue;
       try {
         if (keeps) {
           mkdirSync(dir, { recursive: true });
@@ -1178,11 +1225,32 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     }
   }
 
+  /**
+   * Opens the database. A damaged one ended the start here, at every try, and no camera was recorded: it is put aside
+   * and the recording begins in a new one; its rows follow (salvageDamaged).
+   */
   private init(): void {
+    try {
+      this.open();
+    } catch (error) {
+      if (!damageOf(error)) throw error;
+      try {
+        this.store?.close();
+      } catch {
+        // closed already, by the failed opening
+      }
+      const file = putAside(this.dataDir, (error as Error).message);
+      this.logger.error(`The database of the archive is damaged (${(error as Error).message}): put aside as ${file}, the recording goes on in a new one`);
+      this.open();
+    }
+  }
+
+  private open(): void {
     const began = performance.now();
     mkdirSync(this.recordingsDir, { recursive: true });
     this.keepVideoOutOfBackups();
     this.store = new Store(join(this.dataDir, 'nvr.db'), this.recordingsDir);
+    this.salvages = this.openSalvages();
     this.instanceId = this.store.meta('instance_id') ?? randomUUID();
     this.store.setMeta('instance_id', this.instanceId);
     this.tracesClearedTo = clearedTo(this.store.meta(TRACES_CLEARED_KEY));
@@ -1193,6 +1261,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.semantic = new SemanticIndex(this.store.sql);
     this.people = new PersonIndex(this.store.sql);
     this.faces = new FaceStore(this.store.sql, join(this.dataDir, 'faces'));
+    this.sameFace = new FaceMoments(this.store.sql);
+    this.firstOfDamaged();
     this.describer = new EventDescriber(this.store.sql, {
       ask: (request) => this.api.coreManager.assistantAsk(request),
       access: () => this.api.coreManager.assistantAccess(),
@@ -1247,6 +1317,108 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.markReady();
   }
 
+  /** The damaged databases with rows still to copy; one that cannot even be opened is said to be lost. */
+  private openSalvages(): Salvage[] {
+    return uncopied(this.dataDir).flatMap((file) => {
+      try {
+        const salvage = new Salvage(file, this.store);
+        // the numbers of the files below now are the damaged database's: its rows keep theirs, what refers to them stays right
+        this.store.numberSegmentsAfter(Date.now());
+        // who this recorder is, how far the retention came: read right after this
+        salvage.settings();
+        return [salvage];
+      } catch (error) {
+        this.logger.error(`The damaged database ${file} cannot be read: ${(error as Error).message}`);
+        return [];
+      }
+    });
+  }
+
+  private firstOfDamaged(): void {
+    for (const salvage of this.salvages) {
+      try {
+        salvage.first();
+      } catch (error) {
+        this.logger.warn(`The faces of the damaged database were not copied yet: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  /**
+   * Copies what can be read of a damaged database into the new one, beside the recording, and tells the admins. The look
+   * for files without a row waits for it (sweepOrphans): until their rows are here, every recording of before is one.
+   */
+  private async salvageDamaged(): Promise<void> {
+    if (!this.salvages.length || this.salvaging || this.stopping) return;
+    this.salvaging = true;
+    try {
+      await this.tellDamage();
+      while (this.salvages.length) {
+        const report = await this.salvages[0].rest(() => this.stopping);
+        if (!report) return;
+        this.salvages.shift();
+        const rows = Object.entries(report.copied).map(([table, count]) => `${table} ${count}`).join(', ');
+        this.logger.warn(`The damaged database ${report.file} was copied: ${rows || 'nothing'}; ${report.holes} places could not be read. The file is kept`);
+        // the vectors were read before those of the old database were there, or not at all yet
+        this.semantic = new SemanticIndex(this.store.sql);
+        this.people = new PersonIndex(this.store.sql);
+        this.sameFace = new FaceMoments(this.store.sql);
+        await this.tellDamage(report);
+      }
+      dropOld(this.dataDir);
+    } catch (error) {
+      if (!this.stopping) this.logger.error(`The damaged database was not copied to its end, tried again in 10 minutes: ${(error as Error).message}`);
+    } finally {
+      this.salvaging = false;
+    }
+  }
+
+  private async tellDamage(report?: SalvageReport): Promise<void> {
+    try {
+      const { language } = (await this.api.coreManager.assistantAccess()) as { language?: string | null };
+      const { title, body } = damageNotice(language ?? 'ru', report);
+      this.pushSystemEvent({ type: 'storage', severity: 'error', message: `${title}. ${body}` });
+      await this.api.notificationManager.publish({ title, body, severity: Severity.Error, tag: 'nvr:database', adminOnly: true });
+    } catch (error) {
+      this.logger.warn(`The notice of the damaged database was not sent: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * A failed use of the database. A damaged one fails every write from now on, and with it the recording of every
+   * camera: it is put aside and the process ends; the server starts the plugin again within seconds, in a new one.
+   */
+  private onStoreError(error: unknown): void {
+    if (this.replacing || this.stopping || !this.damage.says(error)) return;
+    this.replacing = true;
+    const reason = (error as Error).message;
+    this.logger.error(`The database of the archive is damaged (${reason}): the recorder starts again with a new one, what can be read is copied`);
+    void (async () => {
+      // the files being written are closed first; a disk that does not answer must not hold this
+      await Promise.race([this.stop(), new Promise((resolve) => setTimeout(resolve, 10_000))]).catch(() => undefined);
+      try {
+        putAside(this.dataDir, reason);
+      } catch (failed) {
+        this.logger.error(`The damaged database could not be put aside: ${(failed as Error).message}`);
+      }
+      this.endProcess();
+    })();
+  }
+
+  /** The end of the process, for the server to start the plugin again (specs replace it). */
+  private endProcess = (): void => process.exit(1);
+
+  /** Work of a timer on the database: a failure is told, not the end of the process, and a damaged database is replaced. */
+  private guarded(what: string, work: () => void): void {
+    try {
+      work();
+    } catch (error) {
+      if (this.stopping) return;
+      this.logger.warn(`${what}: ${(error as Error).message}`);
+      this.onStoreError(error);
+    }
+  }
+
   /**
    * Asks the host for its ffmpeg until it answers. What needs it waits FFMPEG_WAIT.firstMs, then goes on with the one it
    * has; the answer is taken whenever it comes. The server answers while it starts itself: on the bench's cold boot it
@@ -1298,14 +1470,15 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     void this.refreshEntitlements();
     this.entitlementsTimer = setInterval(() => void this.refreshEntitlements(), ENTITLEMENTS_INTERVAL_MS);
     this.retentionTimer = setInterval(() => void this.enforceRetention(), RETENTION_INTERVAL_MS);
-    this.episodeTimer = setInterval(() => this.episodes.sweep(Date.now()), EPISODE_SWEEP_MS);
-    this.staleTimer = setInterval(() => this.closeStaleEvents(Date.now()), STALE_SWEEP_MS);
+    this.episodeTimer = setInterval(() => this.guarded('The episodes were not closed', () => this.episodes.sweep(Date.now())), EPISODE_SWEEP_MS);
+    this.staleTimer = setInterval(() => this.guarded('Lost events were not closed', () => this.closeStaleEvents(Date.now())), STALE_SWEEP_MS);
     this.leftOverTimer = setTimeout(() => this.describeLeftOver(), LEFT_OVER_AFTER_MS);
     this.leftOverTimer.unref?.();
     this.clipAutoTimer = setInterval(() => void this.indexPending(), CLIP_AUTO_INTERVAL_MS);
     this.actionTimer = setInterval(() => void this.actions.run(), CLIP_AUTO_INTERVAL_MS);
     this.orphanTimer = setInterval(() => void this.sweepOrphans(), ORPHAN_SWEEP_MS);
-    if (this.store.largeArchive()) {
+    if (this.salvages.length) this.salvageTimer = setInterval(() => void this.salvageDamaged(), SALVAGE_RETRY_MS);
+    if (this.salvages.length || this.store.largeArchive()) {
       // The free-space guard and quota apply immediately, even while the cameras are connecting.
       void this.enforceRetention(true);
       this.startupTimer = setTimeout(() => void this.startMaintenance(), STARTUP_GRACE_MS);
@@ -1323,11 +1496,18 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private async startMaintenance(stagger = true): Promise<void> {
     if (this.stopping) return;
     if (stagger) await this.retaining;
+    if (this.salvages.length) await this.salvageDamaged();
+    if (this.stopping) return;
     const cleanup = this.enforceRetention();
     if (stagger) await cleanup;
     if (this.stopping) return;
     void this.dropNoAnswerTypes();
     void this.endSegmentsAtLastFrame();
+    this.faces
+      .settle(() => this.stopping)
+      .catch((error: Error) => {
+        if (!this.stopping) this.logger.warn(`The unknown faces were not put together, the next start tries again: ${error.message}`);
+      });
     const sweep = this.sweepOrphans();
     if (stagger) await sweep;
     // Both searches call warm() themselves if requested earlier and share the same promise.
@@ -1418,6 +1598,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     clearInterval(this.actionTimer);
     this.actions?.stop();
     clearInterval(this.orphanTimer);
+    clearInterval(this.salvageTimer);
     clearTimeout(this.startupTimer);
     this.clipAutoTimer = undefined;
     clearTimeout(this.clipAutoSoon);
@@ -1429,6 +1610,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     await this.retaining;
     await this.cleanup;
     await Promise.all([...this.cameras.keys()].map((id) => this.releaseCamera(id)));
+    for (const salvage of this.salvages) salvage.close();
     this.store?.close();
   }
 
@@ -1570,6 +1752,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
             [...(this.cameras.get(device.id)?.recorders.values() ?? [])].some((r) => r.isRecording),
           ),
         onSegment: () => undefined,
+        onStoreError: (error) => this.onStoreError(error),
       });
       const manual = this.manual.get(device.id);
       if (manual) rec.setManual(manual.untilMs * 1000);
@@ -1640,7 +1823,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       else this.keepRecording(cameraId, Date.now() + 30_000, undefined, type === 'start' ? event.startTime : undefined);
     });
     const previous = this.eventChains.get(event.id) ?? Promise.resolve();
-    const next = Promise.all([arm, previous.catch(() => undefined)]).then(() => this.ingestNow(cameraId, type, event, attachments));
+    const next = Promise.all([arm, previous.catch(() => undefined)])
+      .then(() => this.ingestNow(cameraId, type, event, attachments))
+      .catch((error: unknown) => {
+        this.onStoreError(error);
+        throw error;
+      });
     this.eventChains.set(event.id, next);
     const cleanup = () => {
       if (this.eventChains.get(event.id) === next) this.eventChains.delete(event.id);
@@ -1799,13 +1987,16 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     opts: GetEventsOptions,
     limit: number,
     scanRows: number,
+    rests = false,
   ): Promise<{ events: RecordedEvent[]; hasMore: boolean }> {
-    const batch = Math.min(Math.max(limit * 2 + 1, 200), 2000);
+    // most pages have no filter and need one event more than they show
+    let batch = Math.min(limit + 1, SCAN_BATCH);
     const out: RecordedEvent[] = [];
     let before = opts.before;
     let scanned = 0;
     let lastMs: number | undefined;
     for (;;) {
+      const startedAt = Date.now();
       const rows = this.store.events({
         cameraIds,
         startMs: opts.startMs,
@@ -1830,13 +2021,16 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       if (rows.length < batch) return { events: out, hasMore: false };
       if (out.length > 0 && scanned >= scanRows) return { events: out, hasMore: true };
       before = rows.at(-1)!.start_ms;
-      await this.nextScanBatch();
+      batch = SCAN_BATCH;
+      await this.nextScanBatch(rests ? Date.now() - startedAt : 0);
     }
   }
 
-  private async nextScanBatch(): Promise<void> {
+  /** `restMs`: nobody waits for the scan. A picture takes several turns of the loop, each held up by another read. */
+  private async nextScanBatch(restMs = 0): Promise<void> {
     // A miss must scan to the end. Let recorders and pending RPC calls run between batches.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (restMs < 5) await new Promise<void>((resolve) => setImmediate(resolve));
+    else await new Promise<void>((resolve) => setTimeout(resolve, Math.min(restMs, SCAN_REST_MS)));
     if (this.stopping) throw new Error('NVR is stopping');
   }
 
@@ -1921,7 +2115,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const scope = cameraIds?.length ? cameraIds : undefined;
     let counts = await this.eventCounts(scope, opts);
     if (!counts) {
-      const { events, hasMore } = await this.queryEvents(scope, { ...opts, before: undefined }, STATS_CAP, STATS_SCAN_ROWS);
+      const { events, hasMore } = await this.queryEvents(scope, { ...opts, before: undefined }, STATS_CAP, STATS_SCAN_ROWS, true);
       counts = { total: events.length, segments: 0, byType: {}, capped: hasMore };
       for (const ev of events) {
         for (const t of ev.types ?? []) counts.byType[t] = (counts.byType[t] ?? 0) + 1;
@@ -1952,12 +2146,12 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const inEvent = [opts.hasDetections, opts.minConfidence, opts.search].some(Boolean);
     const chosen = [opts.triggers, opts.triggerLabels, opts.types, opts.attributes, opts.levels, ...Object.values(opts.hiddenTypes ?? {})].some((list) => list?.length);
     if (inEvent || chosen) return undefined;
-    const batch = Math.min(Math.max(STATS_CAP * 2 + 1, 200), 2000);
     const counts = { total: 0, segments: 0, byType: {} as Record<string, number>, capped: false };
     let before: number | undefined;
     let scanned = 0;
     let lastMs: number | undefined;
     for (;;) {
+      const startedAt = Date.now();
       const rows = this.store.eventDigests({
         cameraIds,
         startMs: opts.startMs,
@@ -1966,7 +2160,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         before,
         favoritesOnly: opts.favoritesOnly,
         state: opts.state,
-        limit: batch,
+        limit: SCAN_BATCH,
       });
       for (const row of rows) {
         if (opts.hasRecording && !this.hasRecording(row.camera_id, row.start_ms, row.end_ms)) continue;
@@ -1977,29 +2171,35 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         counts.segments += Math.max(1, row.segments ?? 0);
       }
       scanned += rows.length;
-      if (rows.length < batch) return counts;
+      if (rows.length < SCAN_BATCH) return counts;
       if (counts.total > 0 && scanned >= STATS_SCAN_ROWS) return { ...counts, capped: true };
       before = rows.at(-1)!.start_ms;
-      await this.nextScanBatch();
+      await this.nextScanBatch(Date.now() - startedAt);
     }
   }
 
-  public async getEventThumbnails(
-    cameraId: string,
-    _startMs: number,
-    eventId: string,
-  ): Promise<{ event?: Uint8Array; strips?: Record<string, Uint8Array>; cards?: Record<string, Uint8Array>; attributes?: Record<string, Uint8Array> }> {
+  /**
+   * The pictures of an event. `cover`: its segments, the most telling first; then only the picture of the first of them
+   * that has one comes (else the scene), marked `partial`. A page of the archive needs one picture per event, and
+   * read whole the events of one page were 4 MB.
+   */
+  public async getEventThumbnails(cameraId: string, _startMs: number, eventId: string, options?: { cover?: number[] }): Promise<EventThumbnails> {
     const dir = this.thumbDir(cameraId, eventId);
-    if (!existsSync(dir)) return {};
+    const all = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (!all) return {};
+    // pictures only (the folder also keeps the trace's camera config)
+    const files = all.filter((file) => file.endsWith('.jpg'));
+    const cover = Array.isArray(options?.cover) ? await firstPicture(dir, new Set(files), options.cover) : undefined;
+    if (cover) return cover;
     const result: { event?: Uint8Array; strips: Record<string, Uint8Array>; cards: Record<string, Uint8Array>; attributes: Record<string, Uint8Array> } = {
       strips: {},
       cards: {},
       attributes: {},
     };
-    for (const file of await readdir(dir)) {
-      // pictures only (the folder also keeps the trace's camera config)
-      if (!file.endsWith('.jpg')) continue;
-      const data = new Uint8Array(await readFile(join(dir, file)));
+    for (const [file, data] of await readPictures(files.map((name) => [name, join(dir, name)]))) {
       const name = file.replace(/\.jpg$/, '');
       if (name === 'event') result.event = data;
       else if (name.startsWith('strip-')) result.strips[name.slice(6)] = data;
@@ -2824,7 +3024,10 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     // Passive inventory needs only live recorder state. Older plugins ignore the extra argument.
     if (statusOnly) {
       const cameras: RecordingStatus['cameras'] = {};
-      for (const [id, managed] of this.cameras) cameras[id] = { isRecording: [...managed.recorders.values()].some((r) => r.isRecording) };
+      for (const [id, managed] of this.cameras) {
+        const recorders = [...managed.recorders.values()];
+        cameras[id] = { isRecording: recorders.some((r) => r.isRecording), ...(recorders.length ? { ready: recorders.some((r) => r.ready) } : {}) };
+      }
       return { paused: this.paused, cameras };
     }
     const zone = this.zoneFormat(timeZone);
@@ -3067,7 +3270,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
    * a backup restored, and the days kept alone decide there.
    */
   private async sweepOrphans(): Promise<void> {
-    if (this.sweeping || !this.store) return;
+    if (this.sweeping || !this.store || this.salvages.length) return;
     this.sweeping = true;
     try {
       await this.sweepOrphansNow();
@@ -3455,6 +3658,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       if (removed) this.logger.debug(`Retention removed ${removed} segment(s)`);
     } catch (error) {
       this.logger.warn(`Retention failed: ${(error as Error).message}`);
+      this.onStoreError(error);
     }
     this.tellUndeletable(pass);
     await this.removeEmptyExportDirs();
@@ -3501,6 +3705,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       exportStamp: true,
       exportClips: true,
       lookalikes: true,
+      peopleByFace: true,
     };
   }
 
@@ -3650,8 +3855,9 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   /**
    * Moments whose people look like the asked one: a person of a recorded moment, one marked on a frame, a picture of
-   * one, or a vector. Re-ID tells clothes and build, not who it is. All that is filed is looked through unless a time
-   * is asked for, the most alike first; only cameras given «Идентификация людей» have people to find.
+   * one, or a vector. Re-ID tells clothes and build, not who it is: the moments of the same face come first when their
+   * face was seen, whatever they wore and whether the camera has re-ID or not. All that is filed is looked through unless
+   * a time is asked for, the most alike first; by the clothes only cameras given «Идентификация людей» have people to find.
    */
   public async searchSimilarQuery(query: SimilarQuery, opts: SimilarOptions = {}): Promise<SimilarResult> {
     await this.ready;
@@ -3676,26 +3882,30 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     let queries: { model: string; vec: Float32Array; trackId?: number }[];
     let origin: SimilarResult['origin'];
     let exclude: { eventId: string; seg: number } | undefined;
+    let known: KnownFaces | undefined;
     if (query.event && typeof query.event.eventId === 'string') {
       const seg = Math.trunc(Number(query.event.segment)) || 0;
       const trackId = query.event.trackId === undefined ? undefined : Math.trunc(Number(query.event.trackId));
       queries = this.people.vectors(query.event.eventId, seg, trackId);
-      if (!queries.length) return none('no-vectors');
+      known = await this.knownFaces(query.event.eventId, trackId, seg);
+      if (!queries.length && !known) return none('no-vectors');
       exclude = { eventId: query.event.eventId, seg };
     } else if (query.image instanceof Uint8Array && query.image.length) {
-      // nobody filed at all: no camera describes people, and the picture's model would be called another one than theirs
-      if (!this.people.oldest()) return none('no-embedder');
       const marked = await this.markedPerson(query.marked);
+      known = marked && (await this.knownFaces(marked.way.eventId, marked.way.trackId));
       if (marked?.vectors.length) {
         queries = marked.vectors;
         origin = marked.origin;
         exclude = { eventId: marked.origin!.eventId, seg: marked.origin!.segment };
       } else {
-        const embedded = marked
-          ? await this.embedMarked(marked.way, query.marked!.cameraId, query.image)
-          : await this.embedPersonImage(query.image, query.marked ? 'marked' : 'scene');
-        if ('reason' in embedded) return none(embedded.reason);
-        queries = [embedded];
+        // nobody filed at all: no camera describes people, and the picture's model would be called another one than theirs
+        const embedded = !this.people.oldest()
+          ? { reason: 'no-embedder' as const }
+          : marked
+            ? await this.embedMarked(marked.way, query.marked!.cameraId, query.image)
+            : await this.embedPersonImage(query.image, query.marked ? 'marked' : 'scene');
+        if ('reason' in embedded && !known) return none(embedded.reason);
+        queries = 'reason' in embedded ? [] : [embedded];
       }
     } else if (Array.isArray(query.person) && query.person.length && typeof query.personModel === 'string' && query.personModel) {
       if (!this.people.hasModel(query.personModel)) return none('model-mismatch');
@@ -3707,43 +3917,158 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const { fromMs, toMs, cameraIds, limit, minScore } = similarScope(opts, PERSON_SCORE_BAND);
     const found = { indexedSince: this.people.oldest(), scoreBand: PERSON_SCORE_BAND, ...(origin ? { origin } : {}) };
     if (cameraIds?.size === 0) return { mode: 'person', label, matches: [], events: [], ...found };
-    // the filter thins the hits after the ranking: twice the limit is asked for, so a full page usually stays full
-    const hits = await this.people.searchLike(queries, { fromMs, toMs, cameraIds, exclude, minScore, limit: limit * 2 });
-    return { mode: 'person', label, ...this.similarMoments(hits, limit, opts.filter ?? {}, 'person', (hit) => hit), ...found };
+    const filed = await this.people.countByCamera({ fromMs, toMs, cameraIds });
+    const ever = await this.people.countByCamera({ cameraIds });
+    const searched: SimilarSearched = {
+      people: [...filed.values()].reduce((sum, n) => sum + n, 0),
+      cameras: [...filed.keys()],
+      without: [...(cameraIds ?? this.cameras.keys())].filter((id) => !ever.has(id)),
+      ...(known ? { byFace: true as const } : {}),
+    };
+    // the filter and the faces thin the hits after the ranking: more are asked for, so a full page usually stays full
+    const clothes = await this.people.searchLike(queries, { fromMs, toMs, cameraIds, exclude, minScore, limit: limit * 2 + 100 });
+    // one person asked for: a moment whose face is somebody else's is not them, however alike the clothes
+    const alone = known !== undefined && new Set([...known.tracks, ...queries.flatMap((q) => (q.trackId === undefined ? [] : [q.trackId]))]).size <= 1;
+    const doubted: PersonHit[] = [];
+    const dressed = (hit: PersonHit, event: RecordedEvent) => {
+      const other = alone ? this.somebodyElse(known!, event, hit) : 'no';
+      if (other === 'maybe') doubted.push({ ...hit, score: PERSON_SCORE_BAND[0] });
+      return other === 'no' ? hit : undefined;
+    };
+    let doubtful = 0;
+    const faced = (hit: FaceMomentHit, event: RecordedEvent) => {
+      if (hit.eventId === known!.eventId) return undefined;
+      const segment = event.segments?.[hit.seg];
+      const face = segment?.attributes?.[hit.attr] as VectorFace | undefined;
+      const ts = segment?.firstSeen ?? event.startTime;
+      if (!face || ts < fromMs || ts > toMs) return undefined;
+      // a name the recorder gave goes before the likeness of two pictures
+      const named = known!.name !== undefined && this.isNamed(face.label);
+      if (named ? face.label !== known!.name : hit.score < SAME_FACE) return undefined;
+      // as sure as the scale goes
+      return { trackId: face.parentTrackId, ts, score: Math.max(hit.score, PERSON_SCORE_BAND[1]) };
+    };
+    const moments = this.similarMoments(opts.filter ?? {});
+    const byFace = known ? await moments.take(this.facesLike(known, { fromMs, toMs, cameraIds }, () => doubtful++ < NAMED_MOST), limit, 'face', faced) : [];
+    // the faces go first and leave up to half of the page to who is surely dressed the same: who passes every day would
+    // fill it with their face, and the cameras that saw them today from behind would not be there
+    const sure = (PERSON_SCORE_BAND[0] + PERSON_SCORE_BAND[1]) / 2;
+    const byClothes = await moments.take(clothes.filter((hit) => hit.score >= sure), Math.max(limit - byFace.length, Math.floor(limit / 2)), 'person', dressed);
+    // the less sure ones and those whose face leaves a doubt take the places that are left, and none when asked for more
+    for (const rest of [clothes.filter((hit) => hit.score < sure), ...(minScore > PERSON_SCORE_BAND[0] ? [] : [doubted])])
+      byClothes.push(...(await moments.take(rest, limit - byFace.length - byClothes.length, 'person', rest === doubted ? (hit) => hit : dressed)));
+    const matches = [...byFace.slice(0, limit - byClothes.length), ...byClothes];
+    return { mode: 'person', label, matches, events: moments.events(matches), ...found, searched };
   }
 
-  /** The moments of the hits that pass the filter, with their events: at most `limit`, each segment once, in the order given. */
-  private similarMoments<T extends { eventId: string; cameraId: string; seg: number; ts: number; score: number }>(
-    hits: T[],
-    limit: number,
-    filter: GetEventsOptions,
-    kind: NonNullable<SimilarMatch['kind']>,
-    subject: (hit: T, event: RecordedEvent) => { trackId?: number } | undefined,
-  ): { matches: SimilarMatch[]; events: RecordedEvent[] } {
-    const matches: SimilarMatch[] = [];
+  /** The moments of the same face, the most alike first; of those a name alone may tell, as many as `more` lets through. */
+  private async *facesLike(known: KnownFaces, filter: IndexFilter, more: () => boolean): AsyncGenerator<FaceMomentHit> {
+    for await (const hit of this.sameFace.alike(known.faces, known.name ? NAMED_FACE : SAME_FACE, filter)) {
+      if (hit.score < SAME_FACE && !more()) return;
+      yield hit;
+    }
+  }
+
+  /** Whether a face's label is a person's name: one nobody matched is called «unknown». */
+  private isNamed(label: string | undefined): label is string {
+    return !!label && label !== 'unknown' && label !== 'face';
+  }
+
+  /**
+   * The faces seen of who is asked for, with the pictures of the person when the recorder named them: of one track
+   * anywhere in its event, or of everyone in a segment. Nothing when no face was seen.
+   */
+  private async knownFaces(eventId: string, trackId: number | undefined, seg?: number): Promise<KnownFaces | undefined> {
+    const row = this.store.event(eventId);
+    if (!row) return undefined;
+    const faces: KnownFaces['faces'] = [];
+    const tracks = new Set<number | undefined>();
+    let name: string | undefined;
+    ((JSON.parse(row.data) as RecordedEvent).segments ?? []).forEach((segment, index) => {
+      if (trackId === undefined && seg !== undefined && seg !== index) return;
+      ((segment.attributes ?? []) as VectorFace[]).forEach((face, attr) => {
+        if (face?.type !== 'face' || (trackId !== undefined && face.parentTrackId !== trackId)) return;
+        const filed = this.faces.sighting({ eventId, seg: index, attr });
+        if (filed) faces.push(filed);
+        tracks.add(face.parentTrackId);
+        if (this.isNamed(face.label)) name = name === undefined || name === face.label ? face.label : '';
+      });
+    });
+    // two names in what is asked for: two people, and the pictures of neither
+    if (name) faces.push(...this.sameFace.ofPerson(name));
+    return faces.length ? { eventId, faces, tracks, ...(name ? { name } : {}) } : undefined;
+  }
+
+  /**
+   * Whether the person of a moment found by the clothes has a face that is another's. Two clear pictures this unlike
+   * are of two people; of the pairs of moments of one person 4.4 % are as unlike, with a poor picture on one side: a
+   * picture known to be poor says nothing, whichever side it is on, one filed before its quality was known leaves a doubt.
+   */
+  private somebodyElse(known: KnownFaces, event: RecordedEvent, hit: { seg: number; trackId?: number }): 'yes' | 'maybe' | 'no' {
+    const seen = ((event.segments?.[hit.seg]?.attributes ?? []) as VectorFace[]).flatMap((face, attr) =>
+      face?.type === 'face' && face.parentTrackId === hit.trackId ? [{ face, filed: this.faces.sighting({ eventId: event.id, seg: hit.seg, attr }) }] : [],
+    );
+    if (known.name && seen.some(({ face }) => this.isNamed(face.label))) return seen.some(({ face }) => face.label === known.name) ? 'no' : 'yes';
+    const telling = (faces: (AskedFace | undefined)[]) => faces.filter((face) => face !== undefined && (face.quality === undefined || isClear(face))) as AskedFace[];
+    const asked = telling(known.faces);
+    const found = telling(seen.map(({ filed }) => filed));
+    const likeness = FaceMoments.between(asked, found);
+    if (likeness === undefined || likeness >= OTHER_FACE) return 'no';
+    // unlike all pictures the user keeps of the person is as good as unlike a clear one
+    return (known.name !== undefined || asked.some(isClear)) && found.some(isClear) ? 'yes' : 'maybe';
+  }
+
+  /**
+   * Takes moments out of hits: those whose events pass the filter, each segment once, in the order given, and the events
+   * of the moments shown. An event is a read of the disk, so the recorder goes on between them.
+   */
+  private similarMoments(filter: GetEventsOptions) {
     // null: read already and left out
     const events = new Map<string, { raw: RecordedEvent; shown: RecordedEvent } | null>();
     const taken = new Set<string>();
-    for (const hit of hits) {
-      if (matches.length === limit) break;
-      let event = events.get(hit.eventId);
+    const eventOf = (id: string) => {
+      let event = events.get(id);
       if (event === undefined) {
-        const row = this.store.event(hit.eventId);
+        const row = this.store.event(id);
         const raw = row && inEventRange(row, filter) ? (JSON.parse(row.data) as RecordedEvent) : undefined;
         const shown = raw && matchesEvent(raw, filter) ? this.filteredEvent(raw, row!.favorite === 1, filter) : undefined;
         event = raw && shown ? { raw, shown } : null;
-        events.set(hit.eventId, event);
+        events.set(id, event);
       }
-      const key = `${hit.eventId}/${hit.seg}`;
-      if (!event || taken.has(key)) continue;
-      const one = subject(hit, event.raw);
-      if (!one) continue;
-      taken.add(key);
-      const { eventId, cameraId, seg: segment, ts: time, score } = hit;
-      matches.push({ eventId, cameraId, segment, ...(one.trackId === undefined ? {} : { trackId: one.trackId }), time, score, kind });
-    }
-    const matched = new Set(matches.map((match) => match.eventId));
-    return { matches, events: [...events].flatMap(([id, event]) => (event && matched.has(id) ? [event.shown] : [])) };
+      return event;
+    };
+    return {
+      /** At most `limit` more. `subject` says who or what of the event the hit is, nothing when it is not the asked one. */
+      take: async <T extends { eventId: string; cameraId: string; seg: number; score: number }>(
+        hits: Iterable<T> | AsyncIterable<T>,
+        limit: number,
+        kind: NonNullable<SimilarMatch['kind']>,
+        subject: (hit: T, event: RecordedEvent) => { trackId?: number; ts: number; score: number } | undefined,
+      ): Promise<SimilarMatch[]> => {
+        const matches: SimilarMatch[] = [];
+        let began = performance.now();
+        if (limit > 0)
+          for await (const hit of hits) {
+            if (performance.now() - began >= PORTION_MS) {
+              await new Promise((resolve) => setImmediate(resolve));
+              began = performance.now();
+            }
+            const key = `${hit.eventId}/${hit.seg}`;
+            const event = taken.has(key) ? null : eventOf(hit.eventId);
+            const one = event && subject(hit, event.raw);
+            if (!one) continue;
+            taken.add(key);
+            const trackId = one.trackId === undefined ? {} : { trackId: one.trackId };
+            matches.push({ eventId: hit.eventId, cameraId: hit.cameraId, segment: hit.seg, ...trackId, time: one.ts, score: one.score, kind });
+            if (matches.length === limit) break;
+          }
+        return matches;
+      },
+      events: (matches: SimilarMatch[]): RecordedEvent[] => {
+        const matched = new Set(matches.map((match) => match.eventId));
+        return [...events].flatMap(([id, event]) => (event && matched.has(id) ? [event.shown] : []));
+      },
+    };
   }
 
   /**
@@ -3790,9 +4115,11 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const subject = (hit: LookHit, event: RecordedEvent) => {
       const segment = event.segments?.[hit.seg];
       const object = objectOf(segment, segment?.attributes?.[hit.attr]);
-      return object.label === label ? object : undefined;
+      return object.label === label ? { trackId: object.trackId, ts: hit.ts, score: hit.score } : undefined;
     };
-    return { mode: 'look', label, ...this.similarMoments(hits, limit, opts.filter ?? {}, 'look', subject), ...found };
+    const moments = this.similarMoments(opts.filter ?? {});
+    const matches = await moments.take(hits, limit, 'look', subject);
+    return { mode: 'look', label, matches, events: moments.events(matches), ...found };
   }
 
   /**
@@ -4022,7 +4349,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       .join('|');
     const dir = join(this.dataDir, 'episodes', episodeId);
     try {
-      if (readFileSync(join(dir, 'mosaic.key'), 'utf8') === key) return new Uint8Array(readFileSync(join(dir, 'mosaic.jpg')));
+      if ((await readFile(join(dir, 'mosaic.key'), 'utf8')) === key) return new Uint8Array(await readFile(join(dir, 'mosaic.jpg')));
     } catch {
       // not made yet, or the members changed since
     }
@@ -4091,10 +4418,15 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const row = this.store.event(eventId);
     if (!row) return undefined;
     try {
-      return (await this.getEventThumbnails(row.camera_id, row.start_ms, eventId)).event;
+      return await this.scenePicture(row.camera_id, eventId);
     } catch {
       return undefined;
     }
+  }
+
+  /** The scene of an event alone, without the dozens of other pictures in its folder. */
+  private async scenePicture(cameraId: string, eventId: string): Promise<Uint8Array | undefined> {
+    return readPicture(join(this.thumbDir(cameraId, eventId), 'event.jpg'));
   }
 
   // ------------------------------------------------------ indexing (CLIP, faces)
@@ -4118,7 +4450,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         if (a.type !== 'face' || !a.embedding?.length || !a.embeddingModel) return;
         try {
           const sighting = { eventId: event.id, seg, attr };
-          if (!this.faces.recordSighting(sighting, a.embeddingModel, a.embedding, a.confidence)) return;
+          const { quality, from, to } = a.passage ?? {};
+          if (!this.faces.recordSighting(sighting, a.embeddingModel, a.embedding, a.confidence, quality, segment.firstSeen ?? event.startTime)) return;
           if (a.label && a.label !== 'unknown') {
             // The first crop can arrive before the track settles. Retire only that pending slot.
             this.faces.deleteUnknownAt([sighting]);
@@ -4134,6 +4467,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
             model: a.embeddingModel,
             embedding: a.embedding,
             confidence: a.confidence,
+            quality,
+            seen: Number.isFinite(from) && Number.isFinite(to) ? [from!, to!] : undefined,
             jpeg: crop ?? this.readAttributeCrop(event.cameraId, event.id, `${seg}:face.${attr}`),
           });
         } catch (error) {
@@ -4171,6 +4506,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
         }
         this.semantic.deleteEvents(ids, afterCommit);
         this.people.deleteEvents(ids, afterCommit);
+        afterCommit.push(this.sameFace.dropping(ids));
         this.faces.deleteForEvents(ids, (id) => this.store.queueCleanup('face', id));
         this.describer.deleteEvents(ids);
         for (const id of this.episodes.forgetEvents(ids, afterCommit)) this.store.queueCleanup('episode', id);
@@ -4446,7 +4782,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
           : this.searchEventsByText(text, limit, 0, language),
       recorded: (cameraId, from, to) => this.getRecordingSegments(cameraId, from, to),
       inspect: (cameraId, times, overview) => this.reviewFrames(cameraId, times, overview),
-      picture: async (event) => (await this.getEventThumbnails(event.cameraId, event.startTime, event.id)).event,
+      picture: (event) => this.scenePicture(event.cameraId, event.id),
       coverage: async (cameraId, startMs, endMs) => {
         // The coverage report needs timestamps, never a week of keyframe lists. A new live file can still have zero indexed duration.
         const spans = STREAMS.flatMap((role) => this.store.archiveTimes(cameraId, role, startMs, endMs));
@@ -5564,7 +5900,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     if (!embedder) throw new Error('Нет плагина распознавания лиц (ONNX, OpenVINO, CoreML или NCNN)');
     const [result] = await withTimeout(embedder.embedFaceImages([imageData]));
     if (!result?.embedding?.length) throw new Error('На фото не найдено лицо');
-    this.faces.enroll(name, result.embeddingModel, result.embedding, imageData, result.quality);
+    this.faces.enroll(name, result.embeddingModel, result.embedding, imageData, result.quality, result.quality);
   }
 
   public async enrollFromEvent(name: string, unknownFaceId: string): Promise<void> {
@@ -5578,7 +5914,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   public async listKnownFaces(): Promise<FaceProfile[]> {
     await this.ready;
-    return this.faces.listKnown();
+    return this.faces.knownProfiles();
   }
 
   public async deleteFace(name: string): Promise<void> {
@@ -5696,7 +6032,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
       changed++;
       const seen = this.faces.sighting(sighting);
       if (name !== 'unknown' && seen) {
-        this.faces.enroll(name, seen.model, seen.vec, this.readAttributeCrop(row.camera_id, eventId, `${segIndex}:face.${attr}`), seen.confidence);
+        this.faces.enroll(name, seen.model, seen.vec, this.readAttributeCrop(row.camera_id, eventId, `${segIndex}:face.${attr}`), seen.confidence, seen.quality);
         this.faces.deleteUnknownAt([sighting]);
       } else if (name === 'unknown' && seen) {
         this.faces.addUnknown({
@@ -5708,6 +6044,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
           model: seen.model,
           embedding: Array.from(seen.vec),
           confidence: seen.confidence,
+          quality: seen.quality,
           jpeg: this.readAttributeCrop(row.camera_id, eventId, `${segIndex}:face.${attr}`),
         });
       }
@@ -6041,6 +6378,11 @@ function keepLevel(prev: RecordedEvent, merged: RecordedEvent): RecordedEvent {
 function keepPeople(prev: RecordedSegment | undefined, next: RecordedSegment): RecordedSegment {
   if (next.personVectors !== undefined || personEmbeddings(next).length || !prev?.personVectors) return next;
   return { ...next, personVectors: prev.personVectors };
+}
+
+/** Whether a filed face is known to be a picture the embedder reads. */
+function isClear(face: { quality?: number }): boolean {
+  return face.quality !== undefined && face.quality >= READABLE;
 }
 
 /** What a search for look-alikes is held to; the least score never falls below the bottom of the band. */

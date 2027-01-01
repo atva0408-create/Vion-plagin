@@ -9,6 +9,7 @@ import { loadIndexes, VectorIndex } from './vector-index.js';
 import { dot, fromBlob, normalize, toBlob } from './vectors.js';
 
 import type { DatabaseSync } from 'node:sqlite';
+import type { IndexFilter, ScoreScale } from './vector-index.js';
 import type { PersonRouteVisit, RecordedEvent } from './types.js';
 
 /** What the server attaches to a segment when it ends (server/src/camera/decoder/nvr-sink.ts). */
@@ -59,10 +60,35 @@ interface Row {
  * The finds sure enough to be the person asked for, and how many of them are asked with as well (searchLike). One picture
  * is one side of a person in one light: measured on 27 people of 10 cameras (MEVID, 2026-12-23), of the moments of the
  * same person on another camera one picture alone reached 32 % at a likeness of 0.4, with the sure finds 52 %, and 0.2 %
- * and 0.5 % of the other people came with them.
+ * and 0.5 % of the other people came with them. By the cosines as they are 7 % of the strangers of a lift and a door of one
+ * house were over it (2027-01-01), and the question turned into another person: it is a score read by what is usual there
+ * (STRANGERS), over which 1 % of them are.
  */
 const SURE = 0.45;
 const SURE_MOST = 10;
+
+/**
+ * What one camera sees is alike whoever it is of: its light, its background, its angle. Of two strangers of the lift 16 %
+ * were over 0.4, of a stranger of the lift and one of the door 4 %, so the list was full of strangers of the camera asked
+ * from: 74 moments of 393 on average, 13 as it is now. The cosines are therefore read by what is usual
+ * between the question and the people of that camera, and put on the scale the thresholds are measured on, where
+ * strangers are `mean` with the spread `spread`. Measured on the recorder 2027-01-01 (people seen in the lift and at the
+ * door within 45 s, strangers told by their faces): with 3 % of the strangers taken 20 % of them are found, 6 % before;
+ * with 10 % 38 %, 16 % before.
+ */
+const STRANGERS = { mean: 0.2, spread: 0.085 };
+/** What is usual is measured on the looks a camera holds, and counts as much as this many looks nobody measured. */
+const USUAL_LOOKS = 20;
+/** Fewer looks tell nothing of a camera: its cosines are read as they are. */
+const LOOKS_LEAST = 10;
+/**
+ * One look: pictures this alike. Each counts once, however often seen: by all the pictures, who lives in a house and is
+ * most of what its camera sees was the usual, and was hardly found (a simulation on Market-1501 with one person a third of
+ * the camera's pictures: 7 % of their moments, 62 % with the looks).
+ */
+const ONE_LOOK = 0.6;
+/** The vectors of a camera its looks are told from. */
+const LOOKS_SAMPLE = 240;
 
 /** The vectors a search scores exactly for each query vector, at least: every one of its window up to this many. */
 const CANDIDATES = 2000;
@@ -115,9 +141,46 @@ export function routeOf(origin: PersonHit, hits: PersonHit[], gapMs: number): Pe
   return visits;
 }
 
+/** The looks among vectors: each joins the look it is most alike to, or begins one. */
+export function looksAmong(vectors: Float32Array[]): Float32Array[] {
+  const looks: { sum: Float32Array; unit: Float32Array }[] = [];
+  for (const vec of vectors) {
+    let best = -1;
+    let at: (typeof looks)[number] | undefined;
+    for (const look of looks) {
+      const score = dot(look.unit, vec);
+      if (score > best) [best, at] = [score, look];
+    }
+    if (!at || best < ONE_LOOK) {
+      looks.push({ sum: Float32Array.from(vec), unit: normalize(vec) });
+      continue;
+    }
+    for (let i = 0; i < vec.length; i++) at.sum[i] += vec[i];
+    at.unit = normalize(at.sum);
+  }
+  return looks.map((look) => look.unit);
+}
+
+/** How the cosines of a question with the people of each camera are read (STRANGERS). */
+export function usualScale(query: Float32Array, looks: Map<string, Float32Array[]>): ScoreScale {
+  const scale: ScoreScale = new Map();
+  for (const [cameraId, list] of looks) {
+    if (list.length < LOOKS_LEAST) continue;
+    const scores = list.map((look) => dot(query, look));
+    const weight = scores.length + USUAL_LOOKS;
+    const mean = (scores.reduce((sum, score) => sum + score, 0) + USUAL_LOOKS * STRANGERS.mean) / weight;
+    const spread = Math.sqrt((scores.reduce((sum, score) => sum + (score - mean) ** 2, 0) + USUAL_LOOKS * STRANGERS.spread ** 2) / weight);
+    const factor = STRANGERS.spread / spread;
+    scale.set(cameraId, { factor, shift: STRANGERS.mean - mean * factor });
+  }
+  return scale;
+}
+
 export class PersonIndex {
   /** model → its vectors' index; read from the table in the background (warm), then kept in step */
   private indexes = new Map<string, VectorIndex>();
+  /** model → the looks of its cameras, and of how many vectors they were told */
+  private looks = new Map<string, { index: VectorIndex; count: number; cameras: Map<string, Float32Array[]> }>();
   private warming?: Promise<void>;
   private warmed = false;
 
@@ -171,13 +234,17 @@ export class PersonIndex {
 
   /**
    * The moments whose people look most like any query vector, best first; one hit per moment (its best person).
-   * Vectors of another model are never compared.
+   * Vectors of another model are never compared. `usual`: the scores are read by what is usual on each camera.
    */
-  public async search(queries: { model: string; vec: Float32Array }[], o: PersonSearch): Promise<PersonHit[]> {
+  public async search(queries: { model: string; vec: Float32Array }[], o: PersonSearch, usual = false): Promise<PersonHit[]> {
     await this.warm();
     const best = new Map<string, PersonHit>();
-    const byModel = new Map<string, Float32Array[]>();
-    for (const q of queries) byModel.set(q.model, [...(byModel.get(q.model) ?? []), normalize(q.vec)]);
+    const byModel = new Map<string, { vec: Float32Array; scale: ScoreScale }[]>();
+    for (const q of queries) {
+      const vec = normalize(q.vec);
+      const scale: ScoreScale = usual ? usualScale(vec, await this.looksOf(q.model)) : new Map();
+      byModel.set(q.model, [...(byModel.get(q.model) ?? []), { vec, scale }]);
+    }
     const select = this.db.prepare('SELECT event_id, seg, track_id, camera_id, ts, vec FROM person_vectors WHERE rowid = ?');
     const inWindow = this.db.prepare('SELECT COUNT(*) AS n FROM person_vectors WHERE model = ? AND ts BETWEEN ? AND ?');
     const windowRows = this.db.prepare('SELECT event_id, seg, track_id, camera_id, ts, vec FROM person_vectors WHERE model = ? AND ts BETWEEN ? AND ?');
@@ -193,14 +260,17 @@ export class PersonIndex {
         rows = (windowRows.all(model, o.fromMs, o.toMs) as unknown as Row[]).filter((row) => !o.cameraIds || o.cameraIds.has(row.camera_id));
       } else {
         const ids = new Set<number>();
-        for (const q of vecs) for (const id of await index.candidates(q, k, { fromMs: o.fromMs, toMs: o.toMs, cameraIds: o.cameraIds })) ids.add(id);
+        for (const q of vecs) for (const id of await index.candidates(q.vec, k, { fromMs: o.fromMs, toMs: o.toMs, cameraIds: o.cameraIds }, q.scale)) ids.add(id);
         rows = [...ids].map((id) => select.get(id) as Row | undefined).filter((row): row is Row => row !== undefined);
       }
       for (const row of rows) {
         if (o.exclude?.eventId === row.event_id && o.exclude.seg === row.seg) continue;
         const vec = fromBlob(row.vec);
         let score = -1;
-        for (const q of vecs) score = Math.max(score, dot(q, vec));
+        for (const q of vecs) {
+          const { factor, shift } = q.scale.get(row.camera_id) ?? { factor: 1, shift: 0 };
+          score = Math.max(score, dot(q.vec, vec) * factor + shift);
+        }
         if (score < o.minScore) continue;
         const key = `${row.event_id}/${row.seg}`;
         const seen = best.get(key);
@@ -213,7 +283,8 @@ export class PersonIndex {
 
   /**
    * The moments of the people who look like the asked ones, each asked for with what is surely them already: the finds
-   * most alike anywhere in the time (whatever cameras are listed) show them from other sides and in other light.
+   * most alike anywhere in the time (whatever cameras are listed) show them from other sides and in other light. The
+   * scores are read by what is usual on each camera (STRANGERS).
    */
   public async searchLike(queries: { model: string; vec: Float32Array; trackId?: number }[], o: PersonSearch): Promise<PersonHit[]> {
     // several people of one moment are asked for each by themselves: their mean looks like nobody
@@ -230,13 +301,37 @@ export class PersonIndex {
       const add = (vec: Float32Array, weight: number) => vec.forEach((value, i) => (sum[i] += value * weight));
       for (const vec of vecs) add(vec, 1);
       const own = { model, vec: normalize(Float32Array.from(sum)) };
-      for (const hit of await this.search([own], { ...o, cameraIds: undefined, minScore: SURE, limit: SURE_MOST })) {
+      for (const hit of await this.search([own], { ...o, cameraIds: undefined, minScore: SURE, limit: SURE_MOST }, true)) {
         const [found] = this.vectors(hit.eventId, hit.seg, hit.trackId);
         if (found?.model === model && found.vec.length === sum.length) add(normalize(found.vec), hit.score);
       }
       asked.push({ model, vec: normalize(sum) });
     }
-    return this.search(asked, o);
+    return this.search(asked, o, true);
+  }
+
+  /** The looks of each camera's people by a model, told again when a tenth more or less of them is filed. */
+  private async looksOf(model: string): Promise<Map<string, Float32Array[]>> {
+    const index = this.indexes.get(model);
+    if (!index) return new Map();
+    const held = this.looks.get(model);
+    if (held?.index === index && Math.abs(index.count - held.count) <= held.count / 10) return held.cameras;
+    const told = { index, count: index.count, cameras: new Map<string, Float32Array[]>() };
+    for (const [cameraId, vectors] of index.sample(LOOKS_SAMPLE)) {
+      told.cameras.set(cameraId, looksAmong(vectors));
+      // some milliseconds of work a camera: the recorder goes on between them
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    this.looks.set(model, told);
+    return told.cameras;
+  }
+
+  /** How many people are filed in a while, by camera; a camera not among them has nobody to find there. */
+  public async countByCamera(filter: IndexFilter = {}): Promise<Map<string, number>> {
+    await this.warm();
+    const counts = new Map<string, number>();
+    for (const index of this.indexes.values()) for (const [id, n] of index.countByCamera(filter)) counts.set(id, (counts.get(id) ?? 0) + n);
+    return counts;
   }
 
   /**

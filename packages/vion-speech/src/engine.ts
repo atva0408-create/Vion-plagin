@@ -4,6 +4,8 @@
  * and uses no processor.
  */
 import { join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import { PACKS, VOICES } from './models.js';
 
@@ -47,7 +49,41 @@ const RESET_AFTER = 2 ** 30;
 /** ...and at this many anyway when it hears speech all the time (a TV): the phrase is cut, still far below 2^31. */
 const RESET_BY = RESET_AFTER + 2 ** 29;
 
+/** Voice activities made before the ones let go are collected: each holds a model of its own and 30 s of sound. */
+const COLLECT_AFTER_ACTIVITIES = 16;
+/** The timer or the call that let a model go still holds it: collected a moment later. */
+const COLLECT_DELAY_MS = 100;
+
 type Sherpa = any;
+
+/**
+ * A full garbage collection. The native memory of a model goes when the garbage collector finds its object, and the
+ * collector sees only the few bytes of the object: a plugin that listens allocates next to nothing that lives long, so
+ * it hardly ever looks. On the bench VOICE held 3 GB after 28 hours, copies of the 225 MB Russian recognizer unloaded
+ * one after another, and pushed the recorder into swap (2027-01-01).
+ */
+function collector(): () => void {
+  try {
+    setFlagsFromString('--expose-gc');
+    return runInNewContext('gc') as () => void;
+  } catch {
+    return () => {};
+  }
+}
+
+let collectNow: (() => void) | undefined;
+let collecting: NodeJS.Timeout | undefined;
+
+/** Frees what was let go, once for all that is let go together. */
+function collectSoon(): void {
+  if (collecting) return;
+  collecting = setTimeout(() => {
+    collecting = undefined;
+    collectNow ??= collector();
+    collectNow();
+  }, COLLECT_DELAY_MS);
+  collecting.unref();
+}
 
 /**
  * Loads the native module `sherpa-onnx-node`. Given by the plugin: the module is installed with the plugin, and only
@@ -79,6 +115,7 @@ export class SherpaEngine implements SpeechEngine {
    * garbage collector does not see: unreachable from here, they could be freed under it.
    */
   private running = new Set<unknown[]>();
+  private activities = 0;
 
   constructor(
     private store: ModelStore,
@@ -149,6 +186,7 @@ export class SherpaEngine implements SpeechEngine {
   }
 
   async voiceActivity(): Promise<VoiceActivity> {
+    if (++this.activities % COLLECT_AFTER_ACTIVITIES === 0) collectSoon();
     const dir = await this.store.ensure(PACKS.vad);
     const vad = new (this.lib().Vad)(
       {
@@ -243,11 +281,12 @@ export class SherpaEngine implements SpeechEngine {
     } finally {
       current.users--;
       if (current.users === 0 && cache.get(key) === current) {
-        // the native memory goes with the object
+        // the native memory goes with the object, and the object when it is collected
         current.timer = setTimeout(() => {
           if (cache.get(key) !== current) return;
           cache.delete(key);
           this.log(`speech model ${String(key)} unloaded`);
+          collectSoon();
         }, this.idleMs);
         current.timer.unref();
       }
