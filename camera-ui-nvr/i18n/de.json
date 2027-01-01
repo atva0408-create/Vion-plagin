@@ -1,4 +1,7 @@
 {
+  "База архива повреждена": "Die Datenbank des Archivs ist beschädigt",
+  "The archive database is damaged": "Die Datenbank des Archivs ist beschädigt",
+  "Die Datenbank des Archivs ist beschädigt": "Die Datenbank des Archivs ist beschädigt",
   "Видеорегистратор VION: постоянная запись и запись по событиям, просмотр архива на шкале времени, события и экспорт. Работает полностью на вашем сервере, без внешних аккаунтов.": "Der Videorekorder von VION: durchgehende Aufzeichnung und Aufzeichnung bei Ereignissen, das Archiv auf einer Zeitleiste, Ereignisse und Export. Läuft vollständig auf Ihrem eigenen Server, ohne externe Konten.",
   "Не разрешено: Настройки → Ассистент → разрешите модель для VION NVR": "Nicht erlaubt: Einstellungen → Assistent → das Modell für VION NVR freigeben",
   "не понимает картинки — выберите модель с поддержкой изображений": "versteht keine Bilder; wählen Sie ein Modell, das Bilder versteht",

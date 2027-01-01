@@ -1,4 +1,7 @@
 {
+  "База архива повреждена": "The archive database is damaged",
+  "The archive database is damaged": "The archive database is damaged",
+  "Die Datenbank des Archivs ist beschädigt": "The archive database is damaged",
   "Видеорегистратор VION: постоянная запись и запись по событиям, просмотр архива на шкале времени, события и экспорт. Работает полностью на вашем сервере, без внешних аккаунтов.": "The VION video recorder: continuous and event recording, the archive on a timeline, events and export. Runs entirely on your own server, without external accounts.",
   "Не разрешено: Настройки → Ассистент → разрешите модель для VION NVR": "Not allowed: Settings → Assistant → allow the model for VION NVR",
   "не понимает картинки — выберите модель с поддержкой изображений": "does not understand pictures; choose a model that does",
