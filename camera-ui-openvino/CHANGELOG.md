@@ -1,3 +1,7 @@
+## [1.8.0]
+
+- Tells what people do: fighting, climbing, smoking, eating or drinking, waving. Turned on for a camera under Plugins → Modules with VION 2.6.89 or later. The model (195 MB, OpenVINO 98 MB) is downloaded and loaded with the first person such a camera sees; without these modules on, nothing is loaded. On a processor it takes about 0.4 s a look and 400–500 MB of memory.
+
 ## [1.7.11]
 
 - Two more object models to choose from, d-fine-n-640 and d-fine-s-640. On our own recorder's cameras d-fine-n-640 saw a person in 92 % of the pictures with one, yolo-v9-c-320 in 67 % and yolo-v9-s-320 in 50 %. It hardly ever took the date in the picture for a vehicle, which both of those did in nearly every one. It may report somebody who is not there more often: raise the confidence of the camera then. The default model stays as it is: choose the new one for a camera under Plugins → Detection → Object → Sensor settings → Model.

@@ -205,7 +205,16 @@ def test_the_object_sensor_tells_a_module_that_loads_from_one_that_failed(engine
     assert spec["models"] == [{"name": MODULE}] and "loadState" not in spec
 
 
-def test_a_pose_model_that_fails_on_the_crops_is_dropped_and_said(engine: str) -> None:
+@pytest.mark.parametrize(
+    ("word", "model", "kept", "said"),
+    [
+        ("POSE_MODEL", "rtmpose-t-256x192", "pose_estimators", "pose_failed"),
+        ("ACTION_MODEL", "slowonly-ava-256", "action_recognizers", "actions_failed"),
+    ],
+)
+def test_a_model_of_people_that_fails_on_them_is_dropped_and_said(
+    engine: str, word: str, model: str, kept: str, said: str
+) -> None:
     """Loaded, then failing on every person: the module looked analysing. The model goes, the server is told why,
     and it is loaded again only after a while."""
     import time
@@ -213,13 +222,10 @@ def test_a_pose_model_that_fails_on_the_crops_is_dropped_and_said(engine: str) -
     cls, path = _class_of(
         ROOT / f"camera-ui-{engine}" / "src" / "main.py",
         "Plugin",
-        {"load_state", "_load_failed", "_load_succeeded", "_refresh_model_specs", "pose_failed"},
+        {"load_state", "_load_failed", "_load_succeeded", "_refresh_model_specs", said},
     )
-    pose = "rtmpose-t-256x192"
     plugin = object.__new__(
-        _compile(
-            cls, path, {"POSE_MODEL": pose, "Mapping": dict, "Any": Any, "asyncio": asyncio, "time": time}
-        )
+        _compile(cls, path, {word: model, "Mapping": dict, "Any": Any, "asyncio": asyncio, "time": time})
     )
 
     class Estimator:
@@ -230,22 +236,22 @@ def test_a_pose_model_that_fails_on_the_crops_is_dropped_and_said(engine: str) -
 
     forgotten: list[str] = []
     plugin.model_manager = type("Manager", (), {"forget": lambda _self, name: forgotten.append(name)})()
-    plugin.pose_estimators = {pose: Estimator()}
+    setattr(plugin, kept, {model: Estimator()})
     plugin._failed_models = {}
     plugin._load_errors = {}
     plugin.sensor = Sensor()
     plugin._sensors = {"lift": {"attributes": plugin.sensor}}
 
     async def fail() -> None:
-        plugin.pose_failed(RuntimeError("bad output"))
+        getattr(plugin, said)(RuntimeError("bad output"))
         await asyncio.sleep(0)
 
     asyncio.run(fail())
-    assert plugin.pose_estimators == {} and Estimator.closed
-    assert forgotten == [pose], "loaded again, not the closed backend taken from the cache"
-    assert plugin._failed_models[pose] > time.monotonic() + 500, "tried again in about ten minutes"
-    assert plugin.load_state({}, pose) == {
-        "loadModel": pose,
+    assert getattr(plugin, kept) == {} and Estimator.closed
+    assert forgotten == [model], "loaded again, not the closed backend taken from the cache"
+    assert plugin._failed_models[model] > time.monotonic() + 500, "tried again in about ten minutes"
+    assert plugin.load_state({}, model) == {
+        "loadModel": model,
         "loadState": "failed",
         "loadError": "bad output",
     }
@@ -258,6 +264,7 @@ GETTERS = [
     "get_face_landmarker",
     "get_person_embedder",
     "get_pose_estimator",
+    "get_action_recognizer",
     "get_segmenter",
     "get_plate_detector",
     "get_ocr",

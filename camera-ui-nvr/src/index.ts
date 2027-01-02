@@ -10,6 +10,7 @@ import { firstPicture, readPicture, readPictures } from './pictures.js';
 import { qualityAdvice } from './quality.js';
 import { ArchiveSample } from './retention-estimate.js';
 import { DailyRecaps } from './daily-recap.js';
+import { readAhead } from './read-ahead.js';
 import { archiveCoverage } from './insight-tools.js';
 import { checkWatch } from './object-memory.js';
 import { EventDescriber, QUEUE_LIMIT } from './describer.js';
@@ -62,6 +63,7 @@ import type { AssistantHost } from './assistant.js';
 import type { EventDescription, EventPictures } from './describer.js';
 import type { EpisodeTrace, RecordedEpisode } from './episodes.js';
 import type { ClipPause } from './export.js';
+import type { Ahead } from './read-ahead.js';
 import type { ExternalEventInput, ExternalEventResult } from './external.js';
 import type { FaceImageData, FaceMatchResult, FaceNearestResult, FaceProfile, FaceSighting, IgnoredFace, UnknownFace } from './faces.js';
 import type { PersonHit, PersonVector } from './people.js';
@@ -608,6 +610,8 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   private ffmpegFound: Promise<void> = Promise.resolve();
   /** How long the database took to open while the plugin was made: the server waits for that with its cameras. */
   private openedMs = 0;
+  /** The database is being read into memory; what goes through the archive by the clock waits for that. */
+  private ahead: Ahead | undefined;
   private probeH264Encoder: (ffmpegPath: string) => Promise<H264Encoder> = (ffmpegPath) => findH264Encoder(ffmpegPath);
   private readonly cameras = new Map<string, ManagedCamera>();
   private retentionTimer: NodeJS.Timeout | undefined;
@@ -1249,6 +1253,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     const began = performance.now();
     mkdirSync(this.recordingsDir, { recursive: true });
     this.keepVideoOutOfBackups();
+    this.readDatabaseAhead();
     this.store = new Store(join(this.dataDir, 'nvr.db'), this.recordingsDir);
     this.salvages = this.openSalvages();
     this.instanceId = this.store.meta('instance_id') ?? randomUUID();
@@ -1315,6 +1320,16 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
     this.ffmpegFound = this.findHostFfmpeg();
     this.openedMs = performance.now() - began;
     this.markReady();
+  }
+
+  private readDatabaseAhead(): void {
+    this.ahead?.stop();
+    const ahead = readAhead(join(this.dataDir, 'nvr.db'));
+    this.ahead = ahead;
+    void ahead?.done.then((read) => {
+      if (this.ahead === ahead) this.ahead = undefined;
+      if (read && !this.stopping) this.logger.log(`The database of the archive was read into memory: ${Math.round(read.bytes / 1e6)} MB in ${round2(read.ms / 1000)} s`);
+    });
   }
 
   /** The damaged databases with rows still to copy; one that cannot even be opened is said to be lost. */
@@ -1465,17 +1480,33 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   private async start(): Promise<void> {
     this.dailyRecaps().start();
-    this.watchTimer = setInterval(() => void this.checkWatchedObjects(), 60_000);
+    // each goes through the archive: on a disk that is still reading the database they would stop the recorder
+    const onceRead = (work: () => void) => () => {
+      if (!this.ahead) work();
+    };
+    this.watchTimer = setInterval(
+      onceRead(() => void this.checkWatchedObjects()),
+      60_000,
+    );
     this.watchTimer.unref?.();
     void this.refreshEntitlements();
     this.entitlementsTimer = setInterval(() => void this.refreshEntitlements(), ENTITLEMENTS_INTERVAL_MS);
     this.retentionTimer = setInterval(() => void this.enforceRetention(), RETENTION_INTERVAL_MS);
     this.episodeTimer = setInterval(() => this.guarded('The episodes were not closed', () => this.episodes.sweep(Date.now())), EPISODE_SWEEP_MS);
-    this.staleTimer = setInterval(() => this.guarded('Lost events were not closed', () => this.closeStaleEvents(Date.now())), STALE_SWEEP_MS);
-    this.leftOverTimer = setTimeout(() => this.describeLeftOver(), LEFT_OVER_AFTER_MS);
+    this.staleTimer = setInterval(
+      onceRead(() => this.guarded('Lost events were not closed', () => this.closeStaleEvents(Date.now()))),
+      STALE_SWEEP_MS,
+    );
+    this.leftOverTimer = setTimeout(() => void Promise.resolve(this.ahead?.done).then(() => this.describeLeftOver()), LEFT_OVER_AFTER_MS);
     this.leftOverTimer.unref?.();
-    this.clipAutoTimer = setInterval(() => void this.indexPending(), CLIP_AUTO_INTERVAL_MS);
-    this.actionTimer = setInterval(() => void this.actions.run(), CLIP_AUTO_INTERVAL_MS);
+    this.clipAutoTimer = setInterval(
+      onceRead(() => void this.indexPending()),
+      CLIP_AUTO_INTERVAL_MS,
+    );
+    this.actionTimer = setInterval(
+      onceRead(() => void this.actions.run()),
+      CLIP_AUTO_INTERVAL_MS,
+    );
     this.orphanTimer = setInterval(() => void this.sweepOrphans(), ORPHAN_SWEEP_MS);
     if (this.salvages.length) this.salvageTimer = setInterval(() => void this.salvageDamaged(), SALVAGE_RETRY_MS);
     if (this.salvages.length || this.store.largeArchive()) {
@@ -1494,6 +1525,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
   }
 
   private async startMaintenance(stagger = true): Promise<void> {
+    if (this.ahead) await this.ahead.done;
     if (this.stopping) return;
     if (stagger) await this.retaining;
     if (this.salvages.length) await this.salvageDamaged();
@@ -1586,6 +1618,7 @@ export default class VionNvr extends BasePlugin<PluginStorageValues> {
 
   private async stop(): Promise<void> {
     this.stopping = true;
+    this.ahead?.stop();
     this.dailyReports?.stop();
     clearInterval(this.watchTimer);
     this.describer?.stop();

@@ -53,6 +53,7 @@ from camera_ui_sdk import (
 )
 from PIL import Image
 
+from actions import ACTION_MODEL, ActionRecognizer
 from defaults import (
     CLIP_MODEL_LABELS,
     CLIP_VISION_MODELS,
@@ -163,6 +164,8 @@ class OpenVinoPlugin(
         self.segmenters: dict[str, Segmenter] = {}
         # the posture of people, asked of the attribute sensor of a camera with «Поза людей» on (pose.py)
         self.pose_estimators: dict[str, PoseEstimator] = {}
+        # what people do, asked of the same sensor by the server with pictures of a person over two seconds (actions.py)
+        self.action_recognizers: dict[str, ActionRecognizer] = {}
         self.attribute_backends: dict[str, Any] = {}
         # the platform's language into English for the models that understand English only (textfind.py)
         self.translators = Translators(self.model_manager, self.logger, base_url=TEXTFIND_BASE_URL)
@@ -457,6 +460,22 @@ class OpenVinoPlugin(
             await estimator.initialize(POSE_MODEL)
         self._load_succeeded(POSE_MODEL)
         return estimator
+
+    async def get_action_recognizer(self) -> ActionRecognizer:
+        recognizer = self.action_recognizers.get(ACTION_MODEL)
+        if not recognizer:
+            recognizer = ActionRecognizer(self.model_manager, self.logger)
+            self.action_recognizers[ACTION_MODEL] = recognizer
+            try:
+                await recognizer.initialize(ACTION_MODEL)
+            except Exception as error:
+                self.action_recognizers.pop(ACTION_MODEL, None)
+                self._load_failed(ACTION_MODEL, error)
+                raise
+        else:
+            await recognizer.initialize(ACTION_MODEL)
+        self._load_succeeded(ACTION_MODEL)
+        return recognizer
 
     async def get_segmenter(self, model_name: str) -> Segmenter:
         segmenter = self.segmenters.get(model_name)
@@ -1239,6 +1258,7 @@ class OpenVinoPlugin(
                 *self.person_embedders.values(),
                 *self.segmenters.values(),
                 *self.pose_estimators.values(),
+                *self.action_recognizers.values(),
             )
             if detector.backend is not None
         ]
@@ -1300,6 +1320,7 @@ class OpenVinoPlugin(
         person = list(self.person_embedders)
         seg = list(self.segmenters)
         pose = list(self.pose_estimators)
+        actions = list(self.action_recognizers)
 
         signatures = {n: self._module_signature(n) for n in obj if is_module(n)}
         await self._close_all()
@@ -1316,6 +1337,7 @@ class OpenVinoPlugin(
             *(self.get_person_embedder() for _ in person),
             *(self.get_segmenter(n) for n in seg),
             *(self.get_pose_estimator() for _ in pose),
+            *(self.get_action_recognizer() for _ in actions),
             return_exceptions=True,
         )
         # its cameras go on with the standard model at once, without one more failed load on their next frame
@@ -1392,6 +1414,19 @@ class OpenVinoPlugin(
         self._load_failed(POSE_MODEL, error)
         if estimator is not None:
             asyncio.create_task(estimator.close())
+
+    def prepare_action_recognizer(self) -> None:
+        """Loads the action model in the background, on the first person of a camera with an action on."""
+        self._prepare_in_background(ACTION_MODEL, self.get_action_recognizer, "attributes")
+
+    def actions_failed(self, error: BaseException) -> None:
+        """As `pose_failed`: the action model fails on the pictures, goes and is loaded again after a while."""
+        recognizer = self.action_recognizers.pop(ACTION_MODEL, None)
+        self.model_manager.forget(ACTION_MODEL)
+        self._failed_models[ACTION_MODEL] = time.monotonic() + 600
+        self._load_failed(ACTION_MODEL, error)
+        if recognizer is not None:
+            asyncio.create_task(recognizer.close())
 
     def prepare_segmenter(self, model_name: str) -> None:
         self._prepare_in_background(model_name, lambda: self.get_segmenter(model_name), "segmenter")
@@ -1579,6 +1614,7 @@ class OpenVinoPlugin(
             *(e.close() for e in self.person_embedders.values()),
             *(s.close() for s in self.segmenters.values()),
             *(p.close() for p in self.pose_estimators.values()),
+            *(a.close() for a in self.action_recognizers.values()),
         )
         for backend in self.attribute_backends.values():
             backend.close()
@@ -1600,6 +1636,7 @@ class OpenVinoPlugin(
         self.person_embedders.clear()
         self.segmenters.clear()
         self.pose_estimators.clear()
+        self.action_recognizers.clear()
 
     async def _on_start(self) -> None:
         asyncio.create_task(self._preload_clip())

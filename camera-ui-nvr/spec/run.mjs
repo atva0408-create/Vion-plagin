@@ -10,6 +10,7 @@ const tests = [
   'portions',
   'index-load',
   'start',
+  'read-ahead',
   'late-model',
   'unindexed',
   'no-answer-types',

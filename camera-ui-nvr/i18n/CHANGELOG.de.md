@@ -1,3 +1,7 @@
+## [0.25.38]
+
+- Nach dem Einschalten des Rechners steht der Recorder auf einer Festplatte nicht mehr minutenlang still. Er liest zuerst seine Datenbank in einem Zug in den Speicher, und die Arbeit am Archiv wartet darauf. Auf unserem eigenen Recorder wurde in den ersten Minuten nach einem Neustart des Rechners nichts aufgenommen.
+
 ## [0.25.37]
 
 - Der Rekorder kann das eine Bild senden, das eine Karte des Archivs zuerst zeigt, ohne die anderen zu lesen. Die Oberfläche nutzt das in einer ihrer nächsten Versionen.

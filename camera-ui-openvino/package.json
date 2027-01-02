@@ -1,7 +1,7 @@
 {
   "displayName": "OpenVino",
   "name": "@vionvision/camera-ui-openvino",
-  "version": "1.7.11",
+  "version": "1.8.0",
   "description": "Детектор OpenVINO для VION, оптимизированный для оборудования Intel. Распознавание объектов, обнаружение и узнавание лиц, чтение номеров (OCR) и семантические эмбеддинги CLIP.",
   "author": "VION (https://vionvision.tech)",
   "main": "./bundle/dist/main.py",
@@ -56,7 +56,8 @@
     "detection",
     "vion-module-openvino",
     "vion-module-onnx",
-    "vion-pose"
+    "vion-pose",
+    "vion-actions"
   ],
   "license": "MIT",
   "repository": {

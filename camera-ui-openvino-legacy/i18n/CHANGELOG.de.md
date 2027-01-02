@@ -1,3 +1,7 @@
+## [1.8.0]
+
+- Erkennt, was Personen tun: Schlägerei, Klettern, Rauchen, Essen oder Trinken, Winken. Einschalten unter Plugins → Module, nötig ist VION ab 2.6.89. Das Modell (195 MB, für OpenVINO 98 MB) wird mit der ersten Person geladen, die eine solche Kamera sieht; sind diese Module aus, wird nichts geladen. Auf einem Prozessor dauert ein Blick etwa 0,4 s, das Modell belegt 400–500 MB Arbeitsspeicher.
+
 ## [1.5.11]
 
 - Zwei neue Objektmodelle zur Auswahl: d-fine-n-640 und d-fine-s-640. An den Kameras unseres eigenen Rekorders sah d-fine-n-640 eine Person in 92 % der Bilder mit einer, yolo-v9-c-320 in 67 % und yolo-v9-s-320 in 50 %. Das Datum im Bild hält es fast nie für ein Fahrzeug; beide bisherigen taten das in fast jedem Bild. Es kann öfter jemanden melden, der nicht da ist: Dann die Konfidenz der Kamera erhöhen. Das Standardmodell bleibt gleich. Das neue wählt man bei der Kamera: Plugins → Erkennung → Objekt → Sensor-Einstellungen → Modell.

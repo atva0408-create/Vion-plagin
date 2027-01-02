@@ -1,7 +1,7 @@
 {
   "displayName": "ONNX",
   "name": "@vionvision/camera-ui-onnx",
-  "version": "1.7.14",
+  "version": "1.8.0",
   "description": "Детектор ONNX Runtime для VION. Распознавание объектов, обнаружение и узнавание лиц, чтение номеров (OCR) и семантические эмбеддинги CLIP.",
   "author": "VION (https://vionvision.tech)",
   "main": "./bundle/dist/main.py",
@@ -55,7 +55,8 @@
     "onnx",
     "detection",
     "vion-module-onnx",
-    "vion-pose"
+    "vion-pose",
+    "vion-actions"
   ],
   "license": "MIT",
   "repository": {

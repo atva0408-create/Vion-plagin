@@ -148,6 +148,7 @@ def plugin(request: pytest.FixtureRequest) -> Any:
         "person_embedders",
         "segmenters",
         "pose_estimators",
+        "action_recognizers",
         "attribute_backends",
     ]:
         setattr(instance, key, {})

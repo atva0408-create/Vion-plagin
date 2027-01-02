@@ -1,3 +1,7 @@
+## [0.25.38]
+
+- After the machine was switched on, the recorder no longer stands still for minutes on a hard disk. It reads its database into memory in one go first, and the work on the archive waits for that. On our own recorder nothing was recorded for the first minutes after a restart of the machine.
+
 ## [0.25.37]
 
 - The recorder can send the one picture a card of the archive shows first, without reading the others. The interface makes use of it in one of its next versions.

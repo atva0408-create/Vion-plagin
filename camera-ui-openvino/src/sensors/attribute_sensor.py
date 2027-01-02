@@ -8,6 +8,10 @@ With «Поза людей» on (the setting ``pose``) every person crop also ge
 label "поза: стоит" / "поза: сидит" / "поза: лежит". It lives here, not in a sensor of its own: the server takes one
 classifier sensor of a plugin on a camera.
 
+What a person does (actions.py) is answered here as well, for the cameras the server has an action on for: it sends
+pictures of the person over two seconds in one frame (``frame["clip"]``) and reads the probabilities of the actions
+from the answer (``actions``). The sensor says what pictures it takes in ``modelSpec["clip"]``.
+
 Kept identical in camera-ui-onnx and camera-ui-openvino (only the plugin type differs).
 """
 
@@ -25,6 +29,7 @@ from camera_ui_sdk import (
     VideoFrameData,
 )
 
+from actions import ACTION_MODEL, clip_spec
 from pose import POSE_MODEL
 from trained import trained_models, yes_probability
 
@@ -104,7 +109,19 @@ class ViONAttributeSensor(ClassifierDetectorSensor[dict[str, Any]]):
             # the server shows the pose model loaded, waiting for the first person, or failed with why
             estimator = self._plugin.pose_estimators.get(POSE_MODEL)
             spec.update(self._plugin.load_state(model_runtime((estimator, "pose")), POSE_MODEL))
+        self._tell_actions(spec)
         return spec  # type: ignore[return-value]
+
+    def _tell_actions(self, spec: dict[str, Any]) -> None:
+        """The pictures the action model takes, and the model: loaded, waiting for the first person, or failed with why.
+        Beside what the posture says of its own model."""
+        clip = clip_spec()
+        runtime = model_runtime((self._plugin.action_recognizers.get(ACTION_MODEL), "actions"))
+        if runtime.get("models"):
+            spec.update({**runtime, "models": [*spec.get("models", []), *runtime["models"]]})
+        else:
+            clip.update(self._plugin.load_state({}, ACTION_MODEL))
+        spec["clip"] = clip
 
     def refresh(self) -> None:
         """Called by the plugin when the manifest changed: new classes of objects to classify."""
@@ -116,6 +133,9 @@ class ViONAttributeSensor(ClassifierDetectorSensor[dict[str, Any]]):
         pose = self._pose_on()
         results: list[ClassifierResult] = []
         for frame in frames:
+            if cast(dict[str, Any], frame).get("clip"):
+                results.append(await self._acts(frame))
+                continue
             label = frame.get("label")
             # a store detector names its class as its model does («Bicycle»), the question keeps it lowercase
             wanted = [e for e in entries if str(e["label"]).lower() == label.lower()] if label else []
@@ -147,6 +167,25 @@ class ViONAttributeSensor(ClassifierDetectorSensor[dict[str, Any]]):
                     )
             results.append({"detected": bool(detections), "detections": detections})
         return results
+
+    async def _acts(self, frame: VideoFrameData) -> ClassifierResult:
+        """The probabilities of the actions of a person (`actions`); without them while the model loads."""
+        answer: dict[str, Any] = {"detected": False, "detections": []}
+        recognizer = self._plugin.action_recognizers.get(ACTION_MODEL)
+        if recognizer is None or not recognizer.initialized:
+            self._plugin.prepare_action_recognizer()
+            return cast(ClassifierResult, answer)
+        try:
+            actions = await recognizer.recognize(cast(dict[str, Any], frame))
+        except Exception as error:
+            if ACTION_MODEL not in self._failed:
+                self._failed.add(ACTION_MODEL)
+                self._logger.error(f"Действия не определились: {error}")
+            self._plugin.actions_failed(error)
+            return cast(ClassifierResult, answer)
+        if actions is not None:
+            answer["actions"] = actions
+        return cast(ClassifierResult, answer)
 
     async def _posture(self, rgb: Any, cut: bool = False) -> ClassifierDetection | None:
         """«поза: стоит/сидит/лежит» of one person crop; None while the model loads or when too little is seen."""

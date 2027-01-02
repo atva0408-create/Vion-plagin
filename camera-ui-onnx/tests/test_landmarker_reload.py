@@ -88,6 +88,7 @@ def load_plugin(name: str) -> Any:
         "person_embedders",
         "segmenters",
         "pose_estimators",
+        "action_recognizers",
         "attribute_backends",
         "_sensors",
         "_failed_models",

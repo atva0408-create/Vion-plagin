@@ -222,6 +222,14 @@ def test_the_object_sensor_adds_the_boxes_of_the_modules_of_its_camera(
     assert alone["detected"] is True
 
 
+def no_models() -> Any:
+    """What the attribute sensor asks its plugin of: nothing loaded, the action model waits for the first person."""
+    return types.SimpleNamespace(
+        action_recognizers={},
+        load_state=lambda runtime, *names: {**runtime, "loadModel": names[0], "loadState": "pending"},
+    )
+
+
 def test_the_attribute_sensor_runs_the_classifiers_of_its_camera(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -249,7 +257,7 @@ def test_the_attribute_sensor_runs_the_classifiers_of_its_camera(
 
     def sensor_for(camera_id: str) -> Any:
         sensor = attribute_sensor.ViONAttributeSensor(
-            None, types.SimpleNamespace(id=camera_id), types.SimpleNamespace(log=print, error=print)
+            no_models(), types.SimpleNamespace(id=camera_id), types.SimpleNamespace(log=print, error=print)
         )
 
         async def classify(entry: dict[str, Any], rgb: Any) -> float:
@@ -294,7 +302,7 @@ def test_a_question_of_a_class_a_module_adds_runs_on_its_boxes_in_any_case(
     trained_module.trained_models.dir = str(tmp_path)
     fresh(trained_module.trained_models)
     sensor = attribute_sensor.ViONAttributeSensor(
-        None, types.SimpleNamespace(id="cam-1"), types.SimpleNamespace(log=print, error=print)
+        no_models(), types.SimpleNamespace(id="cam-1"), types.SimpleNamespace(log=print, error=print)
     )
     asked: list[str] = []
 
@@ -318,7 +326,7 @@ def test_the_attribute_sensor_tells_the_posture_of_people_when_asked(
     monkeypatch.syspath_prepend(str(SDK))
     monkeypatch.syspath_prepend(str(ROOT / "packages" / "camera_ui_ml"))
     fresh_ml(monkeypatch)
-    for name in ("trained", "pose", "sensors.attribute_sensor"):
+    for name in ("trained", "pose", "actions", "sensors.attribute_sensor"):
         sys.modules.pop(name, None)
     attribute_sensor = importlib.import_module("sensors.attribute_sensor")
     trained_module = sys.modules["trained"]
@@ -349,6 +357,7 @@ def test_the_attribute_sensor_tells_the_posture_of_people_when_asked(
     dropped: list[str] = []
     plugin = types.SimpleNamespace(
         pose_estimators={},
+        action_recognizers={},
         prepare_pose_estimator=lambda: prepared.append("pose"),
         # as ONNXPlugin.pose_failed: the model goes
         pose_failed=lambda error: (dropped.append(str(error)), plugin.pose_estimators.clear()),
@@ -455,7 +464,7 @@ def test_turning_the_pose_on_tells_the_server_and_loads_the_model(monkeypatch: p
     monkeypatch.syspath_prepend(str(SDK))
     monkeypatch.syspath_prepend(str(ROOT / "packages" / "camera_ui_ml"))
     fresh_ml(monkeypatch)
-    for name in ("trained", "pose", "sensors.attribute_sensor"):
+    for name in ("trained", "pose", "actions", "sensors.attribute_sensor"):
         sys.modules.pop(name, None)
     attribute_sensor = importlib.import_module("sensors.attribute_sensor")
     prepared: list[str] = []
