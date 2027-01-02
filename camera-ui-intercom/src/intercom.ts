@@ -21,7 +21,7 @@ import { ownerText, ownerTexts, summarizeVisit } from './agent/summary.js';
 import { agentTexts } from './agent/texts.js';
 import { ALL_USERS, newCall, step } from './call.js';
 import { CodeGuard, codeUsable, findCode, hashSecret, newCode, secretMatches, tokenHash, tokenMatches } from './codes.js';
-import { STRONG_FACE_SCORE, faceIdentifications, knownPerson, plateIdentifications } from './identify.js';
+import { STRONG_FACE_SCORE, faceIdentifications, knownPerson, normalizePlate, plateIdentifications } from './identify.js';
 import { checkCodeRequest, checkInstruction, checkPanel, checkPerson } from './inputs.js';
 import { activeInstructions, matchInstruction } from './instructions.js';
 import { currentMode, expiredMode } from './modes.js';
@@ -29,6 +29,27 @@ import { route } from './route.js';
 import { mayOpen } from './rules.js';
 import { checkSettings, withDefaults } from './settings.js';
 import { instructionOver } from './schedule.js';
+import { gateInput, panelView, setupView } from './setup.js';
+import {
+  CAR_GONE_MS,
+  CLOSE_GRACE_MS,
+  canClose,
+  canStop,
+  carCame,
+  carSeen,
+  didNotClose,
+  doorsForCar,
+  isGate,
+  kindOf,
+  leftOpen,
+  mayGoClose,
+  mayGoOpen,
+  mayGoStop,
+  openNow,
+  positionOf,
+  report,
+  travelMs,
+} from './passage.js';
 import { MODES } from './types.js';
 
 import type { Notification } from '@camera.ui/sdk';
@@ -40,10 +61,11 @@ import type { Call, CallEvent, StepContext, StepResult } from './call.js';
 import type { FaceSighting, PlateSighting } from './identify.js';
 import type { PanelWorld } from './inputs.js';
 import type { CurrentMode } from './modes.js';
+import type { Car, DoorFacts, DoorMemory, DoorReason, Go } from './passage.js';
 import type { Route } from './route.js';
 import type { IntercomSettings } from './settings.js';
-import type { VisitPage, VisitQuery, Store } from './store.js';
-import type { GuestCode, Identification, Instruction, ModeId, ModeState, Outcome, Panel, PanelDoor, Person, Visit, VisitRecording } from './types.js';
+import type { DoorLogQuery, VisitPage, VisitQuery, Store } from './store.js';
+import type { DoorLogEntry, GuestCode, Identification, Instruction, ModeId, ModeState, Outcome, Panel, PanelDoor, Person, Visit, VisitRecording } from './types.js';
 
 export { ALL_USERS };
 /** Ringing with no agent to take over ends as missed after this. */
@@ -72,8 +94,10 @@ const SILENCE_MS = 10 * 60_000;
 /** A visitor gone from the picture this long when the agent would answer: "rang and ran". */
 const NOBODY_SEEN_MS = 5_000;
 const MAX_SNAPSHOTS = 6;
-/** A plate that opened a gate does not open it again within this. */
-const PLATE_AGAIN_MS = 2 * 60_000;
+/** Someone or a moving car in the picture this long before a gate is told to close: the person is asked once more. */
+const IN_VIEW_MS = 10_000;
+/** A door found shut ends its openings of this time back: a longer one was lost with a restart. */
+const OPENING_MAX_MS = 24 * 60 * 60_000;
 /** A presence visit is not made again for the same panel within this. */
 const PRESENCE_AGAIN_MS = 5 * 60_000;
 /** a code typed at the keypad with no call: its visit waits this long for more tries, ringing nobody */
@@ -84,6 +108,17 @@ const INSTRUCTIONS_KEPT_MS = 30 * 24 * 60 * 60_000;
 export interface DoorResult {
   result: 'confirmed' | 'sent' | 'failed';
   error?: string;
+  /** nothing was sent: the door is so already ('confirmed'), or why it may not move now ('failed') */
+  reason?: 'already' | DoorReason;
+}
+
+/** A plate the camera read, with what is known of its car (a server up to 2.6.89 says it of the vehicles together). */
+export interface PlateSeen {
+  plate: string;
+  score: number;
+  /** false: the car stands still */
+  moving?: boolean;
+  zones?: string[];
 }
 
 /** What the intercom needs of one panel's camera, sensors and engine. */
@@ -95,6 +130,14 @@ export interface PanelPort {
   sound(): ConversationIO;
   /** opens the door and waits for the door to confirm (its contact, or the lock's state) */
   open(door: PanelDoor): Promise<DoorResult>;
+  /** sends "close" to a gate that takes it; does not wait for the gate */
+  close?(door: PanelDoor): Promise<DoorResult>;
+  /** the pulse that stops a gate with one button */
+  stop?(door: PanelDoor): Promise<DoorResult>;
+  /** what the door's contact or control says of it now */
+  door?(door: PanelDoor): DoorFacts;
+  /** the camera saw a person or a moving car within the time */
+  inView?(withinMs: number): boolean;
   /** the call was answered in VION: the panel's own monitors stop ringing */
   answered?(): Promise<void>;
   /** the call ended in VION */
@@ -287,7 +330,9 @@ export class Intercom {
   private seen = new Map<string, { faces: FaceSighting[]; plates: PlateSighting[] }>();
   private nobodyAt = new Map<string, number[]>();
   private silencedUntil = new Map<string, number>();
-  private plateOpened = new Map<string, number>();
+  /** cars read at the panels, by panel and plate */
+  private cars = new Map<string, Car & { visit?: Visit }>();
+  private doorMemory = new Map<string, DoorMemory>();
   private presentSince = new Map<string, number>();
   private presenceVisitAt = new Map<string, number>();
   private simulations = new Map<string, Simulation>();
@@ -364,7 +409,7 @@ export class Intercom {
         cameraId: panel.cameraId,
         enabled: panel.enabled,
         doorbellSensorIds: panel.doorbellSensorIds,
-        doors: panel.doors.map((door) => ({ id: door.id, name: door.name, floorplanConnectionId: door.floorplanConnectionId })),
+        doors: panel.doors.map((door) => this.doorState(panel, door)),
         canOpen: canOpen(actor, panel),
         speakProblem: this.host.port(panel)?.speakProblem(),
         model: panel.driver?.profileId,
@@ -374,6 +419,29 @@ export class Intercom {
       instructions: activeInstructions(this.store.instructions(), '', this.now(), this.timeZone()).length,
       agent: { enabled: settings.agent.enabled },
       isAdmin: isAdmin(actor),
+      // an interface newer than the plugin shows only what the plugin can do
+      features: { gates: true, passes: true, journal: true },
+    };
+  }
+
+  /** A door as the interface shows it. Whether it is open is said only when a contact, a control or VION's own command tells. */
+  private doorState(panel: Panel, door: PanelDoor): Record<string, unknown> {
+    const now = this.now();
+    const memory = this.doorMemory.get(this.doorKey(panel, door));
+    const facts = this.doorFacts(panel, door);
+    const position = positionOf(door, facts, memory, now);
+    const moving = position === 'opening' || position === 'closing';
+    return {
+      id: door.id,
+      name: door.name,
+      floorplanConnectionId: door.floorplanConnectionId,
+      kind: kindOf(door),
+      position,
+      openSince: position !== 'closed' && openNow(facts) ? memory?.openSince : undefined,
+      movingUntil: moving && memory?.command ? memory.command.at + travelMs(door) : undefined,
+      obstructed: facts.obstructed,
+      canClose: canClose(door),
+      canStop: canStop(door),
     };
   }
 
@@ -453,19 +521,33 @@ export class Intercom {
 
   // ---- what the cameras see ----
 
-  /** Faces and plates the panel camera saw: they make the identification of the visit now or of the next press. */
-  sighting(cameraId: string, faces: { name: string; score: number }[], plates: { plate: string; score: number }[]): void {
+  /**
+   * Faces and plates the panel camera saw: they make the identification of the visit now or of the next press. A car
+   * that only stands in the picture says nothing of who came: its owner is at home, and a stranger beside it is not them.
+   */
+  sighting(cameraId: string, faces: { name: string; score: number }[], plates: PlateSeen[]): void {
     const now = this.now();
     for (const panel of this.store.panels().filter((p) => p.cameraId === cameraId && p.enabled)) {
+      const came = plates
+        .filter((seen) => {
+          const plate = normalizePlate(seen.plate);
+          const key = `${panel.id}:${plate}`;
+          const car = carSeen(this.cars.get(key), { plate, at: now, moving: seen.moving, zones: seen.zones }, panel.plateZone);
+          this.cars.set(key, car);
+          return car.moved;
+        })
+        .map(({ plate, score }) => ({ plate, score, at: now }));
       const recent = this.seen.get(panel.id) ?? { faces: [], plates: [] };
       recent.faces = [...recent.faces.filter((s) => now - s.at < SEEN_BEFORE_MS), ...faces.map((f) => ({ ...f, at: now }))];
-      recent.plates = [...recent.plates.filter((s) => now - s.at < SEEN_BEFORE_MS), ...plates.map((p) => ({ ...p, at: now }))];
+      recent.plates = [...recent.plates.filter((s) => now - s.at < SEEN_BEFORE_MS), ...came];
       this.seen.set(panel.id, recent);
       const live = this.live.get(panel.id);
       if (live) {
         live.faces.push(...faces.map((f) => ({ ...f, at: now })));
-        live.plates.push(...plates.map((p) => ({ ...p, at: now })));
-      } else if (plates.length && panel.openByPlate) void this.openByPlate(panel, recent.plates);
+        live.plates.push(...came);
+      }
+      // a courier at the wicket does not keep the owner's car waiting at the gate
+      if (came.length && (panel.openByPlate || panel.unknownCars)) void this.carsAtGate(panel, recent.plates);
     }
   }
 
@@ -1175,15 +1257,130 @@ export class Intercom {
 
   // ---- doors ----
 
-  /** "Open" pressed by a person (the call card, the panel card, the assistant). */
-  async openDoorAs(actor: Actor, panelId: string, doorId: string): Promise<DoorResult> {
+  private doorKey(panel: Panel, door: PanelDoor): string {
+    return `${panel.id}:${door.id}`;
+  }
+
+  private memoryOf(panel: Panel, door: PanelDoor): DoorMemory {
+    const key = this.doorKey(panel, door);
+    const memory = this.doorMemory.get(key) ?? {};
+    this.doorMemory.set(key, memory);
+    return memory;
+  }
+
+  private doorFacts(panel: Panel, door: PanelDoor): DoorFacts {
+    return this.host.port(panel)?.door?.(door) ?? {};
+  }
+
+  private doorFor(actor: Actor, panelId: string, doorId: string): { panel: Panel; door: PanelDoor } {
     const panel = this.store.panel(panelId);
     if (!panel || !seesPanel(actor, panel)) throw new IntercomError('not_found', 'no such panel');
     const door = panel.doors.find((d) => d.id === doorId || d.name.toLowerCase() === doorId.toLowerCase());
     if (!door) throw new IntercomError('not_found', 'no such door');
     if (!canOpen(actor, panel)) throw new IntercomError('forbidden', `you may not open the doors of ${panel.name}`);
     this.remember(actor);
+    return { panel, door };
+  }
+
+  /** "Open" pressed by a person (the call card, the panel card, the assistant). */
+  async openDoorAs(actor: Actor, panelId: string, doorId: string): Promise<DoorResult> {
+    const { panel, door } = this.doorFor(actor, panelId, doorId);
     return this.openDoor(panel, door, actor.userId, this.live.get(panel.id));
+  }
+
+  /**
+   * "Close" pressed by a person: only people close, who see the picture. With someone or a moving car in it the command
+   * goes only when they say so once more (`force`). It answers when the command is out: a gate takes its time, and its
+   * contact tells later whether it shut.
+   */
+  async closeDoorAs(actor: Actor, panelId: string, doorId: string, force = false): Promise<DoorResult> {
+    const { panel, door } = this.doorFor(actor, panelId, doorId);
+    if (!canClose(door)) throw new IntercomError('invalid', `${door.name} closes by itself: VION has no command to close it`);
+    const memory = this.memoryOf(panel, door);
+    const facts = this.doorFacts(panel, door);
+    const go = mayGoClose(door, positionOf(door, facts, memory, this.now()), facts);
+    if (!go.go) return this.notSent(panel, door, actor.userId, go);
+    const port = this.host.port(panel);
+    if (!force && port?.inView?.(IN_VIEW_MS)) return this.notSent(panel, door, actor.userId, { go: false, reason: 'in_view' });
+    memory.notClosedTold = false;
+    const { outcome, logId } = await this.command(panel, door, 'close', actor.userId, (d) => port?.close?.(d));
+    if (outcome.result !== 'failed') {
+      this.timerFree(travelMs(door) + CLOSE_GRACE_MS + 100, () => {
+        this.doorChanged(panel.id, door.id);
+        if (!didNotClose(door, memory, this.now())) return;
+        memory.notClosedTold = true;
+        this.store.patchDoorLog(logId, { result: 'failed', error: 'the contact says it is not shut' });
+        void this.notify({
+          title: ownerText(this.language(), 'notClosedTitle', { panel: panel.name, door: door.name }),
+          severity: Severity.Warn,
+          tag: `intercom-door:${panel.id}:${door.id}`,
+          deepLink: '/intercom',
+          data: { panelId: panel.id, doorId: door.id },
+        });
+      });
+      const t = ownerTexts(this.language());
+      const name = this.userName(actor.userId);
+      await this.notify({
+        title: ownerText(this.language(), 'closingTitle', { panel: panel.name, door: door.name }),
+        body: name ? t.how.userClosed.replace('{user}', name) : undefined,
+        silent: true,
+        tag: `intercom-door:${panel.id}:${door.id}`,
+        deepLink: '/intercom',
+        data: { panelId: panel.id, doorId: door.id, result: outcome.result },
+      });
+    }
+    this.host.log(`${panel.name}: ${door.name} told to close: ${outcome.result} (${actor.userId})${outcome.error ? `: ${outcome.error}` : ''}`);
+    return outcome;
+  }
+
+  /** "Stop" pressed by a person while a gate with one button moves. */
+  async stopDoorAs(actor: Actor, panelId: string, doorId: string): Promise<DoorResult> {
+    const { panel, door } = this.doorFor(actor, panelId, doorId);
+    if (!canStop(door)) throw new IntercomError('invalid', `VION has no command to stop ${door.name}`);
+    const go = mayGoStop(positionOf(door, this.doorFacts(panel, door), this.memoryOf(panel, door), this.now()));
+    if (!go.go) return this.notSent(panel, door, actor.userId, go);
+    const port = this.host.port(panel);
+    return (await this.command(panel, door, 'stop', actor.userId, (d) => port?.stop?.(d))).outcome;
+  }
+
+  /** The command is remembered before it goes: a second press meanwhile knows that the gate already moves. */
+  private async command(
+    panel: Panel,
+    door: PanelDoor,
+    kind: 'open' | 'close' | 'stop',
+    by: string,
+    send: (door: PanelDoor) => Promise<DoorResult> | undefined,
+    more: Partial<DoorLogEntry> = {},
+  ): Promise<{ outcome: DoorResult; logId: number }> {
+    const memory = this.memoryOf(panel, door);
+    const before = memory.command;
+    const own: NonNullable<DoorMemory['command']> = { kind, at: this.now() };
+    memory.command = own;
+    let outcome: DoorResult;
+    try {
+      outcome = (await send(door)) ?? { result: 'failed', error: 'the panel is not available' };
+    } catch (error) {
+      outcome = { result: 'failed', error: (error as Error).message };
+    }
+    if (outcome.result === 'failed' && memory.command === own) memory.command = before;
+    const logId = this.store.logDoor({
+      at: this.now(),
+      panelId: panel.id,
+      doorId: door.id,
+      ...(kind === 'open' ? {} : { action: kind }),
+      by,
+      result: outcome.result,
+      error: outcome.error,
+      ...more,
+    });
+    own.logId = logId;
+    return { outcome, logId };
+  }
+
+  private notSent(panel: Panel, door: PanelDoor, by: string, go: Exclude<Go, { go: true }>): DoorResult {
+    if (go.already) return { result: 'confirmed', reason: 'already' };
+    this.host.log(`${panel.name}: ${door.name}: nothing sent (${by}): ${go.reason}`);
+    return { result: 'failed', reason: go.reason, error: ownerTexts(this.language()).how[go.reason] };
   }
 
   /** The plugin's own lock of a panel door was set to "unlocked" (an automation, HomeKit, the floor plan). */
@@ -1199,32 +1396,32 @@ export class Intercom {
    * opening reaches here only after `mayOpen` said yes; a code that opened counts one use.
    */
   private async openDoor(panel: Panel, door: PanelDoor, by: string, live?: Live, identification?: Identification): Promise<DoorResult> {
+    const kind = by.startsWith('rule:') ? 'rule' : by.startsWith('code:') ? 'code' : by.startsWith('instruction:') ? 'instruction' : 'user';
+    const person = kind === 'user' && by !== 'sensor';
+    const go = mayGoOpen(door, positionOf(door, this.doorFacts(panel, door), this.memoryOf(panel, door), this.now()), person);
     const port = this.host.port(panel);
-    let outcome: DoorResult;
-    try {
-      outcome = port ? await port.open(door) : { result: 'failed', error: 'the panel is not available' };
-    } catch (error) {
-      outcome = { result: 'failed', error: (error as Error).message };
-    }
+    const outcome = go.go
+      ? (await this.command(panel, door, 'open', by, (d) => port?.open(d), { visitId: live?.visit.id, identification })).outcome
+      : this.notSent(panel, door, by, go);
     const now = this.now();
-    this.store.logDoor({ at: now, panelId: panel.id, doorId: door.id, visitId: live?.visit.id, by, identification, result: outcome.result, error: outcome.error });
     if (by.startsWith('code:') && outcome.result !== 'failed') {
       const code = this.store.code(by.slice(5));
       if (code) this.store.saveCode({ ...code, uses: code.uses + 1 });
     }
     const t = ownerTexts(this.language());
-    const kind = by.startsWith('rule:') ? 'rule' : by.startsWith('code:') ? 'code' : by.startsWith('instruction:') ? 'instruction' : 'user';
     if (live) {
       live.visit.actions.push({ at: now, kind: 'open', detail: door.name, result: outcome.result, by });
       if (outcome.result !== 'failed' && live.call.state !== 'ended') live.visit.outcome = 'opened';
       this.store.saveVisit(live.visit);
     }
+    // the person who pressed is told by the interface; a rule that could not open is told to the household
+    if (!go.go && (go.already || person)) return outcome;
     const who = (live && this.who(live)) ?? (identification?.personId ? this.store.person(identification.personId)?.name : undefined) ?? '';
     const name = kind === 'user' ? this.userName(by) : undefined;
     const how = by === 'sensor' ? '' : kind === 'user' ? (name ? t.how.user.replace('{user}', name) : t.how.someone) : t.how[kind];
     await this.notify({
-      title: ownerText(this.language(), 'openedTitle', { panel: panel.name, door: door.name }),
-      body: [who, how, t.how[outcome.result]].filter(Boolean).join(', '),
+      title: ownerText(this.language(), outcome.result === 'failed' && !go.go ? 'notOpenedTitle' : 'openedTitle', { panel: panel.name, door: door.name }),
+      body: [who, how, outcome.reason && outcome.reason !== 'already' ? t.how[outcome.reason] : t.how[outcome.result]].filter(Boolean).join(', '),
       severity: outcome.result === 'failed' ? Severity.Warn : Severity.Info,
       silent: kind !== 'instruction' && outcome.result !== 'failed',
       tag: `intercom-door:${panel.id}:${door.id}`,
@@ -1235,41 +1432,148 @@ export class Intercom {
     return outcome;
   }
 
-  /** A gate whose camera read a plate of the directory, with access now: it opens without a ring (ТЗ 8.3). */
-  private async openByPlate(panel: Panel, plates: PlateSighting[]): Promise<void> {
+  /** A contact or a gate control changed: the doors it tells of. */
+  doorChanged(panelId: string, doorId: string): void {
+    const panel = this.store.panel(panelId);
+    const door = panel?.doors.find((d) => d.id === doorId);
+    if (!panel?.enabled || !door) return;
+    const now = this.now();
+    const memory = this.memoryOf(panel, door);
+    const command = memory.command;
+    const happened = report(door, openNow(this.doorFacts(panel, door)), memory, now);
+    if (happened === 'closed') this.store.closeDoorLog(panel.id, door.id, now, now - OPENING_MAX_MS);
+    // the gate did what it was told: the journal says so, though the answer to the command was long gone
+    if (command?.logId && ((happened === 'closed' && command.kind === 'close') || (happened === 'opened' && command.kind === 'open'))) {
+      this.store.patchDoorLog(command.logId, { result: 'confirmed' });
+    }
+    if (happened !== 'opened_outside') return;
+    this.store.logDoor({ at: now, panelId: panel.id, doorId: door.id, visitId: this.live.get(panel.id)?.visit.id, by: 'outside', result: 'confirmed' });
+    // everyone is out: nobody should have opened it; at night a wicket is opened from inside, a gate rarely is
+    const mode = this.currentMode().mode;
+    if (mode !== 'away' && !(mode === 'night' && isGate(door))) return;
+    void this.notify({
+      title: ownerText(this.language(), 'openedOutsideTitle', { panel: panel.name, door: door.name }),
+      body: ownerTexts(this.language()).how.outside,
+      severity: Severity.Warn,
+      tag: `intercom-door:${panel.id}:${door.id}`,
+      deepLink: '/intercom',
+      data: { panelId: panel.id, doorId: door.id },
+    });
+  }
+
+  /** What no report tells: a door that stays open, a change missed while the sensor was away. */
+  private lookAtDoors(now: number): void {
+    for (const panel of this.store.panels().filter((p) => p.enabled)) {
+      for (const door of panel.doors) {
+        this.doorChanged(panel.id, door.id);
+        const memory = this.memoryOf(panel, door);
+        if (!leftOpen(door, memory, now)) continue;
+        memory.leftOpenTold = true;
+        void this.notify({
+          title: ownerText(this.language(), 'leftOpenTitle', {
+            panel: panel.name,
+            door: door.name,
+            minutes: String(Math.round((now - (memory.openSince ?? now)) / 60_000)),
+          }),
+          severity: Severity.Warn,
+          tag: `intercom-door-open:${panel.id}:${door.id}`,
+          deepLink: '/intercom',
+          data: { panelId: panel.id, doorId: door.id },
+        });
+      }
+    }
+    for (const [key, car] of this.cars) if (now - car.last >= CAR_GONE_MS) this.cars.delete(key);
+  }
+
+  /**
+   * Cars whose plates the camera of a gate read (ТЗ 8.3). A car that came opens the gate once, without a ring: of a person
+   * of the directory with access now, of a guest pass, of an instruction that expects its plate. A car nobody expects is
+   * told to the household when the owner asked for it.
+   */
+  private async carsAtGate(panel: Panel, plates: PlateSighting[]): Promise<void> {
     const now = this.now();
     const people = this.store.people();
-    const ids = plateIdentifications(plates, people).filter((id) => id.strength === 'strong' && id.personId);
-    for (const id of ids) {
-      if (now - (this.plateOpened.get(id.value) ?? 0) < PLATE_AGAIN_MS) continue;
+    for (const id of plateIdentifications(plates, people).filter((found) => found.strength === 'strong')) {
+      const key = `${panel.id}:${id.value}`;
+      const car = this.cars.get(key);
+      if (!car || !carCame(car, now)) continue;
       const active = activeInstructions(this.store.instructions(), panel.id, now, this.timeZone());
-      const door = panel.doors.find((d) => mayOpen({ doorId: d.id, now, timeZone: this.timeZone(), identifications: [id], people, active, codes: [], heard: {} }).ok);
-      if (!door) continue;
-      this.plateOpened.set(id.value, now);
+      const matched = matchInstruction(active, [id], {});
+      // what a visitor says (or «anyone») opens nothing here: nobody spoke
+      const candidates = [matched.best, ...matched.ambiguous].filter((c) => c && (c.by === 'plate' || c.by === 'person'));
+      const codes = this.panelCodes(panel);
+      let opened: { door: PanelDoor; by: string } | undefined;
+      for (const door of panel.openByPlate ? doorsForCar(panel.doors) : []) {
+        const question = { doorId: door.id, now, timeZone: this.timeZone(), identifications: [id], people, active, codes, heard: {} };
+        const yes = (candidates.length ? candidates : [undefined]).map((candidate) => mayOpen({ ...question, candidate })).find((decision) => decision.ok);
+        if (!yes?.ok) continue;
+        opened = { door, by: yes.by };
+        break;
+      }
       const person = people.find((p) => p.id === id.personId);
-      const visit: Visit = {
-        id: randomUUID(),
-        panelId: panel.id,
-        startedAt: now,
-        endedAt: now,
-        trigger: 'plate',
-        presses: 0,
-        outcome: 'opened',
-        who: { identification: [id], personId: person?.id, name: person?.name },
-        title: ownerText(this.language(), 'plateTitle', { panel: panel.name, who: `${id.value}${person ? ` (${person.name})` : ''}` }),
-        transcript: [],
-        actions: [],
-        flags: [],
-        nvrEventIds: [],
-        snapshots: [],
-        seenBy: [],
-      };
+      if (!opened) {
+        // told once an arrival; whatever it is, it is not tried again until it comes anew
+        car.done = true;
+        if (panel.unknownCars) await this.unknownCar(panel, id, person);
+        continue;
+      }
+      car.triedAt = now;
+      const pass = opened.by.startsWith('code:') ? codes.find((c) => c.id === opened.by.slice(5))?.label : undefined;
+      const expected = opened.by.startsWith('instruction:') ? this.store.instruction(opened.by.slice(12)) : undefined;
+      const name = person?.name ?? pass ?? expected?.expect.label;
+      const visit = (car.visit ??= this.carVisit(panel, id, person, name, now));
+      const result = await this.openDoor(panel, opened.door, opened.by, undefined, id);
+      visit.actions.push({ at: now, kind: 'open', detail: opened.door.name, result: result.result, by: opened.by });
+      if (result.result !== 'failed') {
+        car.done = true;
+        visit.outcome = 'opened';
+        if (expected) {
+          visit.instructionId = expected.id;
+          if (expected.once && !expected.doneAt) this.store.saveInstruction({ ...expected, doneAt: now });
+        }
+      }
       this.store.saveVisit(visit);
-      const result = await this.openDoor(panel, door, `rule:${id.personId}`, undefined, id);
-      visit.actions.push({ at: now, kind: 'open', detail: door.name, result: result.result, by: `rule:${id.personId}` });
-      this.store.saveVisit(visit);
-      return;
     }
+  }
+
+  /** A car that came to a gate, for the archive: its plate, whose it is, a picture. */
+  private carVisit(panel: Panel, id: Identification, person: Person | undefined, name: string | undefined, now: number): Visit {
+    const visit: Visit = {
+      id: randomUUID(),
+      panelId: panel.id,
+      startedAt: now,
+      endedAt: now,
+      trigger: 'plate',
+      presses: 0,
+      who: { identification: [id], personId: person?.id, name },
+      title: ownerText(this.language(), 'plateTitle', { panel: panel.name, who: `${id.value}${name ? ` (${name})` : ''}` }),
+      transcript: [],
+      actions: [],
+      flags: [],
+      nvrEventIds: [],
+      snapshots: [],
+      seenBy: [],
+    };
+    this.store.saveVisit(visit);
+    void this.host
+      .port(panel)
+      ?.snapshot()
+      .then((jpeg) => (jpeg ? this.keepSnapshot({ visit } as Live, jpeg) : undefined))
+      .catch(() => undefined);
+    return visit;
+  }
+
+  private async unknownCar(panel: Panel, id: Identification, person: Person | undefined): Promise<void> {
+    const who = `${id.value}${person ? ` (${person.name})` : ''}`;
+    const thumbnail = await this.withTimeout(this.host.port(panel)?.snapshot() ?? Promise.resolve(undefined), 2_000).catch(() => undefined);
+    await this.notify({
+      title: ownerText(this.language(), 'carTitle', { panel: panel.name, who }),
+      severity: Severity.Info,
+      thumbnail,
+      tag: `intercom-car:${panel.id}:${id.value}`,
+      deepLink: '/intercom',
+      data: { panelId: panel.id, plate: id.value },
+    });
   }
 
   // ---- the end of a visit ----
@@ -1645,9 +1949,22 @@ export class Intercom {
     return next;
   }
 
-  doorLog(actor: Actor, q: { panelId?: string; from?: number; to?: number; limit?: number }): ReturnType<Store['doorLog']> {
+  /** The openings of the doors, newest first, with the names of who and by what: an id says nothing in a list. */
+  doorLog(actor: Actor, q: DoorLogQuery): (DoorLogEntry & { id: number; panel: string; door: string; who?: string })[] {
     needAdmin(actor);
-    return this.store.doorLog(q);
+    const panels = new Map(this.store.panels().map((panel) => [panel.id, panel]));
+    return this.store.doorLog(q).map((entry) => {
+      const panel = panels.get(entry.panelId);
+      return { ...entry, panel: panel?.name ?? '', door: panel?.doors.find((d) => d.id === entry.doorId)?.name ?? '', who: this.openedBy(entry.by) };
+    });
+  }
+
+  private openedBy(by: string): string | undefined {
+    const [kind, id] = [by.slice(0, by.indexOf(':')), by.slice(by.indexOf(':') + 1)];
+    if (kind === 'rule') return this.store.person(id)?.name;
+    if (kind === 'code') return this.store.code(id)?.label;
+    if (kind === 'instruction') return this.store.instruction(id)?.expect.label;
+    return this.userName(by);
   }
 
   companies(): string[] {
@@ -1763,38 +2080,43 @@ export class Intercom {
 
   // ---- guest codes ----
 
-  guestCodes(actor: Actor): Omit<GuestCode, 'hash' | 'salt'>[] {
+  guestCodes(actor: Actor): (Omit<GuestCode, 'hash' | 'salt'> & { withDigits: boolean })[] {
     const panels = this.store.panels();
     const mayOpenDoor = (doorId: string) => panels.some((p) => p.doors.some((d) => d.id === doorId) && canOpen(actor, p));
     return this.store
       .codes()
       .filter((code) => isAdmin(actor) || code.createdBy === actor.userId || code.doors.some(mayOpenDoor))
-      .map(({ hash: _hash, salt: _salt, ...rest }) => rest);
+      .map(({ hash, salt: _salt, ...rest }) => ({ ...rest, withDigits: Boolean(hash) }));
   }
 
-  async createGuestCode(actor: Actor, input: Record<string, unknown>): Promise<{ code: Omit<GuestCode, 'hash' | 'salt'>; digits: string; text: string }> {
+  async createGuestCode(
+    actor: Actor,
+    input: Record<string, unknown>,
+  ): Promise<{ code: Omit<GuestCode, 'hash' | 'salt'>; digits?: string; text: string; warnings: string[] }> {
     const checked = checkCodeRequest(input ?? {}, this.store.panels(), this.now(), this.timeZone(), (panel) => canOpen(actor, panel));
     if (checked.errors) throw new IntercomError('invalid', checked.errors.join('; '));
     const made = await this.makeCode(actor, checked.value);
     const { hash: _hash, salt: _salt, ...code } = made.code;
-    return { code, digits: made.digits, text: made.text };
+    return { code, ...(checked.value.withDigits ? { digits: made.digits } : {}), text: made.text, warnings: checked.warnings };
   }
 
   private async makeCode(
     actor: Actor,
-    request: { label: string; doors: string[]; from: number; to: number; maxUses: number },
+    request: { label: string; withDigits?: boolean; plates?: string[]; doors: string[]; from: number; to: number; maxUses: number },
     instructionId?: string,
   ): Promise<{ code: GuestCode; digits: string; text: string }> {
+    const withDigits = request.withDigits !== false;
     const usable = this.store.codes().filter((c) => codeUsable(c, this.now()));
     let digits = newCode();
     // a new code is never one that already opens something
     for (let i = 0; i < 20 && (await findCode(usable, digits, this.now())); i++) digits = newCode();
-    const { hash, salt } = hashSecret(digits);
+    const { hash, salt } = withDigits ? hashSecret(digits) : { hash: '', salt: '' };
     const code: GuestCode = {
       id: randomUUID(),
       label: request.label,
       hash,
       salt,
+      ...(request.plates?.length ? { plates: request.plates } : {}),
       doors: request.doors,
       from: request.from,
       to: request.to,
@@ -1812,7 +2134,10 @@ export class Intercom {
       .map((d) => d.name);
     const moment = (ms: number) => `${localTime(ms, this.timeZone()).date.slice(5).split('-').reverse().join('.')} ${formatClock(ms, this.timeZone())}`;
     const spaced = `${digits.slice(0, 3)} ${digits.slice(3)}`;
-    const text = ownerText(this.language(), 'codeText', { doors: names.join(', '), code: spaced, from: moment(request.from), to: moment(request.to) });
+    const words = { doors: names.join(', '), code: spaced, plates: request.plates?.join(', '), from: moment(request.from), to: moment(request.to) };
+    const text = [withDigits ? ownerText(this.language(), 'codeText', words) : '', words.plates ? ownerText(this.language(), 'passText', words) : '']
+      .filter(Boolean)
+      .join(' ');
     return { code, digits, text };
   }
 
@@ -1853,6 +2178,17 @@ export class Intercom {
     this.store.savePanel(panel);
     this.host.panelsChanged();
     return { panel, warnings: checked.warnings, ...(hookPath ? { hookPath } : {}) };
+  }
+
+  /** How the gates are set up and what they can be made of, in names (setup.ts). */
+  gateSetup(actor: Actor): Record<string, unknown> {
+    return setupView(this.panels(actor), this.host.panelWorld());
+  }
+
+  /** A gate set up in names: the same checks as on the page. */
+  setGate(actor: Actor, input: Record<string, unknown>): { panel: Record<string, unknown>; warnings: string[] } {
+    const saved = this.savePanel(actor, gateInput(input, this.panels(actor), this.host.panelWorld()));
+    return { panel: panelView(saved.panel, this.host.panelWorld()), warnings: saved.warnings };
   }
 
   deletePanel(actor: Actor, id: string): void {
@@ -2071,6 +2407,7 @@ export class Intercom {
       this.presentSince.delete(panelId);
       void this.presenceVisit(panel, since);
     }
+    this.lookAtDoors(now);
     if (now - this.lastPurge >= 60 * 60_000) {
       this.lastPurge = now;
       void this.purge(now);

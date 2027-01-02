@@ -4,7 +4,7 @@
  *
  * A door opens for:
  * - a person of the directory known strongly (face, plate, PIN) whose access holds for that door now;
- * - a guest code given for that door (checked usable when it was said);
+ * - a guest pass given for that door: its code (checked usable when it was said) or the plate of its car;
  * - an instruction that names the door, matched strongly (or weakly when the owner agreed to that in its card).
  * It never opens for a blocked person, or while an instruction that matches says "never open".
  */
@@ -57,8 +57,8 @@ export function mayOpen(q: OpenQuestion): OpenDecision {
   }
 
   for (const id of q.identifications) {
-    if (id.kind !== 'code') continue;
-    const code = q.codes.find((c) => c.id === id.value);
+    if (id.kind !== 'code' && !(id.kind === 'plate' && id.strength === 'strong')) continue;
+    const code = q.codes.find((c) => (id.kind === 'code' ? c.id === id.value : c.plates?.includes(id.value) && c.doors.includes(q.doorId)));
     if (code?.doors.includes(q.doorId)) return { ok: true, by: `code:${code.id}`, identification: id, reason: `the guest code "${code.label}"` };
   }
 

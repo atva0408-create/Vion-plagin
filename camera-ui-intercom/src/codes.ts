@@ -56,6 +56,8 @@ export function codeUsable(code: GuestCode, now: number): boolean {
 /** The guest code the digits are, among those usable now; a code that is right but used up or out of its window is not. */
 export async function findCode(codes: GuestCode[], digits: string, now: number): Promise<GuestCode | undefined> {
   if (!/^\d+$/.test(digits)) return undefined;
+  // a pass for a car has no digits
+  codes = codes.filter((code) => code.hash);
   // every code is checked, so the time does not tell which one was close; together, in the thread pool
   const matches = await Promise.all(codes.map((code) => secretMatches(digits, code.hash, code.salt)));
   return codes.find((code, index) => matches[index] && codeUsable(code, now));

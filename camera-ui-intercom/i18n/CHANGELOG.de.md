@@ -1,3 +1,13 @@
+## [0.4.0]
+
+- Tore, Schranken und Garagentore: VION weiß, ob sie offen sind, öffnet, schließt und stoppt sie, wenn der Antrieb es erlaubt. Drei Arten zu schließen: von selbst, mit einem zweiten Relais oder mit derselben Taste. Eine einzige Taste braucht einen Kontakt, sonst könnte VION das Tor auf ein Auto schließen. Tore aus VION Home und anderen Erweiterungen arbeiten als Antrieb, der seine Position selbst meldet
+- Vor dem Schließen schaut VION auf die Kamera: Ist eine Person oder ein fahrendes Auto im Bild, fragt es noch einmal nach. Schließt ein Tor trotz Befehl nicht oder steht es länger offen als erlaubt, kommt eine Benachrichtigung. Die Lichtschranken des Antriebs ersetzt VION nicht
+- Ein Auto aus dem Verzeichnis öffnet das Tor einmal pro Ankunft. Bisher konnte ein im Bild geparktes Auto es immer wieder öffnen, und ein Besucher daneben galt als sein Besitzer. Die Zone, in der Autos vor dem Tor halten, lässt sich wählen, ein unbekanntes Auto lässt sich melden. Welches von zwei Autos im Bild fährt, erkennt ein VION-Server neuer als 2.6.89
+- Gästepass für ein Auto: Kennzeichen, Zeit und Anzahl; mit sechsstelligem Code oder ohne
+- Ein Tor braucht keine Türstation: eine Kamera, die es sieht, und ein Relais genügen
+- Das Türprotokoll zeigt, wer was wann geöffnet oder geschlossen hat, wie lange es offen stand und was ohne VION geöffnet wurde — mit Schlüssel, Fernbedienung oder von innen (Kontakt nötig). Administratoren sehen es
+- Der Assistent schließt Tore, liest das Protokoll, erstellt Pässe für Autos und richtet Tore nach einer Bestätigung im Chat ein
+
 ## [0.3.8]
 
 - Der Speicher eines Sprachmodells wird freigegeben, sobald das Modell nach einigen Minuten Ruhe entladen ist; bisher konnte nach jedem Gespräch an der Tür eine Kopie im Speicher bleiben

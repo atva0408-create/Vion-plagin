@@ -28,6 +28,13 @@
   "agentMuteTitle": "{panel}: the agent could not speak",
   "presenceTitle": "{panel}: someone at the door without ringing",
   "plateTitle": "{panel}: entry — {who}",
+  "notOpenedTitle": "{panel}: not opened — {door}",
+  "closingTitle": "{panel}: closing — {door}",
+  "notClosedTitle": "{panel}: did not close — {door}",
+  "openedOutsideTitle": "{panel}: opened without VION — {door}",
+  "leftOpenTitle": "{panel}: open for {minutes} min — {door}",
+  "carTitle": "{panel}: a car at the entrance — {who}",
+  "passText": "For the car {plates}, \"{doors}\" opens from {from} to {to}, without a ring.",
   "codeWrongTitle": "A wrong code at the keypad",
   "codeOpenTitle": "In by a code: {who}",
   "codeText": "Code for \"{doors}\": {code}, valid {from} — {to}. Say it at the door.",
@@ -58,7 +65,13 @@
     "confirmed": "the door confirmed",
     "sent": "the command went, no confirmation",
     "failed": "it failed",
-    "someone": "opened by a user"
+    "someone": "opened by a user",
+    "userClosed": "closed by {user}",
+    "outside": "with a key, a remote control or from inside",
+    "moving": "the gate is closing now",
+    "no_state": "it is not known whether the gate is shut",
+    "obstructed": "something is in the way",
+    "in_view": "a person or a car is in the picture"
   },
   "summary": {
     "said": "Said: \"{text}\"",

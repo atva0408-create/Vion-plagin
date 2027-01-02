@@ -28,6 +28,13 @@
   "agentMuteTitle": "{panel}: агент не смог говорить",
   "presenceTitle": "{panel}: у двери без звонка",
   "plateTitle": "{panel}: въезд — {who}",
+  "notOpenedTitle": "{panel}: не открыто — {door}",
+  "closingTitle": "{panel}: закрывается — {door}",
+  "notClosedTitle": "{panel}: не закрылось — {door}",
+  "openedOutsideTitle": "{panel}: открыто не через VION — {door}",
+  "leftOpenTitle": "{panel}: открыто уже {minutes} мин — {door}",
+  "carTitle": "{panel}: машина у въезда — {who}",
+  "passText": "Для машины {plates} «{doors}» откроется с {from} до {to}, звонить не нужно.",
   "codeWrongTitle": "Неверный код на клавиатуре",
   "codeOpenTitle": "Вход по коду: {who}",
   "codeText": "Код для «{doors}»: {code}, действует {from} — {to}. Назовите его у двери.",
@@ -58,7 +65,13 @@
     "confirmed": "дверь подтвердила",
     "sent": "команда отправлена, подтверждения нет",
     "failed": "не получилось",
-    "someone": "открыл(а) пользователь"
+    "someone": "открыл(а) пользователь",
+    "userClosed": "закрыл(а) {user}",
+    "outside": "ключом, пультом или изнутри",
+    "moving": "ворота сейчас закрываются",
+    "no_state": "неизвестно, закрыты ли ворота",
+    "obstructed": "в проёме что-то есть",
+    "in_view": "в кадре человек или машина"
   },
   "summary": {
     "said": "Сказал(а): «{text}»",

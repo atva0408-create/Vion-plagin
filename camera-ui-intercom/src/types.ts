@@ -14,13 +14,32 @@ export type DoorVia =
   /** a relay: on, and off after `pulseSeconds` */
   | { kind: 'switch'; sensorId: string; pulseSeconds: number }
   /** a command of the panel through its engine (an HTTP request, a DTMF code) */
-  | { kind: 'panel'; doorKey: string };
+  | { kind: 'panel'; doorKey: string }
+  /** a gate or garage control that takes "open" and "closed" and tells its state (a gate of VION Home) */
+  | { kind: 'garage'; sensorId: string };
+
+/** What a person goes or drives through. Absent in a panel saved before 0.4.0: a door. */
+export type DoorKind = 'door' | 'wicket' | 'gate' | 'barrier' | 'garage';
 
 export interface PanelDoor {
   id: string;
   name: string;
   via: DoorVia;
   relockSeconds: number;
+  kind?: DoorKind;
+  /** the contact of this door (true: not shut); absent: the panel's, see `contactOf` */
+  contactSensorId?: string;
+  /**
+   * How a gate is closed: it does it itself after a pause ('auto', the default), by an output of its own ('separate',
+   * `closeVia`), or by the output that opens it ('same': one button opens, stops and closes). A 'garage' control takes
+   * both commands and needs none of it.
+   */
+  closing?: 'auto' | 'separate' | 'same';
+  closeVia?: Extract<DoorVia, { kind: 'switch' | 'panel' }>;
+  /** seconds a gate moves from one end to the other */
+  travelSeconds?: number;
+  /** the household is told when it stays open longer than this */
+  leftOpenMinutes?: number;
   /** the passage of the floor plan this door is */
   floorplanConnectionId?: string;
 }
@@ -54,8 +73,12 @@ export interface Panel {
   presenceZone?: string;
   /** users who may open the doors of this panel besides the admins */
   openUserIds: string[];
-  /** a gate: a plate of the directory with access opens without a ring (ТЗ 8.3) */
+  /** a gate: a plate of the directory, of a guest pass or of an instruction opens without a ring (ТЗ 8.3) */
   openByPlate?: boolean;
+  /** object zone where a car stops for the gate: a car of the household seen only elsewhere opens nothing */
+  plateZone?: string;
+  /** tell the household about a car whose plate opens nothing */
+  unknownCars?: boolean;
   enabled: boolean;
 }
 
@@ -154,12 +177,15 @@ export interface Instruction {
   cancelledAt?: number;
 }
 
+/** A pass for a guest: six digits to say or type, the plates of a car, or both. */
 export interface GuestCode {
   id: string;
   label: string;
-  /** scrypt of the six digits with the salt */
+  /** scrypt of the six digits with the salt; empty: the pass is for the car only */
   hash: string;
   salt: string;
+  /** normalized plates the gate opens to without a ring */
+  plates?: string[];
   doors: string[];
   from: number;
   to: number;
@@ -273,7 +299,15 @@ export interface DoorLogEntry {
   panelId: string;
   doorId: string;
   visitId?: string;
+  /** absent: it was opened */
+  action?: 'open' | 'close' | 'stop';
+  /**
+   * a user id, 'rule:<person>', 'code:<pass>', 'instruction:<id>', 'sensor' (an automation, HomeKit), 'outside' (its
+   * contact opened with no command of VION: a key, a remote control, a handle)
+   */
   by: string;
+  /** of an opening: when it was shut again, for a door with a contact */
+  closedAt?: number;
   identification?: Identification;
   result: 'confirmed' | 'sent' | 'failed';
   error?: string;

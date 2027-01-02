@@ -28,6 +28,13 @@
   "agentMuteTitle": "{panel}: der Agent konnte nicht sprechen",
   "presenceTitle": "{panel}: jemand an der Tür ohne zu klingeln",
   "plateTitle": "{panel}: Einfahrt — {who}",
+  "notOpenedTitle": "{panel}: nicht geöffnet – {door}",
+  "closingTitle": "{panel}: schließt – {door}",
+  "notClosedTitle": "{panel}: nicht geschlossen – {door}",
+  "openedOutsideTitle": "{panel}: ohne VION geöffnet – {door}",
+  "leftOpenTitle": "{panel}: seit {minutes} Min. offen – {door}",
+  "carTitle": "{panel}: Auto an der Einfahrt – {who}",
+  "passText": "Für das Auto {plates} öffnet „{doors}“ von {from} bis {to}, ohne zu klingeln.",
   "codeWrongTitle": "Falscher Code an der Tastatur",
   "codeOpenTitle": "Eingang per Code: {who}",
   "codeText": "Code für „{doors}“: {code}, gültig {from} — {to}. Nennen Sie ihn an der Tür.",
@@ -58,7 +65,13 @@
     "confirmed": "die Tür hat es bestätigt",
     "sent": "Befehl gesendet, keine Bestätigung",
     "failed": "fehlgeschlagen",
-    "someone": "von einem Benutzer geöffnet"
+    "someone": "von einem Benutzer geöffnet",
+    "userClosed": "geschlossen von {user}",
+    "outside": "mit Schlüssel, Fernbedienung oder von innen",
+    "moving": "das Tor schließt gerade",
+    "no_state": "unbekannt, ob das Tor zu ist",
+    "obstructed": "etwas ist im Weg",
+    "in_view": "eine Person oder ein Auto ist im Bild"
   },
   "summary": {
     "said": "Gesagt: „{text}“",

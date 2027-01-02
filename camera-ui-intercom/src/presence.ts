@@ -7,6 +7,8 @@
  * the agent hung up on a real visitor as «nobody there». Someone who pressed and ran ends that event when the
  * motion's timeout runs out, so the check still catches them.
  */
+import type { PlateSeen } from './intercom.js';
+
 export interface PanelSight {
   /** the object sensors of the camera report a person now */
   personNow: boolean;
@@ -34,4 +36,28 @@ export function trackEvent(active: Set<string>, type: string, event: { id: strin
 /** A segment shows someone: a person, or a face of any one (an unknown face too). */
 export function segmentShowsSomeone(segment: { detections?: { label?: string }[]; attributes?: { type?: string }[] }): boolean {
   return (segment.detections ?? []).some((d) => d.label === 'person') || (segment.attributes ?? []).some((a) => a.type === 'face');
+}
+
+/** Labels of a car in an event: VION's own class and those of detectors that name them apart. */
+const VEHICLES = new Set(['vehicle', 'car', 'truck', 'bus', 'motorcycle']);
+
+interface SegmentSeen {
+  detections?: { label?: string; moving?: boolean; zones?: string[] }[];
+  attributes?: { type?: string; label?: string; confidence?: number; moving?: boolean; zones?: string[] }[];
+  zones?: string[];
+}
+
+/**
+ * The cars of a segment: whether one moves, and the plates read. Whose plate it is the server says of the plate's own
+ * car (`moving`, `zones` of the attribute, after 2.6.89); an older one only of the cars together, and a camera that
+ * reads plates itself may report no car at all: then nothing is known of how it moves.
+ */
+export function carsOf(segment: SegmentSeen): { moving: boolean; plates: PlateSeen[] } {
+  const cars = (segment.detections ?? []).filter((d) => VEHICLES.has(d.label ?? ''));
+  const moving = cars.length ? cars.some((d) => d.moving !== false) : undefined;
+  const zones = cars.length ? [...new Set(cars.flatMap((d) => d.zones ?? []))] : segment.zones;
+  const plates = (segment.attributes ?? [])
+    .filter((a) => a.type === 'license_plate' && a.label)
+    .map((a) => ({ plate: a.label!, score: a.confidence ?? 0, moving: a.moving ?? moving, zones: a.zones ?? zones }));
+  return { moving: moving === true, plates };
 }

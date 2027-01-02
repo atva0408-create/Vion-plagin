@@ -9,12 +9,13 @@ import { formatClock, localTime } from '@vionvision/speech';
 
 import { IntercomError, asActor } from './access.js';
 import { parseMoment } from './inputs.js';
+import { DOOR_KINDS } from './passage.js';
 import { CATEGORIES, MODES } from './types.js';
 
 import type { AssistantToolContext, AssistantToolReference, AssistantToolResult, AssistantToolSpec } from '@camera.ui/sdk';
 import type { Actor } from './access.js';
 import type { Intercom } from './intercom.js';
-import type { VisitQuery } from './store.js';
+import type { DoorLogQuery, VisitQuery } from './store.js';
 import type { Category, Instruction, Outcome, Visit } from './types.js';
 
 const MOMENT =
@@ -26,7 +27,8 @@ export const TOOLS: AssistantToolSpec[] = [
   {
     name: 'intercom_status',
     description:
-      'The intercom now: its panels and their doors (with whether the user may open them), the mode of the house and its end, calls in progress, ' +
+      'The intercom now: its panels, their doors and gates (whether the user may open them; whether a gate is open: position "unknown" means VION cannot know it, ' +
+      'say so), the mode of the house and its end, calls in progress, ' +
       "the active instructions of the door agent, the household's time zone and local time. Call it first to learn panel and door names.",
     inputSchema: { type: 'object', properties: {} },
   },
@@ -136,8 +138,9 @@ export const TOOLS: AssistantToolSpec[] = [
   {
     name: 'intercom_guest_code',
     description:
-      'Make a six-digit guest code that opens the given doors in a window: "give the plumber a code for tomorrow 10 to 12". ' +
-      'The code is shown once in the answer with a text to send to the guest; it is a key, tell the user to pass it only to that person.',
+      'Make a guest pass for the given doors in a window: a six-digit code ("give the plumber a code for tomorrow 10 to 12"), the plates of a car the gate opens to ' +
+      'without a ring ("let the taxi А123ВС77 in tonight"), or both. A plate can be faked and misread: for a car alone say so once. ' +
+      'The code is shown once in the answer with a text to send to the guest; it is a key, tell the user to pass it only to that person. Pass on the warnings.',
     approval: true,
     inputSchema: {
       type: 'object',
@@ -147,6 +150,8 @@ export const TOOLS: AssistantToolSpec[] = [
         from: { type: 'string', description: `Start. ${MOMENT} Default: now.` },
         to: { type: 'string', description: `End. ${MOMENT} Default: today 23:00.` },
         maxUses: { type: 'integer', minimum: 1, maximum: 20, description: 'How many times it opens (default 1).' },
+        plates: { type: 'array', items: { type: 'string' }, description: 'Plates of the car the gate opens to without a ring: ["А123ВС77"].' },
+        withDigits: { type: 'boolean', description: 'false: no code, only the car (needs plates). Default true.' },
       },
       required: ['label', 'doors'],
     },
@@ -159,6 +164,85 @@ export const TOOLS: AssistantToolSpec[] = [
       type: 'object',
       properties: { panel: PANEL, door: { type: 'string', description: 'Door name or id; default the first door of the panel.' } },
       required: ['panel'],
+    },
+  },
+  {
+    name: 'intercom_close',
+    description:
+      'Close a gate, a barrier or a garage door of a panel now ("close the gate"). Only when the user asked for it in this message, and only a gate with canClose in ' +
+      'intercom_status; others close by themselves. The command goes out at once, the gate takes its time: say that it is closing, not that it is closed. ' +
+      'When it answers that someone or a car is in the picture, tell the user and close with force only after they said so.',
+    approval: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        panel: PANEL,
+        door: { type: 'string', description: 'Gate name or id; default the only gate of the panel that can be closed.' },
+        force: { type: 'boolean', description: 'The user was told that someone or a car is in the picture and said to close.' },
+      },
+      required: ['panel'],
+    },
+  },
+  {
+    name: 'intercom_door_log',
+    description:
+      'Who opened the doors and gates and when: by a person in VION, a rule of the directory, a guest pass, an instruction, an automation, or without VION ' +
+      '(a key, a remote control, a handle: only doors with a contact), and how long they stayed open. ' +
+      'Use it for "who opened the gate at night?", "when was the garage closed?". Default: today. For who rang and what they said use intercom_visits.',
+    adminOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: `Start of the period. ${MOMENT} Default: today 00:00.` },
+        to: { type: 'string', description: `End of the period. ${MOMENT} Default: now.` },
+        panel: PANEL,
+        door: { type: 'string', description: 'Door or gate, name or id.' },
+      },
+    },
+  },
+  {
+    name: 'intercom_setup',
+    description:
+      'How the gates and doors are set up: what each is (gate, barrier, garage, wicket, door), what opens and closes it, its contact, opening by a plate; ' +
+      'and what a new one can be made of: the cameras, relays, locks, gate controls and contacts of the house, with ids. Call it before intercom_set_gate.',
+    adminOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'intercom_set_gate',
+    description:
+      'Set up a gate, a barrier, a garage door or a door: add, change or remove it ("add the yard gate, the relay Ворота opens it, the contact is Створка", ' +
+      '"open the gate by plates", "tell me when the garage is open longer than 15 minutes"). Panels, cameras and devices by name or id from intercom_setup; ' +
+      'values not given stay. ' +
+      'For a gate with no door panel give camera instead of panel. Ask how the gate closes when the user did not say: by itself (auto), by a second relay ' +
+      '(separate), or by the same button (same: needs a contact). ' +
+      'Pass on the warnings. VION does not replace the photocells of the gate: say so once when a gate is added.',
+    approval: true,
+    adminOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        panel: PANEL,
+        camera: { type: 'string', description: 'The camera that sees the gate: a new gate with no door panel. Not together with panel.' },
+        door: { type: 'string', description: 'The door or gate to change or remove; omit to add a new one.' },
+        name: { type: 'string', description: 'Name of a new one, or the new name.' },
+        kind: { type: 'string', enum: [...DOOR_KINDS], description: 'Default for a new one: gate.' },
+        opens: { type: 'string', description: 'What opens it: a relay, a lock, a gate control, or an output of the panel.' },
+        closing: {
+          type: 'string',
+          enum: ['auto', 'separate', 'same'],
+          description: 'auto: closes by itself; separate: by a second relay, given in closes; same: one button for everything.',
+        },
+        closes: { type: 'string', description: 'The relay or output of the panel that closes it.' },
+        contact: { type: 'string', description: 'The contact that tells whether it is shut; "" for none.' },
+        pulseSeconds: { type: 'number', description: 'How long the relay is pressed, 1 to 30 s.' },
+        travelSeconds: { type: 'number', description: 'How long it moves from end to end, 2 to 120 s; 0 for the usual time.' },
+        leftOpenMinutes: { type: 'number', description: 'Tell the household when it is open longer, 1 to 1440; 0 to stop. Needs a contact.' },
+        openByPlate: { type: 'boolean', description: 'Open the gates of this panel to the cars of the people directory and of guest passes without a ring.' },
+        unknownCars: { type: 'boolean', description: 'Tell the household of an unknown car at the gate.' },
+        plateZone: { type: 'string', description: 'Object zone of the camera where a car stops for the gate; "" for the whole picture.' },
+        remove: { type: 'boolean', description: 'Remove the door named in door.' },
+      },
     },
   },
   {
@@ -270,6 +354,40 @@ function instructionLine(intercom: Intercom, instruction: Instruction): Record<s
   };
 }
 
+interface StateDoor {
+  id: string;
+  name: string;
+  position: string;
+  openSince?: number;
+  movingUntil?: number;
+  canClose: boolean;
+}
+
+interface StatePanel {
+  id: string;
+  name: string;
+  doors: StateDoor[];
+}
+
+const named = <T extends { id: string; name: string }>(items: T[], ref: string) => items.find((i) => i.id === ref || i.name.toLowerCase() === ref.toLowerCase());
+
+/** The panel and the door the user named; the door `fallback` chooses when they named only the panel. */
+function doorOf(
+  intercom: Intercom,
+  actor: Actor,
+  input: Record<string, unknown>,
+  fallback: (doors: StateDoor[]) => StateDoor | undefined,
+): { panel: StatePanel; door: StateDoor } {
+  const ref = text(input.panel) ?? '';
+  const panel = named(intercom.intercomState(actor).panels as StatePanel[], ref);
+  if (!panel) throw new IntercomError('not_found', `no panel "${ref}"; intercom_status lists them`);
+  if (!panel.doors.length) throw new IntercomError('not_found', `${panel.name} has no door`);
+  const doorRef = text(input.door);
+  const door = doorRef ? named(panel.doors, doorRef) : fallback(panel.doors);
+  if (!door) throw new IntercomError('not_found', doorRef ? `no door "${doorRef}" at ${panel.name}` : `${panel.name}: name the door`);
+  return { panel, door };
+}
+
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
 
 export async function callTool(intercom: Intercom, name: string, input: Record<string, unknown>, ctx: AssistantToolContext): Promise<AssistantToolResult> {
@@ -279,9 +397,15 @@ export async function callTool(intercom: Intercom, name: string, input: Record<s
       case 'intercom_status': {
         const state = intercom.intercomState(actor);
         const now = intercom.now();
+        const panels = (state.panels as StatePanel[]).map((panel) => ({
+          ...panel,
+          doors: panel.doors.map(({ openSince, movingUntil: _movingUntil, ...door }) => ({ ...door, openSince: moment(intercom, openSince) })),
+        }));
+        const { features: _features, ...rest } = state;
         return {
           content: {
-            ...state,
+            ...rest,
+            panels,
             timeZone: intercom.timeZone(),
             localTime: moment(intercom, now),
             instructions: intercom.instructions(actor).map((i) => instructionLine(intercom, i)),
@@ -362,20 +486,54 @@ export async function callTool(intercom: Intercom, name: string, input: Record<s
             from: moment(intercom, made.code.from),
             to: moment(intercom, made.code.to),
             uses: made.code.maxUses,
-            note: 'Shown once. It is a key: give it only to that guest.',
+            plates: made.code.plates,
+            warnings: made.warnings.length ? made.warnings : undefined,
+            note: made.digits ? 'Shown once. It is a key: give it only to that guest.' : undefined,
           },
         };
       }
       case 'intercom_open': {
-        const panels = intercom.intercomState(actor).panels as { id: string; name: string; doors: { id: string; name: string }[] }[];
-        const ref = text(input.panel) ?? '';
-        const panel = panels.find((p) => p.id === ref || p.name.toLowerCase() === ref.toLowerCase());
-        if (!panel) return { error: `no panel "${ref}"; intercom_status lists them` };
-        const doorRef = text(input.door);
-        const door = doorRef ? panel.doors.find((d) => d.id === doorRef || d.name.toLowerCase() === doorRef.toLowerCase()) : panel.doors[0];
-        if (!door) return { error: doorRef ? `no door "${doorRef}" at ${panel.name}` : `${panel.name} has no door` };
+        const { panel, door } = doorOf(intercom, actor, input, (doors) => doors[0]);
         const result = await intercom.openDoorAs(actor, panel.id, door.id);
-        return { content: { door: door.name, result: result.result, error: result.error } };
+        return { content: { door: door.name, result: result.result, already: result.reason === 'already' ? true : undefined, error: result.error } };
+      }
+      case 'intercom_close': {
+        const { panel, door } = doorOf(intercom, actor, input, (doors) => {
+          const closable = doors.filter((d) => d.canClose);
+          return closable.length === 1 ? closable[0] : undefined;
+        });
+        const result = await intercom.closeDoorAs(actor, panel.id, door.id, input.force === true);
+        return { content: { door: door.name, result: result.result, reason: result.reason, error: result.error } };
+      }
+      case 'intercom_door_log': {
+        const zone = intercom.timeZone();
+        const today = localTime(intercom.now(), zone).date;
+        const q: DoorLogQuery = { limit: 50, from: parseMoment(input.from, zone) ?? parseMoment(`${today}T00:00`, zone), to: parseMoment(input.to, zone) };
+        if (text(input.panel) ?? text(input.door)) {
+          const panels = intercom.intercomState(actor).panels as StatePanel[];
+          const panel = text(input.panel) ? named(panels, text(input.panel)!) : panels.find((p) => named(p.doors, text(input.door)!));
+          if (!panel) return { error: 'no such panel or door; intercom_status lists them' };
+          q.panelId = panel.id;
+          if (text(input.door)) {
+            q.doorId = named(panel.doors, text(input.door)!)?.id;
+            if (!q.doorId) return { error: `no door "${text(input.door)}" at ${panel.name}` };
+          }
+        }
+        return {
+          content: intercom.doorLog(actor, q).map((entry) => ({
+            at: moment(intercom, entry.at),
+            panel: entry.panel,
+            door: entry.door,
+            what: entry.action ?? 'open',
+            by: entry.by === 'outside' ? 'without VION: a key, a remote control or from inside' : entry.by === 'sensor' ? 'an automation or another app' : undefined,
+            who: entry.who,
+            how: ['rule:', 'code:', 'instruction:'].find((kind) => entry.by.startsWith(kind))?.slice(0, -1),
+            plate: entry.identification?.kind === 'plate' ? entry.identification.value : undefined,
+            result: entry.result,
+            error: entry.error,
+            closedAt: moment(intercom, entry.closedAt),
+          })),
+        };
       }
       case 'intercom_say': {
         const calls = (intercom.intercomState(actor).calls as { callId: string; panelId: string; panelName: string }[]) ?? [];
@@ -388,6 +546,12 @@ export async function callTool(intercom: Intercom, name: string, input: Record<s
       }
       case 'intercom_people':
         return { content: intercom.people(actor) };
+      case 'intercom_setup':
+        return { content: intercom.gateSetup(actor) };
+      case 'intercom_set_gate': {
+        const result = intercom.setGate(actor, input);
+        return { content: { panel: result.panel, warnings: result.warnings.length ? result.warnings : undefined } };
+      }
       case 'intercom_set_person': {
         const result = intercom.setPerson(actor, input);
         return { content: { person: result.person, warnings: result.warnings.length ? result.warnings : undefined } };

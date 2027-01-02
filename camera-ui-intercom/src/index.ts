@@ -17,6 +17,7 @@ import { CameraSpeaker, LANGUAGE_NAMES, ModelStore, PACKS, SherpaEngine, VOICES,
 
 import { IntercomError, asActor, needAdmin } from './access.js';
 import { ownerText, ownerTexts } from './agent/summary.js';
+import { DoorWorks } from './door-works.js';
 import { houseEvent } from './house.js';
 import { Intercom } from './intercom.js';
 import { cameraConfig } from './panels/camera.js';
@@ -26,7 +27,8 @@ import { validHost } from './panels/profile.js';
 import { SipPanel } from './panels/sip.js';
 import { placeOf } from './place.js';
 import { makeClipFile, makeSmallFile, sha256File, startSound } from './recording.js';
-import { segmentShowsSomeone, someoneAtPanel, trackEvent } from './presence.js';
+import { contactOf } from './passage.js';
+import { carsOf, segmentShowsSomeone, someoneAtPanel, trackEvent } from './presence.js';
 import { monitorRing } from './ring-monitor.js';
 import { nativeRequire, pluginVersion, shippedDir } from './runtime.js';
 import { SipServer } from './sip/server.js';
@@ -50,13 +52,13 @@ import type {
 import type { Audio, Language } from '@vionvision/speech';
 import type { PhrasePurpose } from './agent/conversation.js';
 import type { Ask } from './agent/dialog.js';
-import type { ClipRequest, DoorNotice, DoorResult, IntercomHost, NvrPort, PanelPort, SoundRecording } from './intercom.js';
+import type { ClipRequest, DoorNotice, IntercomHost, NvrPort, PanelPort, PlateSeen, SoundRecording } from './intercom.js';
 import type { PanelWorld } from './inputs.js';
 import type { FloorPlanView } from './place.js';
 import type { PanelEngine, PanelListener } from './panels/engine.js';
 import type { Credentials, PanelEventKind, PanelProfile } from './panels/profile.js';
-import type { VisitQuery } from './store.js';
-import type { Panel, PanelDoor, VisitRecording } from './types.js';
+import type { DoorLogQuery, VisitQuery } from './store.js';
+import type { Panel, VisitRecording } from './types.js';
 
 type PluginValues = Record<string, never>;
 
@@ -75,8 +77,6 @@ const CLIP_LINK_MS = 15 * 60_000;
 const VOICE_PLUGIN = '@vionvision/camera-ui-voice';
 const NIKA_PLUGIN = '@vionvision/camera-ui-nika';
 const TICK_MS = 30_000;
-/** A door counts as opened when its contact or lock says so within this. */
-const CONFIRM_MS = 10_000;
 /** A doorbell or a panel silent this long is reported to the admins (ТЗ 4.9). */
 const OFFLINE_REPORT_MS = 5 * 60_000;
 const CATALOG_EVERY_MS = 24 * 60 * 60_000;
@@ -92,6 +92,8 @@ interface CameraEntry {
   disposers: { unsubscribe(): void }[];
   /** the last time the camera's events showed a person or a face */
   personAt?: number;
+  /** the last time they showed a car that moves */
+  vehicleAt?: number;
   /**
    * Events of the camera still going on (motion, a person). A visitor at a panel's own camera stands close and still:
    * the RV-3430 showed one face-on at its button for minutes while no person was detected, only its motion event went
@@ -158,6 +160,13 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   private toneCameras = new Set<string>();
   private monitors = new Map<string, () => void>();
   private engines = new Map<string, EngineEntry>();
+  private doors = new DoorWorks({
+    sensor: (id) => this.sensors.get(id)?.sensor,
+    engine: (panelId) => this.engines.get(panelId)?.engine,
+    openedAt: (panelId) => this.engines.get(panelId)?.doorOpenAt,
+    lock: (panelId, doorId) => this.own.get(panelId)?.locks.get(doorId),
+  });
+
   /** calls of the panels that call over SIP (RUBITEK's path B); open while such a panel is set up */
   private sip: SipServer | undefined;
   private sipGeneration = 0;
@@ -433,7 +442,11 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
               speed: () => this.intercom.settings().agent.speed,
               voice: () => this.intercom.settings().agent.voice,
             }),
-      open: (door) => this.openVia(panel, door),
+      open: (door) => this.doors.open(panel, door),
+      close: (door) => this.doors.close(panel, door),
+      stop: (door) => this.doors.stop(panel, door),
+      door: (door) => this.doors.facts(panel, door),
+      inView: (withinMs) => this.personNow(entry) || Date.now() - Math.max(entry.personAt ?? 0, entry.vehicleAt ?? 0) < withinMs,
       answered:
         engine && (sipPanel || engine.engine.profile.answered)
           ? async () => {
@@ -446,54 +459,20 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     };
   }
 
-  private personSeen(entry: CameraEntry, withinMs: number): boolean | undefined {
-    const objects = [...this.sensors.values()].map((s) => s.sensor).filter((s) => s.type === SensorType.Object && s.assignedCameraIds.includes(entry.device.id));
-    const personNow = objects.some((sensor) => {
+  private objectSensors(entry: CameraEntry): SensorLike[] {
+    return [...this.sensors.values()].map((s) => s.sensor).filter((s) => s.type === SensorType.Object && s.assignedCameraIds.includes(entry.device.id));
+  }
+
+  private personNow(entry: CameraEntry): boolean {
+    return this.objectSensors(entry).some((sensor) => {
       const detections = sensor.getValue('detections');
       return Array.isArray(detections) && detections.some((d: { label?: string }) => d?.label === 'person');
     });
-    return someoneAtPanel({ personNow, personAt: entry.personAt, activeEvents: entry.activeEvents.size, canSee: objects.length > 0 }, Date.now(), withinMs);
   }
 
-  /** Opens by the door's way and waits for the door to say it opened. */
-  private async openVia(panel: Panel, door: PanelDoor): Promise<DoorResult> {
-    const started = Date.now();
-    const via = door.via;
-    try {
-      if (via.kind === 'panel') {
-        const engine = this.engines.get(panel.id);
-        if (!engine) return { result: 'failed', error: 'the panel is not connected' };
-        const result = await engine.engine.open(via.doorKey);
-        if (!result.ok) return { result: 'failed', error: result.error ?? `status ${result.status}` };
-        const lock = this.own.get(panel.id)?.locks.get(door.id);
-        void lock?.reflect(LockState.Unsecured);
-        setTimeout(() => void lock?.reflect(LockState.Secured), Math.max(door.relockSeconds, 3) * 1000).unref();
-        return this.confirm(panel, () => (engine.doorOpenAt ?? 0) >= started);
-      }
-      const sensor = this.sensors.get(via.sensorId)?.sensor;
-      if (!sensor) return { result: 'failed', error: 'the sensor of the door is not available' };
-      if (via.kind === 'lock') {
-        await sensor.updateValue('targetState', LockState.Unsecured);
-        if (door.relockSeconds > 0) setTimeout(() => void sensor.updateValue('targetState', LockState.Secured), door.relockSeconds * 1000).unref();
-        return this.confirm(panel, () => sensor.getValue('currentState') === LockState.Unsecured);
-      }
-      await sensor.updateValue('on', true);
-      setTimeout(() => void sensor.updateValue('on', false), via.pulseSeconds * 1000).unref();
-      return this.confirm(panel, () => false);
-    } catch (error) {
-      return { result: 'failed', error: (error as Error).message };
-    }
-  }
-
-  /** "Confirmed" when the door's contact opened or the check holds within ten seconds; else the command went out unconfirmed. */
-  private async confirm(panel: Panel, check: () => boolean): Promise<DoorResult> {
-    const contact = panel.contactSensorId ? this.sensors.get(panel.contactSensorId)?.sensor : undefined;
-    const end = Date.now() + CONFIRM_MS;
-    while (Date.now() < end) {
-      if (check() || contact?.getValue('detected') === true) return { result: 'confirmed' };
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    return { result: 'sent' };
+  private personSeen(entry: CameraEntry, withinMs: number): boolean | undefined {
+    const canSee = this.objectSensors(entry).length > 0;
+    return someoneAtPanel({ personNow: this.personNow(entry), personAt: entry.personAt, activeEvents: entry.activeEvents.size, canSee }, Date.now(), withinMs);
   }
 
   // ---- lifecycle ----
@@ -663,7 +642,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
   private onDetection(entry: CameraEntry, type: string, event: DetectionEvent): void {
     trackEvent(entry.activeEvents, type, event);
     const faces: { name: string; score: number }[] = [];
-    const plates: { plate: string; score: number }[] = [];
+    const plates: PlateSeen[] = [];
     let person = false;
     let inZone = false;
     const zones = new Set(
@@ -675,9 +654,11 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     for (const segment of event.segments ?? []) {
       if ((segment.detections ?? []).some((d) => d.label === 'person') && segment.zones?.some((zone) => zones.has(zone))) inZone = true;
       if (segmentShowsSomeone(segment)) person = true;
+      const cars = carsOf(segment);
+      if (cars.moving) entry.vehicleAt = Date.now();
+      plates.push(...cars.plates);
       for (const attribute of segment.attributes ?? []) {
         if (attribute.type === 'face' && attribute.label && attribute.label !== 'unknown') faces.push({ name: attribute.label, score: attribute.confidence ?? 0 });
-        else if (attribute.type === 'license_plate' && attribute.label) plates.push({ plate: attribute.label, score: attribute.confidence ?? 0 });
       }
     }
     if (person) entry.personAt = Date.now();
@@ -716,6 +697,20 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
         }),
       );
       if (!sensor.connected) entry.offlineSince = Date.now();
+    }
+    if (sensor.type === SensorType.Contact || sensor.type === SensorType.Garage) {
+      const changed = () => this.doorSensorChanged(sensor.id);
+      entry.disposers.push(sensor.onPropertyChanged.subscribe(changed), sensor.onConnectedChanged.subscribe(changed));
+      changed();
+    }
+  }
+
+  /** A contact or a gate control said something: the doors it is of. */
+  private doorSensorChanged(sensorId: string): void {
+    for (const panel of this.store.panels()) {
+      for (const door of panel.doors) {
+        if (contactOf(panel, door) === sensorId || (door.via.kind === 'garage' && door.via.sensorId === sensorId)) this.intercom.doorChanged(panel.id, door.id);
+      }
     }
   }
 
@@ -1082,6 +1077,14 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     return this.intercom.openDoorAs(asActor(actor), panelId, doorId);
   }
 
+  async closeDoor(actor: unknown, panelId: string, doorId: string, options?: { force?: boolean }) {
+    return this.intercom.closeDoorAs(asActor(actor), panelId, doorId, options?.force === true);
+  }
+
+  async stopDoor(actor: unknown, panelId: string, doorId: string) {
+    return this.intercom.stopDoorAs(asActor(actor), panelId, doorId);
+  }
+
   async visits(actor: unknown, query: VisitQuery) {
     return this.intercom.visits(asActor(actor), query ?? {});
   }
@@ -1156,7 +1159,7 @@ export default class IntercomPlugin extends BasePlugin<PluginValues> implements 
     return this.intercom.companies();
   }
 
-  async doorLog(actor: unknown, query: { panelId?: string; from?: number; to?: number; limit?: number }) {
+  async doorLog(actor: unknown, query: DoorLogQuery) {
     return this.intercom.doorLog(asActor(actor), query ?? {});
   }
 

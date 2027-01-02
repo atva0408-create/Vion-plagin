@@ -9,8 +9,11 @@ The video intercom of VION. A press of the door panel rings in the web interface
 - **Instructions in words.** In the assistant chat: "we are away, a courier from Ozon will come, tell him to leave it at the gate"; "the plumber tomorrow from 10 to 12, open the gate, give him a code"; "if someone from the gas service comes, do not open and write me". The assistant shows a card to confirm before anything is saved.
 - **Modes.** Home, away, night (by a schedule), do not disturb, child home alone: who is called, how soon the agent answers, whether the house hears the ring. A mode can have an end ("away until Sunday 20:00") and comes back to "home" by itself.
 - **Doors.** Opened by a person with the right to open, by a rule of the people directory (a face or a plate, on the days and hours given), by a guest code, or by an instruction. Every opening is logged: who, by what, which door, whether the door confirmed it.
+- **Gates.** A gate, a barrier or a garage door shows whether it is open and is opened, closed and, where the drive allows it, stopped. Before it closes, VION looks at the camera and asks once more when a person or a moving car is there. VION does not replace the photocells of the drive. Cars of the directory open it once per arrival. A camera and a relay are enough, no door panel is needed.
 - **People.** Family, friends, staff, service, the blocked: their faces and plates, their access to the doors, opening without a ring.
 - **Guest codes.** Six digits for a window and the doors you choose. The code is shown once to pass on; only its hash is kept. Three tries per visit; five wrong codes at a panel within ten minutes close it to codes for ten minutes, and you are told.
+- **Passes for cars.** The plates, a window and how many times: the gate opens to that car without a ring. A plate can be faked and misread.
+- **The door journal.** Who opened or closed what and when, how long it stood open, what was opened without VION. For administrators.
 - **The archive.** Filters by period, panel, person, kind of visit, service, outcome, "a door was opened", "has a message", plate, and a search through what was said.
 
 ## The agent cannot be talked into anything

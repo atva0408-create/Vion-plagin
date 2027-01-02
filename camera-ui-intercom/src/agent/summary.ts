@@ -12,6 +12,7 @@ import { CATEGORIES } from '../types.js';
 import { fill } from './texts.js';
 
 import type { Language } from '@vionvision/speech';
+import type { DoorReason } from '../passage.js';
 import type { Category, Outcome, TranscriptLine } from '../types.js';
 import type { Ask } from './dialog.js';
 
@@ -19,7 +20,7 @@ export interface OwnerTexts {
   [key: string]: string | Record<string, string>;
   categories: Record<Category | 'sales', string>;
   titles: Record<'stranger' | 'nobody' | 'named' | 'company', string>;
-  how: Record<'user' | 'someone' | 'rule' | 'code' | 'instruction' | 'confirmed' | 'sent' | 'failed', string>;
+  how: Record<'user' | 'userClosed' | 'someone' | 'rule' | 'code' | 'instruction' | 'outside' | 'confirmed' | 'sent' | 'failed' | DoorReason, string>;
   summary: Record<'said' | 'message' | 'nobody' | 'answered' | 'answeredSomeone' | 'missed' | 'voicemail', string>;
   quickAnswers: Record<'open' | 'leave_at_door' | 'call_me' | 'refuse', string>;
 }

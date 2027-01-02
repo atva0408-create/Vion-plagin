@@ -35,6 +35,15 @@ export interface VisitQuery {
   limit?: number;
 }
 
+export interface DoorLogQuery {
+  panelId?: string;
+  panelIds?: string[];
+  doorId?: string;
+  from?: number;
+  to?: number;
+  limit?: number;
+}
+
 export interface VisitPage {
   visits: Visit[];
   hasMore: boolean;
@@ -337,18 +346,45 @@ export class Store {
 
   // ---- the door log ----
 
-  logDoor(entry: DoorLogEntry): void {
-    this.db
+  logDoor(entry: DoorLogEntry): number {
+    const { lastInsertRowid } = this.db
       .prepare('INSERT INTO door_log (at, panel_id, door_id, visit_id, data) VALUES (?, ?, ?, ?, ?)')
       .run(entry.at, entry.panelId, entry.doorId, entry.visitId ?? null, JSON.stringify(entry));
+    return Number(lastInsertRowid);
   }
 
-  doorLog(q: { panelId?: string; from?: number; to?: number; limit?: number } = {}): DoorLogEntry[] {
+  /** What became known of an entry later: the gate shut, or did not. */
+  patchDoorLog(id: number, patch: Partial<DoorLogEntry>): void {
+    const row = this.db.prepare('SELECT data FROM door_log WHERE id = ?').get(id) as { data: string } | undefined;
+    if (row) this.db.prepare('UPDATE door_log SET data = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(row.data), ...patch }), id);
+  }
+
+  /** The door is shut again: its last opening since `since` gets the time. Opened anew while open, the earlier ones end too. */
+  closeDoorLog(panelId: string, doorId: string, at: number, since: number): void {
+    const rows = this.db.prepare('SELECT id, data FROM door_log WHERE panel_id = ? AND door_id = ? AND at >= ? ORDER BY at').all(panelId, doorId, since) as {
+      id: number;
+      data: string;
+    }[];
+    for (const row of rows) {
+      const entry = JSON.parse(row.data) as DoorLogEntry;
+      if ((entry.action ?? 'open') === 'open' && entry.result !== 'failed' && entry.closedAt === undefined) this.patchDoorLog(row.id, { closedAt: at });
+    }
+  }
+
+  doorLog(q: DoorLogQuery = {}): (DoorLogEntry & { id: number })[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (q.panelId) {
       where.push('panel_id = ?');
       params.push(q.panelId);
+    }
+    if (q.panelIds) {
+      where.push(`panel_id IN (${q.panelIds.map(() => '?').join(', ') || 'NULL'})`);
+      params.push(...q.panelIds);
+    }
+    if (q.doorId) {
+      where.push('door_id = ?');
+      params.push(q.doorId);
     }
     if (q.from !== undefined) {
       where.push('at >= ?');
@@ -359,9 +395,9 @@ export class Store {
       params.push(q.to);
     }
     const limit = Math.max(1, Math.min(q.limit ?? 100, 500));
-    const rows = this.db.prepare(`SELECT data FROM door_log ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY at DESC LIMIT ${limit}`).all(...params) as {
-      data: string;
-    }[];
-    return rows.map((row) => JSON.parse(row.data) as DoorLogEntry);
+    const rows = this.db
+      .prepare(`SELECT id, data FROM door_log ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY at DESC, id DESC LIMIT ${limit}`)
+      .all(...params) as { id: number; data: string }[];
+    return rows.map((row) => ({ ...(JSON.parse(row.data) as DoorLogEntry), id: row.id }));
   }
 }

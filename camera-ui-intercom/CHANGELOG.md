@@ -1,3 +1,13 @@
+## [0.4.0]
+
+- Gates, barriers and garage doors: VION knows whether they are open, opens, closes and, where the drive allows it, stops them. Three ways of closing: by itself, by a second relay, by the same button; one button needs a contact, or VION could close the gate on a car. A garage door or a gate of VION Home and other extensions works as a control with a state
+- Before a gate is closed, VION looks at the camera: a person or a moving car in the picture is asked about once more. A gate that was told to close and stayed open, or stands open longer than allowed, is told to the household. VION does not replace the photocells of the drive
+- A car of the household opens the gate once per arrival. Before, a car parked in the picture could open it again and again, and a visitor beside it was taken for its owner. A zone where cars stop for the gate can be chosen, and an unknown car at the gate can be told. Which of two cars in the picture moves is known with a VION server newer than 2.6.89
+- Guest passes for a car: the plates, the time and how many times; with a six-digit code as well or without it
+- A gate needs no door panel: a camera that sees it and a relay are enough
+- The door journal says who opened or closed what and when, how long it stood open, and what was opened without VION (a key, a remote control, from inside; needs a contact). Administrators read it
+- The assistant closes gates, reads the journal, makes passes for cars and sets gates up after a confirmation in the chat
+
 ## [0.3.8]
 
 - The memory of a speech model is given back when the model is unloaded after a few idle minutes; before, every conversation at the door could leave a copy of it in memory

@@ -10,12 +10,13 @@ import { instantOf, isClock, localTime } from '@vionvision/speech';
 import { hashSecret } from './codes.js';
 import { findCompany } from './companies.js';
 import { normalizePlate } from './identify.js';
+import { DOOR_KINDS, isGate } from './passage.js';
 import { EVERY_DAY, windowMinutes } from './schedule.js';
 import { CATEGORIES } from './types.js';
 
 import type { Day } from '@vionvision/speech';
 import type { PanelProfile } from './panels/profile.js';
-import type { Category, Instruction, InstructionWhen, Panel, PanelDoor, Person, PersonAccess, Role, Strength } from './types.js';
+import type { Category, DoorVia, Instruction, InstructionWhen, Panel, PanelDoor, Person, PersonAccess, Role, Strength } from './types.js';
 
 export type Checked<T> = { value: T; warnings: string[]; errors?: undefined } | { value?: undefined; errors: string[] };
 
@@ -327,45 +328,96 @@ export interface PanelWorld {
   profile(id: string): PanelProfile | undefined;
 }
 
-const DOOR_VIAS = ['lock', 'switch', 'panel'];
+const DOOR_VIAS = ['lock', 'switch', 'panel', 'garage'];
+const CLOSING = ['auto', 'separate', 'same'];
 
-function checkDoor(raw: unknown, i: number, world: PanelWorld, profile: PanelProfile | undefined, errors: string[]): PanelDoor | undefined {
+/** One way to open or close a door: an output of the panel, a relay, a lock, a gate control. */
+function checkVia(raw: unknown, where: string, kinds: string[], world: PanelWorld, profile: PanelProfile | undefined, errors: string[]): DoorVia | undefined {
+  const v = (raw ?? {}) as Record<string, unknown>;
+  if (!kinds.includes(v.kind as string)) {
+    errors.push(`${where}: ${kinds.join(', ')}`);
+    return undefined;
+  }
+  if (v.kind === 'panel') {
+    if (!profile) errors.push(`${where}: a panel door needs a panel model`);
+    else if (!profile.doors.some((door) => door.key === v.doorKey)) errors.push(`${where}: the model has no door "${String(v.doorKey)}"`);
+    else return { kind: 'panel', doorKey: v.doorKey as string };
+    return undefined;
+  }
+  const kind = v.kind as 'lock' | 'switch' | 'garage';
+  const sensor = world.sensors.find((s) => s.id === v.sensorId);
+  if (sensor?.type !== kind) {
+    errors.push(`${where}: no ${kind} sensor "${String(v.sensorId)}" that the intercom may use`);
+    return undefined;
+  }
+  if (kind !== 'switch') return { kind, sensorId: sensor.id };
+  const pulse = v.pulseSeconds === undefined ? 3 : Number(v.pulseSeconds);
+  if (!(pulse >= 1 && pulse <= 30)) errors.push(`${where}.pulseSeconds: 1 to 30`);
+  return { kind, sensorId: sensor.id, pulseSeconds: pulse };
+}
+
+const sameOutput = (a: DoorVia, b: DoorVia) =>
+  a.kind === b.kind && (a.kind === 'panel' ? a.doorKey === (b as typeof a).doorKey : a.sensorId === (b as Exclude<DoorVia, { kind: 'panel' }>).sensorId);
+
+function checkDoor(raw: unknown, i: number, world: PanelWorld, profile: PanelProfile | undefined, errors: string[], warnings: string[]): PanelDoor | undefined {
   const d = (raw ?? {}) as Record<string, unknown>;
+  const where = `doors[${i}]`;
   const name = str(d.name, 60);
-  if (!name) errors.push(`doors[${i}].name`);
-  const v = (d.via ?? {}) as Record<string, unknown>;
-  let via: PanelDoor['via'] | undefined;
-  if (!DOOR_VIAS.includes(v.kind as string)) errors.push(`doors[${i}].via: lock, switch or panel`);
-  else if (v.kind === 'panel') {
-    if (!profile) errors.push(`doors[${i}]: a panel door needs a panel model`);
-    else if (!profile.doors.some((door) => door.key === v.doorKey)) errors.push(`doors[${i}]: the model has no door "${String(v.doorKey)}"`);
-    else via = { kind: 'panel', doorKey: v.doorKey as string };
-  } else {
-    const sensor = world.sensors.find((s) => s.id === v.sensorId);
-    const type = v.kind === 'lock' ? 'lock' : 'switch';
-    if (sensor?.type !== type) errors.push(`doors[${i}]: no ${type} sensor "${String(v.sensorId)}" that the intercom may use`);
-    else if (v.kind === 'lock') via = { kind: 'lock', sensorId: sensor.id };
-    else {
-      const pulse = v.pulseSeconds === undefined ? 3 : Number(v.pulseSeconds);
-      if (!(pulse >= 1 && pulse <= 30)) errors.push(`doors[${i}].via.pulseSeconds: 1 to 30`);
-      via = { kind: 'switch', sensorId: sensor.id, pulseSeconds: pulse };
+  if (!name) errors.push(`${where}.name`);
+  const via = checkVia(d.via, `${where}.via`, DOOR_VIAS, world, profile, errors);
+  const relock = d.relockSeconds === undefined ? 5 : Number(d.relockSeconds);
+  if (!(relock >= 0 && relock <= 300)) errors.push(`${where}.relockSeconds: 0 to 300`);
+  const kind = (d.kind ?? 'door') as NonNullable<PanelDoor['kind']>;
+  if (!DOOR_KINDS.includes(kind)) errors.push(`${where}.kind: one of ${DOOR_KINDS.join(', ')}`);
+  const contactSensorId = str(d.contactSensorId, 64);
+  if (contactSensorId && !world.sensors.some((s) => s.id === contactSensorId && s.type === 'contact')) {
+    errors.push(`${where}.contactSensorId: no contact sensor "${contactSensorId}"`);
+  }
+  const gate = isGate({ kind });
+  let closing: PanelDoor['closing'];
+  let closeVia: PanelDoor['closeVia'];
+  if (gate && via && via.kind !== 'garage') {
+    closing = (d.closing ?? 'auto') as NonNullable<PanelDoor['closing']>;
+    if (!CLOSING.includes(closing)) errors.push(`${where}.closing: one of ${CLOSING.join(', ')}`);
+    if (closing === 'separate') {
+      closeVia = checkVia(d.closeVia, `${where}.closeVia`, ['switch', 'panel'], world, profile, errors) as PanelDoor['closeVia'];
+      if (closeVia && sameOutput(via, closeVia)) errors.push(`${where}.closeVia: the output that opens it; choose another, or "same" for a gate with one button`);
+    }
+    if (closing === 'same') {
+      if (via.kind === 'lock') errors.push(`${where}.closing: one button is a switch or an output of the panel, not a lock`);
+      // without it VION cannot tell an open gate from a shut one, and the pulse that opens would close it on a car
+      if (!contactSensorId) errors.push(`${where}.contactSensorId: a gate with one button needs the contact that tells whether it is shut`);
     }
   }
-  const relock = d.relockSeconds === undefined ? 5 : Number(d.relockSeconds);
-  if (!(relock >= 0 && relock <= 300)) errors.push(`doors[${i}].relockSeconds: 0 to 300`);
+  const travel = d.travelSeconds === undefined || d.travelSeconds === null ? undefined : Number(d.travelSeconds);
+  if (gate && travel !== undefined && !(travel >= 2 && travel <= 120)) errors.push(`${where}.travelSeconds: 2 to 120`);
+  const leftOpen = d.leftOpenMinutes === undefined || d.leftOpenMinutes === null ? undefined : Number(d.leftOpenMinutes);
+  if (leftOpen !== undefined) {
+    if (!(Number.isInteger(leftOpen) && leftOpen >= 1 && leftOpen <= 1440)) errors.push(`${where}.leftOpenMinutes: 1 to 1440`);
+    else if (!contactSensorId && via?.kind !== 'garage') {
+      warnings.push(`${name ?? where}: without a contact VION does not know that it is open, and will not tell that it was left open`);
+    }
+  }
   if (!name || !via) return undefined;
   return {
     id: str(d.id, 64) ?? randomUUID(),
     name,
     via,
     relockSeconds: relock,
+    ...(d.kind !== undefined ? { kind } : {}),
+    ...(contactSensorId ? { contactSensorId } : {}),
+    ...(closing ? { closing } : {}),
+    ...(closeVia ? { closeVia } : {}),
+    ...(gate && travel !== undefined ? { travelSeconds: travel } : {}),
+    ...(leftOpen !== undefined ? { leftOpenMinutes: leftOpen } : {}),
     ...(str(d.floorplanConnectionId, 64) ? { floorplanConnectionId: str(d.floorplanConnectionId, 64) } : {}),
   };
 }
 
 /**
  * A panel, checked: its camera, its doorbells and door sensors exist and are of the right type, each door has a way to
- * open. A camera that cannot speak is a warning, not an error: the panel still rings, shows video and opens.
+ * open. A camera that cannot speak is a warning, not an error: the panel still rings, shows video and opens. A gate
+ * needs no door panel: its camera, its control and the people who may open it are enough.
  */
 export function checkPanel(input: Record<string, unknown>, world: PanelWorld, previous?: Panel): Checked<Panel> {
   const errors: string[] = [];
@@ -411,13 +463,14 @@ export function checkPanel(input: Record<string, unknown>, world: PanelWorld, pr
   for (const id of doorbellSensorIds) {
     if (!world.sensors.some((s) => s.id === id && s.type === 'doorbell')) errors.push(`doorbellSensorIds: no doorbell "${id}" that the intercom may use`);
   }
-  const ownRing = profile && profile.events.via !== 'sensors';
-  if (!doorbellSensorIds.length && !ownRing) errors.push('doorbellSensorIds: where the presses come from (a doorbell sensor), or a panel model with events');
-
   let doors = previous?.doors ?? [];
   if (has(input, 'doors')) {
     const raw = Array.isArray(input.doors) ? input.doors : [];
-    doors = raw.map((door, i) => checkDoor(door, i, world, profile, errors)).filter((door): door is PanelDoor => Boolean(door));
+    doors = raw.map((door, i) => checkDoor(door, i, world, profile, errors, warnings)).filter((door): door is PanelDoor => Boolean(door));
+  }
+  const ownRing = profile && profile.events.via !== 'sensors';
+  if (!doorbellSensorIds.length && !ownRing && !doors.some(isGate)) {
+    errors.push('doorbellSensorIds: where the presses come from (a doorbell sensor), a panel model with events, or a gate to open without a panel');
   }
   if (!doors.length) warnings.push('no door: the panel rings and shows video, nothing opens');
   const contactSensorId = has(input, 'contactSensorId') ? str(input.contactSensorId, 64) : previous?.contactSensorId;
@@ -430,6 +483,7 @@ export function checkPanel(input: Record<string, unknown>, world: PanelWorld, pr
   const orderFirstSeconds = input.orderFirstSeconds === undefined ? (previous?.orderFirstSeconds ?? 15) : Number(input.orderFirstSeconds);
   if (!(orderFirstSeconds >= 5 && orderFirstSeconds <= 60)) errors.push('orderFirstSeconds: 5 to 60');
   if (ringMode === 'order' && !(Array.isArray(callUserIds) && callUserIds.length > 1)) errors.push('ringMode "order" needs at least two users to call');
+  const plateZone = has(input, 'plateZone') ? str(input.plateZone, 60) : previous?.plateZone;
   if (errors.length || !name || !cameraId) return { errors };
   return {
     value: {
@@ -448,6 +502,8 @@ export function checkPanel(input: Record<string, unknown>, world: PanelWorld, pr
         : {}),
       openUserIds: has(input, 'openUserIds') ? list(input.openUserIds, 50) : (previous?.openUserIds ?? []),
       ...((typeof input.openByPlate === 'boolean' ? input.openByPlate : previous?.openByPlate) ? { openByPlate: true } : {}),
+      ...(plateZone ? { plateZone } : {}),
+      ...((typeof input.unknownCars === 'boolean' ? input.unknownCars : previous?.unknownCars) ? { unknownCars: true } : {}),
       enabled: typeof input.enabled === 'boolean' ? input.enabled : (previous?.enabled ?? true),
     },
     warnings,
@@ -458,6 +514,9 @@ export function checkPanel(input: Record<string, unknown>, world: PanelWorld, pr
 
 export interface CodeRequest {
   label: string;
+  /** six digits to say or type; false: the pass is for the car only */
+  withDigits: boolean;
+  plates: string[];
   doors: string[];
   from: number;
   to: number;
@@ -484,6 +543,14 @@ export function checkCodeRequest(
     }
   }
   if (!list(input.doors).length) errors.push('doors: which doors the code opens');
+  const plates = [...new Set(list(input.plates, 5).map(normalizePlate))];
+  if (plates.some((plate) => plate.length < 4 || plate.length > 12)) errors.push('plates: a plate as it is written, e.g. А001АА77');
+  const withDigits = input.withDigits !== false;
+  if (!withDigits && !plates.length) errors.push('plates: a pass without a code needs the plate of the car');
+  const warnings: string[] = [];
+  if (plates.length && !errors.length && !panels.some((panel) => panel.enabled && panel.openByPlate && panel.doors.some((door) => doors.includes(door.id)))) {
+    warnings.push('no camera opens these doors by a plate: turn "open by a plate" on for the gate, or the car will have to ring');
+  }
   const window = input.from === undefined && input.to === undefined ? defaultWindow(now, timeZone) : undefined;
   const from = window?.from ?? (input.from === undefined || input.from === '' ? now : parseMoment(input.from, timeZone));
   const to = window?.to ?? parseMoment(input.to, timeZone);
@@ -495,5 +562,5 @@ export function checkCodeRequest(
   const maxUses = input.maxUses === undefined ? 1 : Number(input.maxUses);
   if (!(Number.isInteger(maxUses) && maxUses >= 1 && maxUses <= 20)) errors.push('maxUses: 1 to 20');
   if (errors.length || !label || from === undefined || to === undefined) return { errors };
-  return { value: { label, doors: [...new Set(doors)], from, to, maxUses }, warnings: [] };
+  return { value: { label, withDigits, plates, doors: [...new Set(doors)], from, to, maxUses }, warnings };
 }

@@ -8,12 +8,14 @@ export const contract: PluginContract = {
   // so automations, the recorder, HomeKit and the floor plan see it like any doorbell; that takes a sensor provider
   role: PluginRole.SensorProvider,
   provides: [SensorType.Doorbell, SensorType.Lock],
-  // other panels: their doorbells, locks, relays and door contacts; who is at the door: objects, faces, plates
+  // other panels: their doorbells, locks, relays and door contacts; gates with a control of their own (a garage door, a
+  // gate of VION Home); who is at the door: objects, faces, plates
   consumes: [
     SensorType.Doorbell,
     SensorType.Lock,
     SensorType.Switch,
     SensorType.Contact,
+    SensorType.Garage,
     SensorType.Object,
     SensorType.Face,
     SensorType.LicensePlate,
